@@ -34,6 +34,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../resources/brushes": "resources/brushes",
+      "../resources/patterns": "resources/patterns",
+      "../resources/presets": "resources/presets"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
