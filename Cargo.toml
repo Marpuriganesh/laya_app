@@ -9,3 +9,10 @@ resolver = "2"
 # Compile drawing engine with release optimizations even during 'tauri dev'
 [profile.dev.package.sketch_core]
 opt-level = 3
+
+# Keep build output small: line tables for our crates, no debug info for libraries.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
