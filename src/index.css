@@ -154,3 +154,12 @@
     @apply font-sans;
   }
 }
+/*
+ * Hide the scrollbar but keep the element scrollable (wheel, trackpad, touch, scrollBy).
+ */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

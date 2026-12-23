@@ -266,16 +266,23 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       },
     })),
 
-  detachPanel: (panelId: DetachablePanelId) =>
+  // The attached Brush Studio only shows while it is not detached, so detaching clears its open flag.
+  // Otherwise it would reappear once the detached studio closes.
+  detachPanel: (panelId: DetachablePanelId) => {
+    if (panelId === "brushSettings") useBrushStore.getState().setBrushStudioOpen(false);
     set((state) => ({
       detachedPanels: {
         ...state.detachedPanels,
         [panelId]: true,
       },
       activePopover: state.activePopover === panelId ? "none" : state.activePopover,
-    })),
+      ...(panelId === "brushSettings" ? { isBrushStudioOpen: false } : {}),
+    }));
+  },
 
-  dockPanel: (panelId: DetachablePanelId) =>
+  // Docking is the only way back to the attached Brush Studio.
+  dockPanel: (panelId: DetachablePanelId) => {
+    if (panelId === "brushSettings") useBrushStore.getState().setBrushStudioOpen(true);
     set((state) => {
       const targetPopover: PopoverType =
         panelId === "colorGamut" || panelId === "colorGrid" ? "color" : panelId;
@@ -285,8 +292,10 @@ export const useDocumentStore = create<DocumentState>((set) => ({
           [panelId]: false,
         },
         activePopover: targetPopover,
+        ...(panelId === "brushSettings" ? { isBrushStudioOpen: true } : {}),
       };
-    }),
+    });
+  },
 
   setPanelDetached: (panelId: DetachablePanelId, detached: boolean) =>
     set((state) => ({

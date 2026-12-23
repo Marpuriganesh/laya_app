@@ -250,6 +250,21 @@ export function createDefaultPresets(): BrushPreset[] {
   ];
 }
 
+
+/**
+ * Tip shape the native stamp must use: aspect ratio and angle (radians) of the active generated tip.
+ * Predefined (image) tips and missing brushes fall back to the round, unrotated default.
+ * Every native config write must carry these, or the Rust side resets the tip to round.
+ */
+export function nativeTipGeometry(brush: BrushPreset | null): { aspectRatio: number; angleRadians: number } {
+  if (!brush || brush.engineParameters.engineId !== "pixelbrush") {
+    return { aspectRatio: 1.0, angleRadians: 0.0 };
+  }
+  const tip = brush.engineParameters.brushTip;
+  if (tip.tipType !== "generated") return { aspectRatio: 1.0, angleRadians: 0.0 };
+  return { aspectRatio: tip.aspectRatio ?? 1.0, angleRadians: tip.angleRadians ?? 0.0 };
+}
+
 export class DrawingAppEngine implements IDrawingEngine {
   private canvasElement: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -351,6 +366,18 @@ export class DrawingAppEngine implements IDrawingEngine {
     }
   }
 
+  /**
+   * Swaps the built-in presets for the ones saved on disk and activates `activeId`.
+   * Presets added during this session are kept. With `null` only the list changes.
+   */
+  public useSavedPresets(saved: readonly BrushPreset[], activeId: string | null): void {
+    if (saved.length === 0) return;
+    const sessionPresets = this.loadedPresets.filter((p) => !p.presetId.startsWith("default-"));
+    this.loadedPresets = [...saved, ...sessionPresets];
+    if (activeId === null) return;
+    this.setActiveBrush(saved.find((p) => p.presetId === activeId) ?? saved[0]);
+  }
+
   public replacePreset(preset: BrushPreset): void {
     const existingIdx = this.loadedPresets.findIndex((p) => p.presetId === preset.presetId);
     if (existingIdx >= 0) {
@@ -382,8 +409,9 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (typeof p.baseFlow === "number") this.brushFlow = p.baseFlow;
       if (typeof p.baseSizePx === "number") this.brushSize = p.baseSizePx;
       if (typeof p.baseOpacity === "number") this.brushOpacity = p.baseOpacity;
-      if (p.sizeDynamics) this.sizeByPressure = p.sizeDynamics.isEnabled;
-      if (p.opacityDynamics) this.opacityByPressure = p.opacityDynamics.isEnabled;
+      // A preset without dynamics turns them off; keeping the previous brush's flags would leak.
+      this.sizeByPressure = p.sizeDynamics?.isEnabled ?? false;
+      this.opacityByPressure = p.opacityDynamics?.isEnabled ?? false;
     }
 
     this.applyPresetSmoothing(targetPreset);
@@ -583,15 +611,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     ] as [number, number, number, number];
     const isErase = this.blendMode === "erase";
 
-    let aspectRatio = 1.0;
-    let angleRadians = 0.0;
-    if (this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
-      const tip = this.activeBrush.engineParameters.brushTip;
-      if (tip.tipType === "generated") {
-        aspectRatio = tip.aspectRatio ?? 1.0;
-        angleRadians = tip.angleRadians ?? 0.0;
-      }
-    }
+    const { aspectRatio, angleRadians } = nativeTipGeometry(this.activeBrush);
 
     globalRustBrushBridge.setBrushConfig({
       diameter: this.brushSize,

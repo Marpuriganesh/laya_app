@@ -51,7 +51,24 @@ export class RustBrushBridge {
   private isAvailable = false;
   private invokeFn: ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null = null;
 
+  private isMuted = false;
+
+  /**
+   * Runs `update` without sending anything to the native engine. All windows share one native
+   * brush, so a window that is only mirroring another window's state must not write to it.
+   */
+  public runMuted(update: () => void): void {
+    this.isMuted = true;
+    try {
+      update();
+    } finally {
+      this.isMuted = false;
+    }
+  }
+
   public async checkAvailability(): Promise<boolean> {
+    // Read before the first await, so it reflects the moment of the call.
+    if (this.isMuted) return false;
     if (this.isTauriCached !== null) return this.isAvailable;
     try {
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {

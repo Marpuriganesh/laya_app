@@ -2,6 +2,8 @@ import type { ActiveTool } from "@/types/ui";
 import type { LayerStack } from "@/types/layer";
 import type { GamutMaskType } from "@/engine/color/gamut_mask";
 import type { DiscreteWheelConfig } from "@/engine/color/discrete_wheel";
+import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
+import type { CurvePoint } from "@/engine/math/dynamics_curve";
 
 /**
  * Identifiers of all panels that can be detached into standalone windows.
@@ -121,6 +123,8 @@ export interface WindowSyncPayload {
   readonly brushFlow?: number;
   readonly sizeDynamics?: boolean;
   readonly opacityDynamics?: boolean;
+  /** Full live copy of the main window's active brush, so a detached studio starts from it. */
+  readonly activePreset?: BrushPreset;
 }
 
 /**
@@ -140,4 +144,7 @@ export type WindowSyncMessage =
   | { readonly type: "SET_BRUSH_SETTINGS"; readonly softness: number; readonly spacing: number; readonly flow: number; readonly sizeDynamics: boolean; readonly opacityDynamics: boolean }
   | { readonly type: "SET_LAYER_STACK"; readonly layerStack: LayerStack }
   | { readonly type: "SET_GAMUT_MASK"; readonly gamutMask: GamutMaskConfiguration }
-  | { readonly type: "SET_WHEEL_CONFIG"; readonly wheelConfig: DiscreteWheelConfig };
+  | { readonly type: "SET_WHEEL_CONFIG"; readonly wheelConfig: DiscreteWheelConfig }
+  | { readonly type: "APPLY_STUDIO_BRUSH"; readonly preset: BrushPreset; readonly smoothing: StrokeSmoothingConfig; readonly pressureCurve: CurvePoint[] }
+  | { readonly type: "SAVE_STUDIO_BRUSH" }
+  | { readonly type: "SAVE_NEW_STUDIO_BRUSH"; readonly name: string };

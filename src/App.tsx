@@ -19,10 +19,15 @@ import { ErrorBoundary } from "@/ui/components/ErrorBoundary";
 import { DetachedWindowRoot } from "@/ui/components/DetachedWindowRoot";
 import { ThemeProvider, useTheme } from "@/ui/theme/ThemeProvider";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
+import { loadSavedBrushes } from "@/ui/stores/saved_brushes";
 
 export default function App() {
   const urlParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const detachedPanel = urlParams?.get("detached") as DetachablePanelId | null;
+
+  useEffect(() => {
+    void loadSavedBrushes();
+  }, []);
 
   return (
     <ThemeProvider defaultTheme="dark">

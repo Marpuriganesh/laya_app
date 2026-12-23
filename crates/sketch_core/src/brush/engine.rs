@@ -566,3 +566,51 @@ impl PixelBrushEngine {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brush::config::BrushConfig;
+    use crate::brush::tip::BrushTipType;
+
+    /// Stamps one dab at the canvas center with a flat, hard, non-pressure ellipse tip.
+    /// Returns the red channel of the center pixel offset by `(dx, dy)` (255 = untouched white).
+    fn stamp_probe(aspect_ratio: f32, angle_radians: f32, dx: i32, dy: i32) -> u8 {
+        let config = BrushConfig {
+            diameter: 20.0,
+            softness: 0.0,
+            size_by_pressure: false,
+            antialias: false,
+            color: [0, 0, 0, 255],
+            tip_type: BrushTipType::Auto { aspect_ratio, angle_radians },
+            ..BrushConfig::default()
+        };
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(64, 64);
+        engine.paint_dab_at(StrokeEvent::new(32.0, 32.0, 1.0, 0.0), &mut canvas);
+        let x = (32 + dx) as u32;
+        let y = (32 + dy) as u32;
+        canvas.get_pixel(x, y).expect("probe inside canvas")[0]
+    }
+
+    #[test]
+    fn test_native_stamp_uses_aspect_ratio_unrotated() {
+        // Radius 10, aspect 0.25 → half-height 2.5 px. A probe 6 px up/down is outside, 6 px left/right is inside.
+        assert_eq!(stamp_probe(0.25, 0.0, 0, 6), 255, "vertical probe should miss a flat tip");
+        assert!(stamp_probe(0.25, 0.0, 6, 0) < 255, "horizontal probe should hit the wide axis");
+    }
+
+    #[test]
+    fn test_native_stamp_uses_angle_in_radians() {
+        // Quarter turn swaps the long and short axes.
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        assert!(stamp_probe(0.25, half_pi, 0, 6) < 255, "rotated tip should hit vertically");
+        assert_eq!(stamp_probe(0.25, half_pi, 6, 0), 255, "rotated tip should miss horizontally");
+    }
+
+    #[test]
+    fn test_native_stamp_round_tip_hits_both_axes() {
+        assert!(stamp_probe(1.0, 0.0, 0, 6) < 255);
+        assert!(stamp_probe(1.0, 0.0, 6, 0) < 255);
+    }
+}

@@ -1,4 +1,4 @@
-import { type FC } from "react";
+import { useCallback, useRef, type FC } from "react";
 import { Layers, Brush, SlidersHorizontal, Shapes, Sliders } from "lucide-react";
 import type { DetachablePanelId } from "@/types/window";
 import { DETACHABLE_PANEL_CONFIGS } from "@/types/window";
@@ -19,10 +19,25 @@ export interface DetachedWindowRootProps {
 
 export const DetachedWindowRoot: FC<DetachedWindowRootProps> = ({ panelId }) => {
   const { activeColor, setActiveColor } = useDocumentStore();
-  const { dockToMainWindow, closeDetachedWindow } = useDetachedWindowSync({
-    role: "detached",
-    panelId,
-  });
+  const {
+    dockToMainWindow,
+    closeDetachedWindow,
+    syncedBrush,
+    sendStudioBrush,
+    studioExternalLevels,
+    saveStudioBrush,
+    saveNewStudioBrush,
+  } =
+    useDetachedWindowSync({
+      role: "detached",
+      panelId,
+    });
+  const studioCancelRef = useRef<(() => void) | null>(null);
+  // The studio's close button restores the opening brush; without a mounted studio it just closes.
+  const handleStudioWindowClose = useCallback(() => {
+    if (studioCancelRef.current) studioCancelRef.current();
+    else void closeDetachedWindow();
+  }, [closeDetachedWindow]);
 
   const config = DETACHABLE_PANEL_CONFIGS[panelId];
 
@@ -118,12 +133,22 @@ export const DetachedWindowRoot: FC<DetachedWindowRootProps> = ({ panelId }) => 
         defaultHeight={config?.defaultHeight}
         icon={<SlidersHorizontal className="w-4 h-4 text-blue-400" />}
         onDock={dockToMainWindow}
-        onClose={closeDetachedWindow}
+        onClose={handleStudioWindowClose}
       >
-        <BrushStudioContent
-          onClose={closeDetachedWindow}
-          isDetached={true}
-        />
+        {/* Mounted once the main window's brush has arrived; keyed so a preset switch starts a fresh draft. */}
+        {syncedBrush && (
+          <BrushStudioContent
+            key={syncedBrush.presetId}
+            sourcePreset={syncedBrush}
+            onClose={closeDetachedWindow}
+            onApply={sendStudioBrush}
+            onSave={saveStudioBrush}
+            onSaveNew={saveNewStudioBrush}
+            externalLevels={studioExternalLevels}
+            cancelRef={studioCancelRef}
+            isDetached={true}
+          />
+        )}
       </DetachedWindowLayout>
     );
   }

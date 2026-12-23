@@ -948,6 +948,19 @@ impl From<BrushConfigDto> for BrushConfig {
     }
 }
 
+/// Picks the tip for a config write. A write that carries no tip fields keeps the current tip,
+/// so a caller that only sends size/opacity cannot reset an oval or predefined tip to round.
+/// A predefined tip also survives a write whose tip fields are the round default.
+fn merge_tip_type(existing: BrushTipType, incoming: BrushTipType, carries_tip: bool) -> BrushTipType {
+    if !carries_tip {
+        return existing;
+    }
+    if matches!(existing, BrushTipType::Predefined { .. }) && incoming == BrushTipType::default() {
+        return existing;
+    }
+    incoming
+}
+
 #[tauri::command]
 pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
@@ -962,6 +975,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let existing_dynamics = session.engine.config.dynamics.clone();
         let preserve_blend_mode = config.blend_mode.is_none() && !config.is_erase;
 
+        let carries_tip = config.aspect_ratio.is_some() || config.angle_radians.is_some();
         let mut new_config: BrushConfig = config.into();
         new_config.pressure_lut = existing_lut;
         new_config.moving_average = existing_moving_average;
@@ -974,11 +988,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
             new_config.blend_mode = existing_blend_mode;
         }
 
-        if matches!(existing_tip_type, BrushTipType::Predefined { .. })
-            && new_config.tip_type == BrushTipType::default()
-        {
-            new_config.tip_type = existing_tip_type;
-        }
+        new_config.tip_type = merge_tip_type(existing_tip_type, new_config.tip_type, carries_tip);
 
         session.engine.config = new_config;
     }
@@ -1163,5 +1173,81 @@ pub fn rust_brush_get_telemetry() -> Option<StrokeTelemetryDto> {
         guard.clone()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_dto() -> BrushConfigDto {
+        BrushConfigDto {
+            diameter: 20.0,
+            spacing: 0.1,
+            softness: 0.0,
+            color: [0, 0, 0, 255],
+            opacity: 1.0,
+            flow: 1.0,
+            size_by_pressure: false,
+            opacity_by_pressure: false,
+            is_erase: false,
+            antialias: true,
+            blend_mode: None,
+            aspect_ratio: None,
+            angle_radians: None,
+            texture_by_pressure: None,
+        }
+    }
+
+    #[test]
+    fn test_dto_with_aspect_and_angle_builds_auto_tip_in_radians() {
+        let mut dto = base_dto();
+        dto.aspect_ratio = Some(0.25);
+        dto.angle_radians = Some(0.785);
+        let config: BrushConfig = dto.into();
+        assert_eq!(
+            config.tip_type,
+            BrushTipType::Auto { aspect_ratio: 0.25, angle_radians: 0.785 }
+        );
+    }
+
+    #[test]
+    fn test_dto_without_tip_fields_builds_round_default() {
+        let config: BrushConfig = base_dto().into();
+        assert_eq!(config.tip_type, BrushTipType::default());
+    }
+
+    #[test]
+    fn test_merge_keeps_existing_oval_tip_when_write_has_no_tip_fields() {
+        let oval = BrushTipType::Auto { aspect_ratio: 0.3, angle_radians: 0.5 };
+        let merged = merge_tip_type(oval.clone(), BrushTipType::default(), false);
+        assert_eq!(merged, oval);
+    }
+
+    #[test]
+    fn test_merge_takes_incoming_tip_when_write_carries_tip() {
+        let oval = BrushTipType::Auto { aspect_ratio: 0.3, angle_radians: 0.5 };
+        let incoming = BrushTipType::Auto { aspect_ratio: 0.6, angle_radians: 1.0 };
+        assert_eq!(merge_tip_type(oval, incoming.clone(), true), incoming);
+    }
+
+    #[test]
+    fn test_merge_keeps_predefined_tip_when_incoming_is_round_default() {
+        let predefined = BrushTipType::Predefined {
+            tip_data: std::sync::Arc::new(sketch_core::PredefinedTipData::from_gbr_grayscale(1, 1, &[255], false)),
+            scale: 1.0,
+            angle_radians: 0.0,
+        };
+        assert_eq!(merge_tip_type(predefined.clone(), BrushTipType::default(), true), predefined);
+    }
+
+    #[test]
+    fn test_merge_with_no_tip_fields_keeps_predefined_tip() {
+        let predefined = BrushTipType::Predefined {
+            tip_data: std::sync::Arc::new(sketch_core::PredefinedTipData::from_gbr_grayscale(1, 1, &[255], false)),
+            scale: 2.0,
+            angle_radians: 0.3,
+        };
+        assert_eq!(merge_tip_type(predefined.clone(), BrushTipType::default(), false), predefined);
     }
 }

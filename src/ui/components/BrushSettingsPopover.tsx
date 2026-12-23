@@ -1,13 +1,19 @@
-import { useState, useCallback, type FC } from "react";
+import { useState, useCallback, useEffect, useRef, type FC, type KeyboardEvent, type MutableRefObject } from "react";
+import { useStore } from "zustand";
 import {
   SlidersHorizontal,
   Check,
   ExternalLink,
   RotateCcw,
   CopyPlus,
+  Save,
+  X,
 } from "lucide-react";
-import type { BrushPreset } from "@/types/brush";
-import { useBrushStudioDraft } from "@/ui/hooks/useBrushStudioDraft";
+import { brushPresetStore, saveBrush, saveNewBrush } from "@/ui/stores/saved_brushes";
+import { selectIsModified } from "@/ui/stores/brush_preset_store";
+import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
+import type { CurvePoint } from "@/engine/math/dynamics_curve";
+import { useBrushStudioDraft, type StudioExternalLevels } from "@/ui/hooks/useBrushStudioDraft";
 import { BrushStudioCategories } from "@/ui/components/brush_studio/BrushStudioCategories";
 import { BrushStudioInspector } from "@/ui/components/brush_studio/BrushStudioInspector";
 import { BrushStudioDrawingPad } from "@/ui/components/brush_studio/BrushStudioDrawingPad";
@@ -18,7 +24,80 @@ export interface BrushStudioContentProps {
   onClose?: () => void;
   onDetach?: () => void;
   isDetached?: boolean;
+  /** Called with every draft change so it reaches the live brush, e.g. to hand it to the main window. Defaults to applying locally. */
+  onApply?: (preset: BrushPreset, smoothing: StrokeSmoothingConfig, pressureCurve: CurvePoint[]) => void;
+  /** Size and opacity the main window changed while this studio is open. */
+  externalLevels?: StudioExternalLevels | null;
+  /** Receives the Cancel action (restore the opening brush, then close), so window chrome can trigger it. */
+  cancelRef?: MutableRefObject<(() => void) | null>;
+  /** Writes the brush to its .kpp file. Defaults to saving the main window's active brush. Resolves true when written. */
+  onSave?: () => Promise<boolean>;
+  /** Creates a new .kpp file with this name. Defaults to creating it from the main window's active brush. */
+  onSaveNew?: (name: string) => void;
 }
+
+/**
+ * Scroll box for the middle inspector. It must stay a block container (no `flex`): as a flex column,
+ * its pages shrink to fit the column and clip their bottoms instead of overflowing and scrolling.
+ */
+export const INSPECTOR_SCROLL_CLASS =
+  "no-scrollbar w-96 min-h-0 shrink-0 border-r border-zinc-200 dark:border-white/5 overflow-y-scroll overflow-x-hidden bg-white dark:bg-zinc-900/90";
+
+const TOOLBAR_BUTTON_CLASS =
+  "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-all";
+
+interface SaveNewBrushFormProps {
+  defaultName: string;
+  onSubmit: (name: string) => void;
+  onCancel: () => void;
+}
+
+/** Inline name field for "Save New": window.prompt is not available in the Tauri webview. */
+const SaveNewBrushForm: FC<SaveNewBrushFormProps> = ({ defaultName, onSubmit, onCancel }) => {
+  const [name, setName] = useState(defaultName);
+  const trimmedName = name.trim();
+  const submit = () => {
+    if (trimmedName) onSubmit(trimmedName);
+  };
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") submit();
+    if (e.key === "Escape") onCancel();
+  };
+
+  return (
+    <div className="flex items-center gap-1.5 min-w-0">
+      <input
+        autoFocus
+        type="text"
+        aria-label="New brush name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={handleKeyDown}
+        placeholder="Brush preset name"
+        className="w-40 max-w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+      />
+      <button
+        type="button"
+        onClick={submit}
+        disabled={!trimmedName}
+        title="Create new brush"
+        aria-label="Create new brush"
+        className="p-1.5 rounded-lg text-emerald-600 hover:bg-zinc-200 dark:text-emerald-400 dark:hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+      >
+        <Check className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={onCancel}
+        title="Cancel new brush"
+        aria-label="Cancel new brush"
+        className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:bg-zinc-700 cursor-pointer transition-colors"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+};
 
 /**
  * 3-Column Procreate-style Brush Studio content.
@@ -29,6 +108,11 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
   onClose,
   onDetach,
   isDetached = false,
+  onApply,
+  externalLevels,
+  cancelRef,
+  onSave,
+  onSaveNew,
 }) => {
   const {
     draftPreset,
@@ -42,31 +126,46 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
     updateDraftPressureCurve,
     updateDraftMetadata,
     revertToInitial,
-    commitToEngine,
-    saveAsNewPreset,
-  } = useBrushStudioDraft(sourcePreset);
+    markSaved,
+  } = useBrushStudioDraft(sourcePreset, { applyDraft: onApply, externalLevels });
 
-  const [isSaved, setIsSaved] = useState(false);
+  // The attached studio checks the file's dirty state; a detached one only knows its own draft.
+  const storeModified = useStore(brushPresetStore, (s) => selectIsModified(s, draftPreset.presetId));
+  const canSaveFile = isDetached ? isDirty : storeModified;
+  const [newBrushName, setNewBrushName] = useState<string | null>(null);
 
+  // Changes are already live, so Done only closes.
   const handleDone = useCallback(() => {
-    commitToEngine();
-    setIsSaved(true);
-    setTimeout(() => {
-      onClose?.();
-    }, 150);
-  }, [commitToEngine, onClose]);
+    onClose?.();
+  }, [onClose]);
 
-  const handleSaveAsNew = useCallback(() => {
-    const defaultName = `${draftPreset.displayName} Copy`;
-    const name =
-      typeof window !== "undefined"
-        ? window.prompt("Save new brush preset as:", defaultName)
-        : defaultName;
-    if (name && name.trim()) {
-      saveAsNewPreset(name.trim());
+  const handleSave = useCallback(async () => {
+    const written = await (onSave ?? saveBrush)();
+    if (written) markSaved();
+  }, [onSave, markSaved]);
+
+  // Cancel, Cmd+W and the window's close button put the opening brush back before closing.
+  const handleCancel = useCallback(() => {
+    revertToInitial();
+    onClose?.();
+  }, [revertToInitial, onClose]);
+
+  useEffect(() => {
+    if (!cancelRef) return;
+    cancelRef.current = handleCancel;
+    return () => {
+      cancelRef.current = null;
+    };
+  }, [cancelRef, handleCancel]);
+
+  const handleSaveNewSubmit = useCallback(
+    (name: string) => {
+      setNewBrushName(null);
+      (onSaveNew ?? saveNewBrush)(name);
       onClose?.();
-    }
-  }, [draftPreset.displayName, saveAsNewPreset, onClose]);
+    },
+    [onSaveNew, onClose]
+  );
 
   return (
     <div className="flex flex-col h-full w-full select-none overflow-hidden bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">
@@ -108,7 +207,7 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
             disabled={!isDirty}
             title="Reset tweaks to baseline"
             aria-label="Reset tweaks to baseline"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-all"
+            className={TOOLBAR_BUTTON_CLASS}
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Reset</span>
@@ -116,19 +215,39 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
 
           <button
             type="button"
-            onClick={handleSaveAsNew}
-            title="Save as a new preset copy"
-            aria-label="Save as a new preset copy"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700 cursor-pointer transition-all"
+            onClick={() => void handleSave()}
+            disabled={!canSaveFile}
+            title="Save this brush to its file"
+            aria-label="Save this brush to its file"
+            className={TOOLBAR_BUTTON_CLASS}
           >
-            <CopyPlus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Save New...</span>
+            <Save className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Save</span>
           </button>
+
+          {newBrushName === null ? (
+            <button
+              type="button"
+              onClick={() => setNewBrushName(`${draftPreset.displayName} Copy`)}
+              title="Save as a new brush file"
+              aria-label="Save as a new brush file"
+              className={TOOLBAR_BUTTON_CLASS}
+            >
+              <CopyPlus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Save New...</span>
+            </button>
+          ) : (
+            <SaveNewBrushForm
+              defaultName={newBrushName}
+              onSubmit={handleSaveNewSubmit}
+              onCancel={() => setNewBrushName(null)}
+            />
+          )}
 
           {onClose && (
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCancel}
               title="Discard tweaks and close"
               aria-label="Cancel and close Brush Studio"
               className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
@@ -142,14 +261,10 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
             onClick={handleDone}
             title="Save changes to active preset"
             aria-label="Save changes to active preset"
-            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold shadow-xs transition-all cursor-pointer ${
-              isSaved
-                ? "bg-emerald-600 text-white"
-                : "bg-blue-600 hover:bg-blue-500 active:scale-98 text-white shadow-blue-500/25"
-            }`}
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold shadow-xs transition-all cursor-pointer bg-blue-600 hover:bg-blue-500 active:scale-98 text-white shadow-blue-500/25"
           >
             <Check className="w-3.5 h-3.5" />
-            <span>{isSaved ? "Saved!" : "Done"}</span>
+            <span>Done</span>
           </button>
         </div>
       </div>
@@ -164,7 +279,7 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
         />
 
         {/* Middle Settings Inspector */}
-        <div className="w-96 shrink-0 border-r border-zinc-200 dark:border-white/5 overflow-y-auto overflow-x-hidden bg-white dark:bg-zinc-900/90 flex flex-col">
+        <div className={INSPECTOR_SCROLL_CLASS}>
           <BrushStudioInspector
             category={selectedCategory}
             draftPreset={draftPreset}
@@ -207,9 +322,10 @@ export const BrushSettingsPopover: FC<BrushSettingsPopoverProps> = ({
   onClose,
   onDetach,
 }) => {
-  // Support Escape key to cancel / close
+  // Cmd+W cancels: the studio restores the opening brush before it closes.
+  const cancelRef = useRef<(() => void) | null>(null);
   useWindowKeyShortcuts({
-    onClose,
+    onClose: () => (cancelRef.current ? cancelRef.current() : onClose()),
   });
 
   if (!isOpen) return null;
@@ -225,6 +341,7 @@ export const BrushSettingsPopover: FC<BrushSettingsPopoverProps> = ({
     >
       <div className="w-full max-w-7xl h-full max-h-[92vh] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
         <BrushStudioContent
+          cancelRef={cancelRef}
           onClose={onClose}
           onDetach={onDetach}
           isDetached={false}

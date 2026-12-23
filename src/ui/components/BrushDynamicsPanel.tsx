@@ -27,6 +27,7 @@ import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
 import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { useBrushStore } from "@/ui/stores/brush_store";
+import { useHorizontalWheelBinder } from "@/ui/hooks/useHorizontalWheelScroll";
 
 export type DynamicsParameterId =
   | "size"
@@ -276,6 +277,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
   // Track expanded accordion parameters; defaults to "size" open
   const [expandedParams, setExpandedParams] = useState<Set<DynamicsParameterId>>(() => new Set(["size"]));
   const scrollContainersRef = useRef<Record<string, HTMLDivElement | null>>({});
+  const bindHorizontalWheel = useHorizontalWheelBinder();
   const uniqueId = useId();
 
   const toggleExpand = (paramId: DynamicsParameterId) => {
@@ -559,8 +561,9 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                   <div
                     ref={(el) => {
                       scrollContainersRef.current[param.id] = el;
+                      bindHorizontalWheel(el);
                     }}
-                    className="flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth flex-1 py-1"
+                    className="no-scrollbar flex items-center gap-1.5 overflow-x-auto scroll-smooth flex-1 py-1"
                   >
                     {SENSORS.map((s) => {
                       const isSelected = paramState.selectedSensor === s.id;

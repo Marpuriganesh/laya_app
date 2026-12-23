@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type {
   BrushPreset,
   StrokeSmoothingConfig,
@@ -12,10 +12,8 @@ import { DEFAULT_STROKE_SMOOTHING_CONFIG } from "@/types/brush";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { createLinearCurve } from "@/engine/math/dynamics_curve";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
-import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
-import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { useBrushStore } from "@/ui/stores/brush_store";
-import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
+import { applyStudioDraft } from "@/ui/stores/studio_draft_apply";
 import type { BrushStudioCategoryId } from "@/ui/components/brush_studio/BrushStudioTypes";
 
 /**
@@ -84,6 +82,31 @@ function cloneEngineParams(params: BrushPreset["engineParameters"]): BrushPreset
   return JSON.parse(JSON.stringify(params));
 }
 
+/** A brush the studio edits: the preset plus its stroke smoothing and pressure curve. */
+export interface StudioDraft {
+  preset: BrushPreset;
+  smoothing: StrokeSmoothingConfig;
+  pressureCurve: CurvePoint[];
+}
+
+/** Pushes a draft into the live brush. Attached studios apply locally, detached ones send to the main window. */
+export type StudioApplyFn = (
+  preset: BrushPreset,
+  smoothing: StrokeSmoothingConfig,
+  pressureCurve: CurvePoint[]
+) => void;
+
+/** Size and opacity the main window changed while a detached studio is open. */
+export interface StudioExternalLevels {
+  brushSize?: number;
+  brushOpacity?: number;
+}
+
+export interface UseBrushStudioDraftOptions {
+  applyDraft?: StudioApplyFn;
+  externalLevels?: StudioExternalLevels | null;
+}
+
 export interface UseBrushStudioDraftReturn {
   initialPreset: BrushPreset;
   draftPreset: BrushPreset;
@@ -97,58 +120,53 @@ export interface UseBrushStudioDraftReturn {
   updateDraftPressureCurve: (curve: CurvePoint[]) => void;
   updateDraftMetadata: (meta: { displayName?: string; tags?: string[] }) => void;
   revertToInitial: () => void;
-  commitToEngine: () => BrushPreset;
-  saveAsNewPreset: (customName?: string) => BrushPreset | null;
+  /** Makes the current draft the baseline, after it was written to the brush file. */
+  markSaved: () => void;
 }
 
-/**
- * Hook to manage isolated in-memory brush editing.
- * Does not mutate active engine canvas brush until explicitly committed.
- */
-export function useBrushStudioDraft(
-  sourcePreset?: BrushPreset | null
-): UseBrushStudioDraftReturn {
-  const activePreset = useMemo<BrushPreset>(() => {
-    return sourcePreset ?? globalDrawingEngine.getActiveBrush?.() ?? {
-      presetId: "fallback-brush",
-      displayName: "Basic Brush",
-      engineType: "pixelbrush" as const,
-      thumbnailPngData: null,
-      tags: ["Basic"],
-      smoothingConfig: DEFAULT_STROKE_SMOOTHING_CONFIG,
-      engineParameters: {
-        engineId: "pixelbrush" as const,
-        brushTip: {
-          tipType: "generated",
-          diameter: 32,
-          hardness: 0.8,
-          aspectRatio: 1.0,
-          angleRadians: 0,
-        },
-        spacingFraction: 0.1,
-        baseOpacity: 1.0,
-        baseFlow: 1.0,
-        baseSizePx: 32,
-        softness: 0.2,
-        scatterAmplitude: 0,
-        isAirbrushMode: false,
-        sizeDynamics: null,
-        opacityDynamics: null,
-        flowDynamics: null,
-        angleDynamics: null,
-        scatterDynamics: null,
+/** Brush used when no source preset is given. */
+function buildFallbackPreset(): BrushPreset {
+  return {
+    presetId: "fallback-brush",
+    displayName: "Basic Brush",
+    engineType: "pixelbrush" as const,
+    thumbnailPngData: null,
+    tags: ["Basic"],
+    smoothingConfig: DEFAULT_STROKE_SMOOTHING_CONFIG,
+    engineParameters: {
+      engineId: "pixelbrush" as const,
+      brushTip: {
+        tipType: "generated",
+        diameter: 32,
+        hardness: 0.8,
+        aspectRatio: 1.0,
+        angleRadians: 0,
       },
-    };
-  }, [sourcePreset]);
+      spacingFraction: 0.1,
+      baseOpacity: 1.0,
+      baseFlow: 1.0,
+      baseSizePx: 32,
+      softness: 0.2,
+      scatterAmplitude: 0,
+      isAirbrushMode: false,
+      sizeDynamics: null,
+      opacityDynamics: null,
+      flowDynamics: null,
+      angleDynamics: null,
+      scatterDynamics: null,
+    },
+  };
+}
 
-  const [initialPreset, setInitialPreset] = useState<BrushPreset>(() => deepClonePreset(activePreset));
-  const [draftPreset, setDraftPreset] = useState<BrushPreset>(() => deepClonePreset(activePreset));
-  const [draftSmoothing, setDraftSmoothing] = useState<StrokeSmoothingConfig>(() => ({
+/** Smoothing with every field present, so the studio controls always have values. */
+function buildOpeningSmoothing(preset: BrushPreset): StrokeSmoothingConfig {
+  const source = preset.smoothingConfig;
+  return {
     ...DEFAULT_STROKE_SMOOTHING_CONFIG,
-    ...activePreset.smoothingConfig,
+    ...source,
     movingAverage: {
       ...(DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage ?? { enabled: false, windowMs: 100, velocityMultiplier: 1.5 }),
-      ...(activePreset.smoothingConfig.movingAverage ?? {}),
+      ...(source.movingAverage ?? {}),
     },
     pullString: {
       ...(DEFAULT_STROKE_SMOOTHING_CONFIG.pullString ?? {
@@ -160,162 +178,181 @@ export function useBrushStudioDraft(
         connectToTipOnRelease: false,
         pressureSmoothing: 0.35,
       }),
-      ...(activePreset.smoothingConfig.pullString ?? {}),
+      ...(source.pullString ?? {}),
     },
-  }));
-  const [draftPressureCurve, setDraftPressureCurve] = useState<CurvePoint[]>(() => {
-    const stored = useBrushStore.getState().globalPressureCurve;
-    return stored && stored.length >= 2 ? [...stored] : createLinearCurve();
-  });
-  const [isDirty, setIsDirty] = useState(false);
+  };
+}
+
+/** The main window's pressure curve, or a linear one when none is stored. */
+function buildOpeningCurve(): CurvePoint[] {
+  const stored = useBrushStore.getState().globalPressureCurve;
+  return stored && stored.length >= 2 ? [...stored] : createLinearCurve();
+}
+
+/** The brush as it is when the studio opens: the baseline Cancel and Reset return to. */
+export function buildOpeningDraft(sourcePreset: BrushPreset): StudioDraft {
+  return {
+    preset: deepClonePreset(sourcePreset),
+    smoothing: buildOpeningSmoothing(sourcePreset),
+    pressureCurve: buildOpeningCurve(),
+  };
+}
+
+/** Independent copy of a draft, so editing one never changes the baseline. */
+export function cloneDraft(draft: StudioDraft): StudioDraft {
+  return {
+    preset: deepClonePreset(draft.preset),
+    smoothing: JSON.parse(JSON.stringify(draft.smoothing)),
+    pressureCurve: [...draft.pressureCurve],
+  };
+}
+
+/** Two drafts are the same brush when their settings match (thumbnail bytes are ignored). */
+export function isSameDraft(a: StudioDraft, b: StudioDraft): boolean {
+  return (
+    JSON.stringify([a.preset.displayName, a.preset.tags, a.preset.engineParameters, a.smoothing, a.pressureCurve]) ===
+    JSON.stringify([b.preset.displayName, b.preset.tags, b.preset.engineParameters, b.smoothing, b.pressureCurve])
+  );
+}
+
+/** Returns the draft with new pixel-brush parameters; other engines are left as they are. */
+export function withEngineParams(draft: StudioDraft, updates: Partial<PixelBrushParameters>): StudioDraft {
+  const params = draft.preset.engineParameters;
+  if (params.engineId !== "pixelbrush") return draft;
+  return { ...draft, preset: { ...draft.preset, engineParameters: { ...params, ...updates } } };
+}
+
+/** Returns the draft with smoothing updates merged into its nested move-average and pull-string settings. */
+export function withSmoothing(draft: StudioDraft, updates: Partial<StrokeSmoothingConfig>): StudioDraft {
+  const prev = draft.smoothing;
+  const smoothing: StrokeSmoothingConfig = {
+    ...prev,
+    ...updates,
+    movingAverage: updates.movingAverage
+      ? { ...(prev.movingAverage ?? DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage!), ...updates.movingAverage }
+      : prev.movingAverage,
+    pullString: updates.pullString
+      ? { ...(prev.pullString ?? DEFAULT_STROKE_SMOOTHING_CONFIG.pullString!), ...updates.pullString }
+      : prev.pullString,
+  };
+  return { ...draft, smoothing };
+}
+
+export function withPressureCurve(draft: StudioDraft, curve: CurvePoint[]): StudioDraft {
+  return { ...draft, pressureCurve: [...curve] };
+}
+
+export function withMetadata(draft: StudioDraft, meta: { displayName?: string; tags?: string[] }): StudioDraft {
+  return {
+    ...draft,
+    preset: {
+      ...draft.preset,
+      displayName: meta.displayName ?? draft.preset.displayName,
+      tags: meta.tags ? [...meta.tags] : draft.preset.tags,
+    },
+  };
+}
+
+/** Takes size and opacity the main window changed, so the draft does not send a stale value back. */
+export function withExternalLevels(draft: StudioDraft, levels: StudioExternalLevels): StudioDraft {
+  const params = draft.preset.engineParameters;
+  if (params.engineId !== "pixelbrush") return draft;
+  const engineParameters = {
+    ...params,
+    ...(levels.brushSize !== undefined ? { baseSizePx: levels.brushSize } : {}),
+    ...(levels.brushOpacity !== undefined ? { baseOpacity: levels.brushOpacity } : {}),
+  };
+  return { ...draft, preset: { ...draft.preset, engineParameters } };
+}
+
+/**
+ * Isolated brush editing with live apply: every change is pushed to the live brush immediately.
+ * The opening brush is kept as the baseline, so Reset and Cancel can restore it.
+ */
+export function useBrushStudioDraft(
+  sourcePreset?: BrushPreset | null,
+  options: UseBrushStudioDraftOptions = {}
+): UseBrushStudioDraftReturn {
+  const { applyDraft = applyStudioDraft, externalLevels = null } = options;
+
+  const activePreset = useMemo<BrushPreset>(() => {
+    return sourcePreset ?? globalDrawingEngine.getActiveBrush?.() ?? buildFallbackPreset();
+  }, [sourcePreset]);
+
+  // The baseline lives in state for rendering and in a ref for event handlers; both change together.
+  const [baseline, setBaselineState] = useState<StudioDraft>(() => buildOpeningDraft(activePreset));
+  const baselineRef = useRef<StudioDraft>(baseline);
+  const [draft, setDraftState] = useState<StudioDraft>(() => cloneDraft(baseline));
+  const draftRef = useRef<StudioDraft>(draft);
   const [selectedCategory, setSelectedCategory] = useState<BrushStudioCategoryId>("stroke_path");
+  const isDirty = useMemo(() => !isSameDraft(draft, baseline), [draft, baseline]);
 
-  const updateDraftEngineParams = useCallback((updates: Partial<PixelBrushParameters>) => {
-    setDraftPreset((prev) => {
-      if (prev.engineParameters.engineId !== "pixelbrush") return prev;
-      const nextParams: PixelBrushParameters = {
-        ...prev.engineParameters,
-        ...updates,
-      };
-      return {
-        ...prev,
-        engineParameters: nextParams,
-      };
-    });
-    setIsDirty(true);
+  /** Stores the draft in state without touching the live brush. */
+  const storeDraft = useCallback((next: StudioDraft) => {
+    draftRef.current = next;
+    setDraftState(next);
   }, []);
 
-  const updateDraftSmoothing = useCallback((updates: Partial<StrokeSmoothingConfig>) => {
-    setDraftSmoothing((prev) => {
-      const next: StrokeSmoothingConfig = {
-        ...prev,
-        ...updates,
-        movingAverage: updates.movingAverage
-          ? { ...(prev.movingAverage ?? DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage!), ...updates.movingAverage }
-          : prev.movingAverage,
-        pullString: updates.pullString
-          ? { ...(prev.pullString ?? DEFAULT_STROKE_SMOOTHING_CONFIG.pullString!), ...updates.pullString }
-          : prev.pullString,
-      };
-      return next;
-    });
-    setIsDirty(true);
-  }, []);
+  /** Stores the draft and applies it to the live brush at once. Unchanged drafts apply nothing. */
+  const commitDraft = useCallback(
+    (next: StudioDraft) => {
+      if (next === draftRef.current) return;
+      storeDraft(next);
+      applyDraft(next.preset, next.smoothing, next.pressureCurve);
+    },
+    [applyDraft, storeDraft]
+  );
 
-  const updateDraftPressureCurve = useCallback((curve: CurvePoint[]) => {
-    setDraftPressureCurve([...curve]);
-    setIsDirty(true);
-  }, []);
+  /** Builds the next draft from the latest one (the ref is current even within one event). */
+  const updateDraft = useCallback(
+    (change: (current: StudioDraft) => StudioDraft) => commitDraft(change(draftRef.current)),
+    [commitDraft]
+  );
 
-  const updateDraftMetadata = useCallback((meta: { displayName?: string; tags?: string[] }) => {
-    setDraftPreset((prev) => ({
-      ...prev,
-      displayName: meta.displayName ?? prev.displayName,
-      tags: meta.tags ? [...meta.tags] : prev.tags,
-    }));
-    setIsDirty(true);
-  }, []);
+  useEffect(() => {
+    if (!externalLevels) return;
+    const nextBaseline = withExternalLevels(baselineRef.current, externalLevels);
+    baselineRef.current = nextBaseline;
+    setBaselineState(nextBaseline);
+    storeDraft(withExternalLevels(draftRef.current, externalLevels));
+  }, [externalLevels, storeDraft]);
+
+  const updateDraftEngineParams = useCallback(
+    (updates: Partial<PixelBrushParameters>) => updateDraft((d) => withEngineParams(d, updates)),
+    [updateDraft]
+  );
+
+  const updateDraftSmoothing = useCallback(
+    (updates: Partial<StrokeSmoothingConfig>) => updateDraft((d) => withSmoothing(d, updates)),
+    [updateDraft]
+  );
+
+  const updateDraftPressureCurve = useCallback(
+    (curve: CurvePoint[]) => updateDraft((d) => withPressureCurve(d, curve)),
+    [updateDraft]
+  );
+
+  const updateDraftMetadata = useCallback(
+    (meta: { displayName?: string; tags?: string[] }) => updateDraft((d) => withMetadata(d, meta)),
+    [updateDraft]
+  );
 
   const revertToInitial = useCallback(() => {
-    setDraftPreset(deepClonePreset(initialPreset));
-    setDraftSmoothing({
-      ...DEFAULT_STROKE_SMOOTHING_CONFIG,
-      ...initialPreset.smoothingConfig,
-    });
-    const stored = useBrushStore.getState().globalPressureCurve;
-    setDraftPressureCurve(stored && stored.length >= 2 ? [...stored] : createLinearCurve());
-    setIsDirty(false);
-  }, [initialPreset]);
+    commitDraft(cloneDraft(baselineRef.current));
+  }, [commitDraft]);
 
-  const commitToEngine = useCallback((): BrushPreset => {
-    const params = draftPreset.engineParameters;
-
-    if (params.engineId === "pixelbrush") {
-      // 1. Commit preset to DrawingAppEngine
-      globalDrawingEngine.updateActivePreset?.(params, draftSmoothing);
-
-      if (typeof params.baseSizePx === "number") {
-        globalDrawingEngine.setBrushSize(params.baseSizePx);
-        useBrushStore.getState().setBrushSize(params.baseSizePx);
-      }
-      if (typeof params.baseOpacity === "number") {
-        globalDrawingEngine.setBrushOpacity(params.baseOpacity);
-        useBrushStore.getState().setBrushOpacity(params.baseOpacity);
-      }
-      if (typeof params.softness === "number") {
-        globalDrawingEngine.setBrushSoftness?.(params.softness);
-      }
-      if (typeof params.spacingFraction === "number") {
-        globalDrawingEngine.setBrushSpacing?.(params.spacingFraction);
-      }
-      if (typeof params.baseFlow === "number") {
-        globalDrawingEngine.setBrushFlow?.(params.baseFlow);
-      }
-
-      globalWasmBrushBridge.setBrushConfig({
-        diameter: params.baseSizePx,
-        softness: params.softness,
-        spacing: params.spacingFraction,
-        flow: params.baseFlow,
-        opacity: params.baseOpacity,
-      });
-
-      void globalRustBrushBridge.setBrushConfig({
-        diameter: params.baseSizePx ?? 32,
-        spacing: params.spacingFraction ?? 0.08,
-        softness: params.softness ?? 0.45,
-        color: [0, 0, 0, 255],
-        opacity: params.baseOpacity ?? 1.0,
-        flow: params.baseFlow ?? 1.0,
-        size_by_pressure: params.sizeDynamics?.isEnabled ?? true,
-        opacity_by_pressure: params.opacityDynamics?.isEnabled ?? false,
-        is_erase: false,
-      });
-
-      // Smoothing configs
-      if (draftSmoothing.movingAverage) {
-        globalDrawingEngine.setMovingAverageConfig?.(draftSmoothing.movingAverage);
-        useBrushStore.getState().setMovingAverageConfig(draftSmoothing.movingAverage);
-      }
-      if (draftSmoothing.pullString) {
-        globalDrawingEngine.setPullStringConfig?.(draftSmoothing.pullString);
-        useBrushStore.getState().setPullStringConfig(draftSmoothing.pullString);
-      }
-
-      // Pressure curve
-      if (draftPressureCurve.length >= 2) {
-        globalDrawingEngine.setPressureCurve?.(draftPressureCurve);
-        useBrushStore.getState().setGlobalPressureCurve(draftPressureCurve);
-      }
-
-      // Overwrite preset in brush store
-      useBrushStore.getState().overwriteActivePreset();
-      useBrushStore.getState().bumpBrushSettingsRevision();
-      useDocumentStore.getState().bumpBrushSettingsRevision();
-    }
-
-    setInitialPreset(deepClonePreset(draftPreset));
-    setIsDirty(false);
-    return draftPreset;
-  }, [draftPreset, draftSmoothing, draftPressureCurve]);
-
-  const saveAsNewPreset = useCallback((customName?: string): BrushPreset | null => {
-    const name = customName?.trim() || `${draftPreset.displayName} Copy`;
-    const newPreset = useBrushStore.getState().saveActivePresetAsNew(name);
-    if (newPreset && draftPreset.engineParameters.engineId === "pixelbrush") {
-      globalDrawingEngine.updateActivePreset?.(draftPreset.engineParameters, draftSmoothing);
-      useBrushStore.getState().overwriteActivePreset();
-      useBrushStore.getState().bumpBrushSettingsRevision();
-      useDocumentStore.getState().bumpBrushSettingsRevision();
-    }
-    return newPreset;
-  }, [draftPreset, draftSmoothing]);
+  /** After a save, the draft is the file's brush: Cancel and Reset return to it, not to the opening brush. */
+  const markSaved = useCallback(() => {
+    const saved = cloneDraft(draftRef.current);
+    baselineRef.current = saved;
+    setBaselineState(saved);
+  }, []);
 
   return {
-    initialPreset,
-    draftPreset,
-    draftSmoothing,
-    draftPressureCurve,
+    initialPreset: baseline.preset,
+    draftPreset: draft.preset,
+    draftSmoothing: draft.smoothing,
+    draftPressureCurve: draft.pressureCurve,
     isDirty,
     selectedCategory,
     setSelectedCategory,
@@ -324,7 +361,6 @@ export function useBrushStudioDraft(
     updateDraftPressureCurve,
     updateDraftMetadata,
     revertToInitial,
-    commitToEngine,
-    saveAsNewPreset,
+    markSaved,
   };
 }

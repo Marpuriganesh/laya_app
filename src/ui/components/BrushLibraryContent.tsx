@@ -1,25 +1,25 @@
 /**
  * Brush Library Content
- * Displays categorized brush presets with real-time selection,
- * authentic brush tip mask/silhouette icons,
- * Procreate-style smooth S-curve stroke preview thumbnails that update with live dynamics,
- * gear icons to open and customize brush settings in the Brush Studio,
- * and support for importing Krita bundles and presets.
+ * Displays categorized brush presets as rows with a brush tip thumbnail,
+ * name and subtitle, a live S-curve stroke preview, and a settings button
+ * that opens the Brush Studio for that brush.
+ * Also supports importing Krita bundles and presets.
  */
 
-import { useState, useRef, useEffect, type FC, type ChangeEvent } from "react";
+import { useState, useRef, useEffect, type FC, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   Brush,
   Settings2,
   Upload,
-  Check,
+  RotateCcw,
 } from "lucide-react";
+import { useStore } from "zustand";
+import { brushPresetStore, revertBrush } from "@/ui/stores/saved_brushes";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { BrushStrokePreview } from "@/ui/components/BrushStrokePreview";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
-import { useBrushStore } from "@/ui/stores/brush_store";
 import { useTheme } from "@/ui/theme/ThemeProvider";
-import type { BrushPreset, PredefinedBrushTip } from "@/types/brush";
+import type { BrushPreset, BrushTip, GeneratedBrushTip } from "@/types/brush";
 
 export interface BrushLibraryContentProps {
   onOpenSettings?: (preset: BrushPreset) => void;
@@ -27,11 +27,116 @@ export interface BrushLibraryContentProps {
 
 const CATEGORIES = ["All", "Inking", "Pencils", "Painting", "Airbrush", "Imported"] as const;
 
+/** Tip thumbnail square size in CSS pixels. */
+const TIP_THUMB_SIZE = 28;
+/** Padding inside the thumbnail square so the tip never touches the edge. */
+const TIP_THUMB_PADDING = 2;
 /**
- * Predefined Raster Brush Tip Silhouette Renderer.
- * Draws the true 8-bit alpha mask of the brush tip in an authentic thumbnail canvas.
+ * Minimum aspect ratio used for drawing. Very flat chisel tips (aspect near 0)
+ * would become invisible hairlines, so the preview clamps them to stay visible.
  */
-const PredefinedTipSilhouette: FC<{ tip: PredefinedBrushTip }> = ({ tip }) => {
+const MIN_PREVIEW_ASPECT = 0.2;
+
+/** Fallback tip for presets without a pixelbrush tip: a plain solid dot. */
+const FALLBACK_TIP: GeneratedBrushTip = {
+  tipType: "generated",
+  diameter: 1,
+  hardness: 1,
+  aspectRatio: 1,
+  angleRadians: 0,
+};
+
+/** Returns the brush tip to show for a preset (its real tip, or a plain dot). */
+const resolvePresetTip = (preset: BrushPreset): BrushTip => {
+  const params = preset.engineParameters;
+  if (params && params.engineId === "pixelbrush" && params.brushTip) {
+    return params.brushTip;
+  }
+  return FALLBACK_TIP;
+};
+
+/** Ink colour for the tip: light on dark themes, dark on light themes. */
+const tipInkRgb = (isDark: boolean): number => (isDark ? 240 : 30);
+
+/**
+ * Draws a predefined raster tip mask (8-bit alpha, or RGBA) scaled to fit the square.
+ * The mask is copied into an offscreen canvas first so drawImage can scale it.
+ */
+const drawPredefinedTip = (
+  ctx: CanvasRenderingContext2D,
+  tip: Extract<BrushTip, { tipType: "predefined" }>,
+  drawSize: number,
+  rgb: number,
+): void => {
+  const tipW = tip.width;
+  const tipH = tip.height;
+  if (tipW <= 0 || tipH <= 0 || !tip.imageData) return;
+
+  const offscreen = document.createElement("canvas");
+  offscreen.width = tipW;
+  offscreen.height = tipH;
+  const octx = offscreen.getContext("2d");
+  if (!octx) return;
+
+  const imgData = octx.createImageData(tipW, tipH);
+  const pixelCount = tipW * tipH;
+  const isRgba = tip.imageData.length === pixelCount * 4;
+  for (let i = 0; i < pixelCount; i++) {
+    const alpha = isRgba ? tip.imageData[i * 4 + 3] : tip.imageData[i];
+    imgData.data[i * 4 + 0] = rgb;
+    imgData.data[i * 4 + 1] = rgb;
+    imgData.data[i * 4 + 2] = rgb;
+    imgData.data[i * 4 + 3] = alpha;
+  }
+  octx.putImageData(imgData, 0, 0);
+
+  // Uniform scale so the mask fits the square without distortion.
+  const scale = Math.min(drawSize / tipW, drawSize / tipH);
+  const drawW = tipW * scale;
+  const drawH = tipH * scale;
+  const offsetX = (TIP_THUMB_SIZE - drawW) * 0.5;
+  const offsetY = (TIP_THUMB_SIZE - drawH) * 0.5;
+  ctx.drawImage(offscreen, offsetX, offsetY, drawW, drawH);
+};
+
+/**
+ * Draws one analytical dab (generated tip) centred in the square.
+ * Hardness is the fraction of the radius that stays fully opaque; beyond it
+ * alpha falls linearly to zero at the edge. Aspect ratio squashes the dab
+ * along its minor axis, and the angle rotates it, matching the tip definition.
+ */
+const drawGeneratedTip = (
+  ctx: CanvasRenderingContext2D,
+  tip: GeneratedBrushTip,
+  drawSize: number,
+  rgb: number,
+): void => {
+  const center = TIP_THUMB_SIZE / 2;
+  const radius = drawSize / 2;
+  const hardness = Math.min(1, Math.max(0, tip.hardness));
+  const aspect = Math.min(1, Math.max(MIN_PREVIEW_ASPECT, tip.aspectRatio));
+
+  ctx.save();
+  ctx.translate(center, center);
+  ctx.rotate(tip.angleRadians);
+  ctx.scale(1, aspect);
+
+  const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+  const ink = `rgb(${rgb}, ${rgb}, ${rgb})`;
+  const inkTransparent = `rgba(${rgb}, ${rgb}, ${rgb}, 0)`;
+  gradient.addColorStop(0, ink);
+  gradient.addColorStop(hardness, ink);
+  gradient.addColorStop(1, inkTransparent);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(-radius, -radius, radius * 2, radius * 2);
+  ctx.restore();
+};
+
+/**
+ * Brush tip thumbnail. Shows the brush tip itself (not a stored stroke image),
+ * scaled to fit a fixed square so every tip is clearly visible.
+ */
+const BrushTipThumbnail: FC<{ tip: BrushTip }> = ({ tip }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { resolvedTheme } = useTheme();
 
@@ -41,180 +146,29 @@ const PredefinedTipSilhouette: FC<{ tip: PredefinedBrushTip }> = ({ tip }) => {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const size = 22;
-    canvas.width = size;
-    canvas.height = size;
-    ctx.clearRect(0, 0, size, size);
+    // Backing store at device pixel ratio so the tip stays crisp on retina.
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = TIP_THUMB_SIZE * dpr;
+    canvas.height = TIP_THUMB_SIZE * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, TIP_THUMB_SIZE, TIP_THUMB_SIZE);
 
-    const isDark = resolvedTheme === "dark";
-    const rgb = isDark ? 240 : 30;
-
-    const tipW = tip.width;
-    const tipH = tip.height;
-    if (tipW <= 0 || tipH <= 0 || !tip.imageData) return;
-
-    const offscreen = document.createElement("canvas");
-    offscreen.width = tipW;
-    offscreen.height = tipH;
-    const octx = offscreen.getContext("2d");
-    if (!octx) return;
-
-    const imgData = octx.createImageData(tipW, tipH);
-    const len = tipW * tipH;
-    const isRgba = tip.imageData.length === len * 4;
-
-    for (let i = 0; i < len; i++) {
-      const alpha = isRgba ? tip.imageData[i * 4 + 3] : tip.imageData[i];
-      imgData.data[i * 4 + 0] = rgb;
-      imgData.data[i * 4 + 1] = rgb;
-      imgData.data[i * 4 + 2] = rgb;
-      imgData.data[i * 4 + 3] = alpha;
+    const drawSize = TIP_THUMB_SIZE - TIP_THUMB_PADDING * 2;
+    const rgb = tipInkRgb(resolvedTheme === "dark");
+    if (tip.tipType === "predefined") {
+      drawPredefinedTip(ctx, tip, drawSize, rgb);
+    } else {
+      drawGeneratedTip(ctx, tip, drawSize, rgb);
     }
-    octx.putImageData(imgData, 0, 0);
-
-    const scale = Math.min((size - 2) / tipW, (size - 2) / tipH);
-    const drawW = tipW * scale;
-    const drawH = tipH * scale;
-    const offsetX = (size - drawW) * 0.5;
-    const offsetY = (size - drawH) * 0.5;
-
-    ctx.drawImage(offscreen, offsetX, offsetY, drawW, drawH);
   }, [tip, resolvedTheme]);
 
-  return <canvas ref={canvasRef} className="w-[22px] h-[22px] block shrink-0" />;
-};
-
-/**
- * Authentic Brush Tip Silhouette Icon component.
- * Displays the brush preset's actual tip mask, nib geometry, and grain structure.
- */
-const BrushTipIcon: FC<{ preset: BrushPreset; thumbUrl: string | null }> = ({
-  preset,
-  thumbUrl,
-}) => {
-  const params = preset.engineParameters;
-
-  // 1. If preset has a predefined raster tip mask, display authentic tip silhouette
-  if (params && params.engineId === "pixelbrush" && params.brushTip && params.brushTip.tipType === "predefined") {
-    return <PredefinedTipSilhouette tip={params.brushTip} />;
-  }
-
-  // 2. If imported preset has a custom thumbnail
-  if (thumbUrl) {
-    return (
-      <img
-        src={thumbUrl}
-        alt={preset.displayName}
-        className="w-5 h-5 object-contain rounded shrink-0"
-      />
-    );
-  }
-
-  if (params && params.engineId === "pixelbrush") {
-    const tip = params.brushTip;
-    const softness = params.softness ?? 0.45;
-
-    // Generated (analytical) brush tip: render exact silhouette geometry
-    if (tip && tip.tipType === "generated") {
-      const aspectRatio = tip.aspectRatio ?? 1.0;
-      const angleDeg = ((tip.angleRadians ?? 0) * 180) / Math.PI;
-
-      // Chisel / Calligraphy Elliptical Tip
-      if (aspectRatio < 0.85) {
-        return (
-          <svg width={22} height={22} viewBox="0 0 22 22" className="block shrink-0">
-            <ellipse
-              cx="11"
-              cy="11"
-              rx="8.5"
-              ry={Math.max(2.5, 8.5 * aspectRatio)}
-              transform={`rotate(${angleDeg} 11 11)`}
-              className="fill-zinc-900 dark:fill-zinc-100"
-            />
-          </svg>
-        );
-      }
-
-      // Soft Airbrush Radial Glow Tip
-      if (softness >= 0.55) {
-        return (
-          <svg width={22} height={22} viewBox="0 0 22 22" className="block shrink-0">
-            <defs>
-              <radialGradient id={`glow-${preset.presetId}`} cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="currentColor" stopOpacity="0.95" />
-                <stop offset="50%" stopColor="currentColor" stopOpacity="0.45" />
-                <stop offset="100%" stopColor="currentColor" stopOpacity="0.0" />
-              </radialGradient>
-            </defs>
-            <circle
-              cx="11"
-              cy="11"
-              r="10"
-              fill={`url(#glow-${preset.presetId})`}
-              className="text-zinc-900 dark:text-zinc-100"
-            />
-          </svg>
-        );
-      }
-
-      // Technical Pencil: Fine tip with subtle texture tooth ring
-      if (preset.tags.some((t) => t.toLowerCase().includes("pencil"))) {
-        return (
-          <svg width={22} height={22} viewBox="0 0 22 22" className="block shrink-0">
-            <circle
-              cx="11"
-              cy="11"
-              r="4.5"
-              className="fill-zinc-900 dark:fill-zinc-100"
-            />
-            <circle
-              cx="11"
-              cy="11"
-              r="7"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1"
-              strokeDasharray="2 2"
-              className="text-zinc-400 dark:text-zinc-500"
-            />
-          </svg>
-        );
-      }
-
-      // Painting / Oil / Watercolor: Textured flat bristle brush tip
-      if (preset.tags.some((t) => t.toLowerCase().includes("paint") || t.toLowerCase().includes("bristle"))) {
-        return (
-          <svg width={22} height={22} viewBox="0 0 22 22" className="block shrink-0">
-            <path
-              d="M4 14C4 9 7 5 11 5C15 5 18 9 18 14C18 16 16.5 17 11 17C5.5 17 4 16 4 14Z"
-              className="fill-zinc-900 dark:fill-zinc-100"
-            />
-            <line x1="8" y1="9" x2="8" y2="15" stroke="currentColor" strokeWidth="1" className="text-zinc-400 dark:text-zinc-500" />
-            <line x1="11" y1="8" x2="11" y2="15" stroke="currentColor" strokeWidth="1" className="text-zinc-400 dark:text-zinc-500" />
-            <line x1="14" y1="9" x2="14" y2="15" stroke="currentColor" strokeWidth="1" className="text-zinc-400 dark:text-zinc-500" />
-          </svg>
-        );
-      }
-
-      // Studio Pen: Crisp solid inking nib
-      return (
-        <svg width={22} height={22} viewBox="0 0 22 22" className="block shrink-0">
-          <circle
-            cx="11"
-            cy="11"
-            r="7.5"
-            className="fill-zinc-900 dark:fill-zinc-100"
-          />
-        </svg>
-      );
-    }
-  }
-
-  // Fallback: standard tip dab
   return (
-    <svg width={22} height={22} viewBox="0 0 22 22" className="block shrink-0">
-      <circle cx="11" cy="11" r="6.5" className="fill-zinc-800 dark:fill-zinc-200" />
-    </svg>
+    <canvas
+      ref={canvasRef}
+      style={{ width: TIP_THUMB_SIZE, height: TIP_THUMB_SIZE }}
+      className="block shrink-0"
+      aria-hidden="true"
+    />
   );
 };
 
@@ -223,37 +177,12 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>("All");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const thumbnailUrlsRef = useRef<Map<string, string>>(new Map());
   const {
     activePresetId,
     setActivePresetId,
-    setBrushSize,
-    setBrushOpacity,
     brushSettingsRevision,
   } = useDocumentStore();
-  const dirtyPresets = useBrushStore((s) => s.dirtyPresets);
-
-  useEffect(() => {
-    useBrushStore.getState().loadSavedCustomPresets();
-    return () => {
-      thumbnailUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      thumbnailUrlsRef.current.clear();
-    };
-  }, []);
-
-  const getPresetThumbnailUrl = (preset: BrushPreset): string | null => {
-    if (!preset.thumbnailPngData || preset.thumbnailPngData.length === 0) return null;
-    const existing = thumbnailUrlsRef.current.get(preset.presetId);
-    if (existing) return existing;
-    try {
-      const blob = new Blob([preset.thumbnailPngData.buffer as ArrayBuffer], { type: "image/png" });
-      const url = URL.createObjectURL(blob);
-      thumbnailUrlsRef.current.set(preset.presetId, url);
-      return url;
-    } catch {
-      return null;
-    }
-  };
+  const tweaks = useStore(brushPresetStore, (s) => s.tweaks);
 
   // Read loaded presets from drawing engine
   const [presets, setPresets] = useState<readonly BrushPreset[]>(() =>
@@ -277,10 +206,13 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
   const handleSelectBrush = (preset: BrushPreset) => {
     globalDrawingEngine.setActiveBrush(preset);
     setActivePresetId(preset.presetId);
-    if (preset.engineParameters && preset.engineParameters.engineId === "pixelbrush") {
-      const p = preset.engineParameters;
-      if (typeof p.baseSizePx === "number") setBrushSize(p.baseSizePx);
-      if (typeof p.baseOpacity === "number") setBrushOpacity(p.baseOpacity);
+  };
+
+  const handleRowKeyDown = (e: KeyboardEvent<HTMLDivElement>, preset: BrushPreset) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      handleSelectBrush(preset);
     }
   };
 
@@ -335,8 +267,12 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
         ))}
       </div>
 
-      {/* Preset Cards List with Real Brush Tip Icons & Live S-Curve Stroke Thumbnails */}
-      <div className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-1.5">
+      {/* Preset rows: [tip][name + subtitle][stroke preview][settings] */}
+      <div
+        role="listbox"
+        aria-label="Brush presets"
+        className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-1.5"
+      >
         {filteredPresets.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-48 text-center text-zinc-400 text-xs">
             <Brush className="w-8 h-8 mb-2 text-zinc-300 dark:text-zinc-600" />
@@ -345,44 +281,49 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
         ) : (
           filteredPresets.map((preset) => {
             const isActive = preset.presetId === activePresetId;
-            const isDirty = Boolean(dirtyPresets[preset.presetId]);
-            const thumbUrl = getPresetThumbnailUrl(preset);
+            const isDirty = preset.presetId in tweaks;
 
             return (
               <div
                 key={preset.presetId}
+                role="option"
+                aria-selected={isActive}
+                tabIndex={0}
                 onClick={() => handleSelectBrush(preset)}
-                className={`group flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer ${
+                onKeyDown={(e) => handleRowKeyDown(e, preset)}
+                className={`group flex items-center gap-3 min-w-0 p-2.5 rounded-xl border transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${
                   isActive
                     ? "bg-blue-50/90 dark:bg-blue-950/40 border-blue-500/50 text-blue-950 dark:text-blue-100 shadow-sm"
                     : "bg-white/60 dark:bg-zinc-800/25 border-zinc-200/60 dark:border-white/5 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50 text-zinc-800 dark:text-zinc-200"
                 }`}
               >
-                {/* Left: Authentic Brush Tip Mask & Name */}
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center shrink-0 border border-zinc-200/60 dark:border-white/5 overflow-hidden shadow-xs">
-                    <BrushTipIcon preset={preset} thumbUrl={thumbUrl} />
+                {/* Column 1: brush tip thumbnail (fixed) */}
+                <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center shrink-0 border border-zinc-200/60 dark:border-white/5 overflow-hidden shadow-xs">
+                  <BrushTipThumbnail tip={resolvePresetTip(preset)} />
+                </div>
+
+                {/* Column 2: name + subtitle (flexible) */}
+                <div className="flex flex-col min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-xs font-semibold truncate leading-tight">
+                      {preset.displayName}
+                    </span>
+                    {isDirty && (
+                      <span
+                        title="Modified: not saved to the brush file yet"
+                        className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 shadow-xs"
+                      />
+                    )}
                   </div>
-                  <div className="flex flex-col min-w-0 pr-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold truncate leading-tight">
-                        {preset.displayName}
-                      </span>
-                      {isDirty && (
-                        <span
-                          title="Modified preset (tweaks pending in memory)"
-                          className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 shadow-xs"
-                        />
-                      )}
-                    </div>
-                    <span className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate mt-0.5">
+                  <div className="flex items-center gap-1 min-w-0 h-4 mt-0.5">
+                    <span className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate min-w-0">
                       {preset.tags.join(" • ")}
                     </span>
                   </div>
                 </div>
 
-                {/* Center / Procreate-Style Stroke Preview (Reflects live scattering & size dynamics) */}
-                <div className="hidden sm:flex items-center justify-center px-2 shrink-0 opacity-85 group-hover:opacity-100 transition-opacity">
+                {/* Column 3: stroke preview (fixed width, same x in every row) */}
+                <div className="hidden sm:flex items-center justify-center w-40 max-w-[40%] shrink-0 overflow-hidden opacity-85 group-hover:opacity-100 transition-opacity">
                   <BrushStrokePreview
                     preset={preset}
                     width={160}
@@ -390,31 +331,35 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
                   />
                 </div>
 
-                {/* Right: Active Checkmark & Gear Icon Button */}
-                <div className="flex items-center gap-1.5 shrink-0 pl-1">
-                  {isActive && (
-                    <span
-                      title="Active Brush"
-                      className="p-1 rounded-md text-blue-600 dark:text-blue-400"
+                {/* Column 4: revert (icon, only for the modified active brush; slot always reserved) and settings */}
+                <div className="flex items-center shrink-0 w-7">
+                  {isActive && isDirty && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        revertBrush();
+                      }}
+                      title="Revert to saved brush"
+                      aria-label="Revert to saved brush"
+                      className="p-1.5 rounded-lg text-amber-600 hover:bg-zinc-200/60 dark:text-amber-400 dark:hover:bg-zinc-700/60 transition-colors cursor-pointer"
                     >
-                      <Check className="w-4 h-4" />
-                    </span>
+                      <RotateCcw className="w-4 h-4" />
+                    </button>
                   )}
-
-                  {/* Gear Icon: Opens Brush Studio for this specific brush */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenStudioForBrush(preset);
-                    }}
-                    title={`Configure ${preset.displayName} in Brush Studio`}
-                    aria-label={`Configure ${preset.displayName}`}
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 hover:bg-zinc-200/60 dark:hover:text-blue-400 dark:hover:bg-zinc-700/60 transition-colors cursor-pointer"
-                  >
-                    <Settings2 className="w-4 h-4" />
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenStudioForBrush(preset);
+                  }}
+                  title={`Configure ${preset.displayName} in Brush Studio`}
+                  aria-label={`Configure ${preset.displayName}`}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-blue-600 hover:bg-zinc-200/60 dark:hover:text-blue-400 dark:hover:bg-zinc-700/60 transition-colors cursor-pointer shrink-0"
+                >
+                  <Settings2 className="w-4 h-4" />
+                </button>
               </div>
             );
           })
