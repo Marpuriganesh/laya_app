@@ -128,14 +128,14 @@ export const DEFAULT_PULL_STRING_CONFIG: PullStringConfig = {
  */
 export interface MovingAverageConfig {
   readonly enabled: boolean;
-  readonly windowSize: number;           // Sample window count [2..24] (default: 8)
+  readonly windowMs: number;             // Averaging window in milliseconds [0..500] (default: 100)
   readonly velocityMultiplier: number;    // Velocity scaling multiplier [0..5.0] (default: 1.5)
   readonly weight?: number;               // Inertial weight factor [0..1] (default: 0.0)
 }
 
 export const DEFAULT_MOVING_AVERAGE_CONFIG: MovingAverageConfig = {
   enabled: false,
-  windowSize: 8,
+  windowMs: 100,
   velocityMultiplier: 1.5,
   weight: 0.0,
 };
@@ -163,7 +163,7 @@ export interface StrokeSmoothingConfig {
   /** Streamline: speed threshold where smoothing reaches maximum in px/sec (default 400) */
   readonly streamlineVelocityThresholdPxPerSec: number;
   /** Moving Average: sliding window point count (2 to 20, default 6) */
-  readonly movingAverageWindowSize: number;
+  readonly movingAverageWindowMs: number;
   /** Predictive Bézier: number of frames ahead to extrapolate (1 to 4, default 2) */
   readonly predictiveLookAheadFrames: number;
 }
@@ -176,7 +176,7 @@ export const DEFAULT_STROKE_SMOOTHING_CONFIG: StrokeSmoothingConfig = {
   streamlineBaseSmoothing: 0.15,
   streamlineMaxSmoothing: 0.5,
   streamlineVelocityThresholdPxPerSec: 600.0,
-  movingAverageWindowSize: 3,
+  movingAverageWindowMs: 50,
   predictiveLookAheadFrames: 2,
 };
 

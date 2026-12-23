@@ -606,14 +606,15 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
               <div className="flex flex-col gap-1">
                 <div className="flex justify-between text-xs">
                   <span className="text-zinc-600 dark:text-zinc-400">Smoothing Window</span>
-                  <span className="font-mono text-zinc-500">{movingAverage.windowSize} samples</span>
+                  <span className="font-mono text-zinc-500">{movingAverage.windowMs} ms</span>
                 </div>
                 <input
                   type="range"
-                  min={2}
-                  max={24}
-                  value={movingAverage.windowSize}
-                  onChange={(e) => onUpdateSmoothing({ movingAverage: { ...movingAverage, windowSize: Number(e.target.value) } })}
+                  min={0}
+                  max={500}
+                  step={10}
+                  value={movingAverage.windowMs}
+                  onChange={(e) => onUpdateSmoothing({ movingAverage: { ...movingAverage, windowMs: Number(e.target.value) } })}
                   className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
                 />
               </div>

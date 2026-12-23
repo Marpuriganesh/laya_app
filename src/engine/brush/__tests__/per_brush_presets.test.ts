@@ -105,8 +105,8 @@ describe("DrawingAppEngine - Per-Brush Presets", () => {
     expect(engine.getPullStringConfig().enabled).toBe(false);
 
     // Customize Studio Pen moving average
-    engine.setMovingAverageConfig({ enabled: true, windowSize: 18, velocityMultiplier: 2.5 });
-    expect(engine.getMovingAverageConfig().windowSize).toBe(18);
+    engine.setMovingAverageConfig({ enabled: true, windowMs: 18, velocityMultiplier: 2.5 });
+    expect(engine.getMovingAverageConfig().windowMs).toBe(18);
 
     // 2. Activate Calligraphy Pen -> Pull String enabled, Moving average disabled
     engine.setActiveBrush(calligraphy);
@@ -122,10 +122,10 @@ describe("DrawingAppEngine - Per-Brush Presets", () => {
     });
     expect(engine.getPullStringConfig().maxStringLength).toBe(75);
 
-    // 3. Switch back to Studio Pen -> Should restore windowSize 18 and pullString disabled
+    // 3. Switch back to Studio Pen -> Should restore windowMs 18 and pullString disabled
     engine.setActiveBrush(studioPen);
     expect(engine.getMovingAverageConfig().enabled).toBe(true);
-    expect(engine.getMovingAverageConfig().windowSize).toBe(18);
+    expect(engine.getMovingAverageConfig().windowMs).toBe(18);
     expect(engine.getPullStringConfig().enabled).toBe(false);
 
     // 4. Switch back to Calligraphy Pen -> Should restore maxStringLength 75 and moving average disabled

@@ -62,8 +62,9 @@ export function createDefaultStudioPenPreset(): BrushPreset {
       mode: "movingAverage",
       movingAverage: {
         enabled: true,
-        windowSize: 8,
+        windowMs: 100,
         velocityMultiplier: 1.5,
+        weight: 0.8,
       },
       pullString: {
         ...DEFAULT_PULL_STRING_CONFIG,
@@ -121,7 +122,7 @@ export function createDefaultTechnicalPencilPreset(): BrushPreset {
       mode: "movingAverage",
       movingAverage: {
         enabled: true,
-        windowSize: 2,
+        windowMs: 30,
         velocityMultiplier: 1.0,
       },
       pullString: {
@@ -173,7 +174,7 @@ export function createDefaultSoftAirbrushPreset(): BrushPreset {
       mode: "none",
       movingAverage: {
         enabled: false,
-        windowSize: 4,
+        windowMs: 60,
         velocityMultiplier: 1.0,
       },
       pullString: {
@@ -225,7 +226,7 @@ export function createDefaultCalligraphyPenPreset(): BrushPreset {
       mode: "streamline",
       movingAverage: {
         enabled: false,
-        windowSize: 4,
+        windowMs: 60,
         velocityMultiplier: 1.0,
       },
       pullString: {
@@ -279,6 +280,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     const defaults = createDefaultPresets();
     this.loadedPresets = [...defaults];
     this.activeBrush = defaults[0];
+    this.applyPresetSmoothing(defaults[0]);
   }
 
   // --- Canvas Lifecycle ---
@@ -384,35 +386,40 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (p.opacityDynamics) this.opacityByPressure = p.opacityDynamics.isEnabled;
     }
 
-    // Per-brush smoothing configuration
-    if (targetPreset.smoothingConfig) {
-      if (targetPreset.smoothingConfig.movingAverage) {
-        this.movingAverageConfig = { ...targetPreset.smoothingConfig.movingAverage };
-      } else {
-        this.movingAverageConfig = {
-          enabled: targetPreset.smoothingConfig.mode === "movingAverage",
-          windowSize: targetPreset.smoothingConfig.movingAverageWindowSize ?? 8,
-          velocityMultiplier: 1.5,
-        };
-      }
-
-      if (targetPreset.smoothingConfig.pullString) {
-        this.pullStringConfig = { ...targetPreset.smoothingConfig.pullString };
-      } else {
-        this.pullStringConfig = {
-          ...DEFAULT_PULL_STRING_CONFIG,
-          enabled: targetPreset.smoothingConfig.mode === "streamline",
-        };
-      }
-    } else {
-      this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
-      this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
-    }
+    this.applyPresetSmoothing(targetPreset);
 
     this.syncBrushConfigToRust();
 
     if (this.onPresetChangedListener) {
       this.onPresetChangedListener(targetPreset);
+    }
+  }
+
+  private applyPresetSmoothing(preset: BrushPreset): void {
+    // Per-brush smoothing configuration
+    if (preset.smoothingConfig) {
+      if (preset.smoothingConfig.movingAverage) {
+        // Defaults first: presets saved before `windowMs` existed don't have it.
+        this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG, ...preset.smoothingConfig.movingAverage };
+      } else {
+        this.movingAverageConfig = {
+          enabled: preset.smoothingConfig.mode === "movingAverage",
+          windowMs: preset.smoothingConfig.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs,
+          velocityMultiplier: 1.5,
+        };
+      }
+
+      if (preset.smoothingConfig.pullString) {
+        this.pullStringConfig = { ...preset.smoothingConfig.pullString };
+      } else {
+        this.pullStringConfig = {
+          ...DEFAULT_PULL_STRING_CONFIG,
+          enabled: preset.smoothingConfig.mode === "streamline",
+        };
+      }
+    } else {
+      this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
+      this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
     }
   }
 

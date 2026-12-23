@@ -126,7 +126,7 @@ mod tests {
             size_by_pressure: true,
             moving_average: crate::stroke::MovingAverageConfig {
                 enabled: true,
-                window_size: 6,
+                window_ms: 100.0,
                 velocity_multiplier: 1.5,
                 ..Default::default()
             },

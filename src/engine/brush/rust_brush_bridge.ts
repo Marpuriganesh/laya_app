@@ -40,7 +40,7 @@ export interface AppSettingsDto {
   brush_opacity: number;
   active_color: string;
   moving_average_enabled: boolean;
-  moving_average_window: number;
+  moving_average_window_ms: number;
   moving_average_velocity_multiplier: number;
   pull_string_enabled: boolean;
   pull_string_radius: number;
@@ -143,7 +143,7 @@ export class RustBrushBridge {
 
   public async setMovingAverageConfig(config: {
     enabled: boolean;
-    windowSize: number;
+    windowMs: number;
     velocityMultiplier: number;
     weight?: number;
   }): Promise<void> {
@@ -151,7 +151,7 @@ export class RustBrushBridge {
     try {
       await this.invokeFn("rust_brush_set_moving_average_config", {
         enabled: config.enabled,
-        windowSize: config.windowSize,
+        windowMs: config.windowMs,
         velocityMultiplier: config.velocityMultiplier,
         weight: config.weight ?? 0.0,
       });

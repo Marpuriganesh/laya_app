@@ -100,6 +100,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
   // Refs for high-frequency tracking without stale closures
   const transformRef = useRef<CanvasTransform>(transform);
+  const lastFitRef = useRef<{ transform: CanvasTransform; paddingRatio: number } | null>(null);
   const isPanningRef = useRef(false);
   const isSpaceDownRef = useRef(false);
   const isDrawingRef = useRef(false);
@@ -179,6 +180,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         paddingRatio
       );
       transformRef.current = fitTransform;
+      lastFitRef.current = { transform: fitTransform, paddingRatio };
       applyTransformToDom(fitTransform);
       onTransformChange(fitTransform);
     },
@@ -367,14 +369,25 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     }
   }, [isSpaceDown, isPanning, isScrubbingZoom, activeTool, isMacNativeOverlay]);
 
-  // Listen for window resize
+  // The window can reach its final size after mount (it starts maximized), so
+  // re-fit on resize for as long as the user hasn't moved the view since the last fit.
   useEffect(() => {
-    const handleResize = () => {
+    const container = containerRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => {
+      const fit = lastFitRef.current;
+      const current = transformRef.current;
+      const isStillFitted =
+        fit !== null &&
+        current.scale === fit.transform.scale &&
+        current.panX === fit.transform.panX &&
+        current.panY === fit.transform.panY;
+      if (isStillFitted) fitToScreen(fit.paddingRatio);
       syncNativeArtboard();
-    };
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [syncNativeArtboard]);
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [fitToScreen, syncNativeArtboard]);
 
   // Keyboard navigation shortcuts: Spacebar pan, R-key rotate, & Cmd/Ctrl + 0/1/+/-
   useEffect(() => {

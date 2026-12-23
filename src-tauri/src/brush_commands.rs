@@ -1001,7 +1001,7 @@ pub async fn rust_brush_set_blend_mode(mode: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn rust_brush_set_moving_average_config(
     enabled: bool,
-    window_size: u32,
+    window_ms: f32,
     velocity_multiplier: f32,
     weight: Option<f32>,
 ) -> Result<(), String> {
@@ -1009,7 +1009,7 @@ pub async fn rust_brush_set_moving_average_config(
     if let Some(session) = guard.as_mut() {
         session.engine.config.moving_average = sketch_core::stroke::MovingAverageConfig {
             enabled,
-            window_size: window_size as usize,
+            window_ms,
             velocity_multiplier,
             weight: weight.unwrap_or(0.0),
         };

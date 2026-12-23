@@ -107,9 +107,9 @@ describe("useBrushStore", () => {
   it("updates movingAverageConfig and pullStringConfig independently", () => {
     const { setMovingAverageConfig, setPullStringConfig } = useBrushStore.getState();
 
-    setMovingAverageConfig({ enabled: true, windowSize: 10 });
+    setMovingAverageConfig({ enabled: true, windowMs: 10 });
     expect(useBrushStore.getState().movingAverageConfig.enabled).toBe(true);
-    expect(useBrushStore.getState().movingAverageConfig.windowSize).toBe(10);
+    expect(useBrushStore.getState().movingAverageConfig.windowMs).toBe(10);
 
     setPullStringConfig({ enabled: true, maxStringLength: 50 });
     expect(useBrushStore.getState().pullStringConfig.enabled).toBe(true);

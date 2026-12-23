@@ -3,21 +3,21 @@ use crate::stroke::event::StrokeEvent;
 /// Configuration parameters for the Dynamic Moving Average stroke stabilizer.
 ///
 /// Designed primarily for clean, jitter-free line art over rough sketches:
-/// - Fast sweeping strokes expand the effective window up to `window_size`, eliminating
+/// - Fast sweeping strokes expand the averaging over the last `window_ms`, eliminating
 ///   digitizer sensor noise, micro-tremors, and hand jitter.
 /// - Slowing down or coming to a stop dynamically shrinks the effective window to zero/one,
 ///   guaranteeing crisp sharp corners, tight apexes, and zero trailing lag.
-/// - Weighted averaging favors recent points ($w_i = (i + 1)^{1.5}$), minimizing phase lag.
+/// - The window is measured in time, not samples, so 60Hz and 240Hz input smooth alike.
 /// - Pressure is passed through untouched to preserve 1:1 stylus response (pressure smoothing
 ///   is handled separately by the pull-string stabilizer).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MovingAverageConfig {
     /// Whether dynamic moving average smoothing is active.
     pub enabled: bool,
-    /// Maximum sample window size [2..24] (default: 8).
-    pub window_size: usize,
+    /// How far back in time the average reaches, in milliseconds [0..500] (default: 100).
+    pub window_ms: f32,
     /// Velocity dynamic scaling multiplier [0.0..5.0] (default: 1.5).
-    /// At higher speeds, increases the window up to `window_size`.
+    /// At higher speeds, gives the average more authority over the raw point.
     pub velocity_multiplier: f32,
     /// Inertial weight factor [0.0..1.0] (default: 0.0).
     /// Preserves smoothing authority at low speeds so slow strokes maintain steady jitter filtering.
@@ -28,7 +28,7 @@ impl Default for MovingAverageConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            window_size: 8,
+            window_ms: 100.0,
             velocity_multiplier: 1.5,
             weight: 0.0,
         }
@@ -41,8 +41,8 @@ impl Default for MovingAverageConfig {
 /// canvas or brush rasterization.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MovingAverageStabilizer {
-    /// History buffer of recent raw stroke positions (x, y).
-    pub history: Vec<(f32, f32)>,
+    /// Recent raw positions as (x, y, time in seconds).
+    pub history: Vec<(f32, f32, f32)>,
     /// Previous raw stylus position.
     pub prev_raw: Option<(f32, f32)>,
     /// Previous event timestamp in seconds.
@@ -91,7 +91,7 @@ impl MovingAverageStabilizer {
             return start_event;
         }
 
-        self.history.push((start_event.x, start_event.y));
+        self.history.push((start_event.x, start_event.y, start_event.time));
         start_event
     }
 
@@ -114,8 +114,6 @@ impl MovingAverageStabilizer {
             return Some(next_event);
         }
 
-        let max_window = config.window_size.clamp(2, 32);
-
         // 1. Calculate instantaneous velocity (pixels per second)
         let raw_dt = next_event.time - self.last_time;
         let dt = if raw_dt > 0.002 {
@@ -134,30 +132,19 @@ impl MovingAverageStabilizer {
         self.prev_raw = Some((next_event.x, next_event.y));
         self.last_time = next_event.time;
 
-        // 2. Append to history buffer with fixed window size.
-        //    CRITICAL: The window size must remain constant during drawing.
-        //    Dynamically changing the window length causes discrete phase jumps,
-        //    which produce severe jagged sawtooth/sawtooth ripples along strokes.
-        self.history.push((next_event.x, next_event.y));
-        if self.history.len() > max_window {
-            self.history.remove(0);
-        }
+        // 2. Keep the samples inside the time window.
+        let window_sec = if config.window_ms.is_finite() {
+            config.window_ms.clamp(0.0, 500.0) * 0.001
+        } else {
+            0.0
+        };
+        self.history.push((next_event.x, next_event.y, next_event.time));
+        self.prune_history(next_event.time - window_sec);
 
-        // 3. Compute weighted moving average over the window:
-        //    Weights: w_i = (i + 1)^1.5 so latest samples have higher authority, avoiding phase lag.
-        let mut sum_x = 0.0f32;
-        let mut sum_y = 0.0f32;
-        let mut sum_weight = 0.0f32;
-
-        for (i, &(hx, hy)) in self.history.iter().enumerate() {
-            let weight = ((i + 1) as f32).powf(1.5);
-            sum_x += hx * weight;
-            sum_y += hy * weight;
-            sum_weight += weight;
-        }
-
-        let avg_x = if sum_weight > 0.0 { sum_x / sum_weight } else { next_event.x };
-        let avg_y = if sum_weight > 0.0 { sum_y / sum_weight } else { next_event.y };
+        // 3. Average the path over that window.
+        let (avg_x, avg_y) = self
+            .average_path(next_event.time, window_sec)
+            .unwrap_or((next_event.x, next_event.y));
 
         // 4. Smooth corner response:
         //    At very low velocity (stopping / sharp corners), blend smoothly towards raw point
@@ -177,6 +164,44 @@ impl MovingAverageStabilizer {
 
         // Pressure and timestamp are preserved untouched
         Some(StrokeEvent::new(smoothed_x, smoothed_y, next_event.pressure, next_event.time))
+    }
+
+    /// Drops samples older than `cutoff`, keeping one before it so the segment
+    /// crossing the window edge can still be interpolated.
+    fn prune_history(&mut self, cutoff: f32) {
+        let older = self.history.iter().take_while(|sample| sample.2 < cutoff).count();
+        self.history.drain(..older.saturating_sub(1));
+    }
+
+    /// Time average of the pen path over the last `window_sec` seconds:
+    /// sum(mid_i * w_i * dt_i) / sum(w_i * dt_i), with w = (1 - age / window)^1.5.
+    /// Weighting each segment by its duration makes the result independent of the
+    /// sample rate; the falloff favors recent motion, which limits lag.
+    /// Returns None when the window holds no elapsed time.
+    fn average_path(&self, now: f32, window_sec: f32) -> Option<(f32, f32)> {
+        if window_sec <= 0.0 {
+            return None;
+        }
+        let start = now - window_sec;
+        let (mut sum_x, mut sum_y, mut sum_weight) = (0.0f32, 0.0f32, 0.0f32);
+
+        for pair in self.history.windows(2) {
+            let ((x0, y0, t0), (x1, y1, t1)) = (pair[0], pair[1]);
+            let from = t0.max(start);
+            let duration = t1 - from;
+            if duration <= 0.0 {
+                continue;
+            }
+            let mid_time = from + duration * 0.5;
+            let along = (mid_time - t0) / (t1 - t0);
+            let age = now - mid_time;
+            let weight = (1.0 - age / window_sec).max(0.0).powf(1.5) * duration;
+            sum_x += (x0 + (x1 - x0) * along) * weight;
+            sum_y += (y0 + (y1 - y0) * along) * weight;
+            sum_weight += weight;
+        }
+
+        (sum_weight > 0.0).then(|| (sum_x / sum_weight, sum_y / sum_weight))
     }
 
     /// Resets internal stabilizer tracking for a concluded stroke.
@@ -215,7 +240,7 @@ mod tests {
         let mut stabilizer = MovingAverageStabilizer::new();
         let config = MovingAverageConfig {
             enabled: true,
-            window_size: 8,
+            window_ms: 100.0,
             velocity_multiplier: 2.0,
             ..Default::default()
         };
@@ -245,7 +270,7 @@ mod tests {
         let mut stabilizer = MovingAverageStabilizer::new();
         let config = MovingAverageConfig {
             enabled: true,
-            window_size: 8,
+            window_ms: 100.0,
             velocity_multiplier: 1.5,
             ..Default::default()
         };
@@ -268,7 +293,7 @@ mod tests {
         let mut stabilizer = MovingAverageStabilizer::new();
         let config = MovingAverageConfig {
             enabled: true,
-            window_size: 8,
+            window_ms: 100.0,
             velocity_multiplier: 1.5,
             ..Default::default()
         };
@@ -303,7 +328,7 @@ mod tests {
         let mut stabilizer = MovingAverageStabilizer::new();
         let config = MovingAverageConfig {
             enabled: true,
-            window_size: 10,
+            window_ms: 150.0,
             velocity_multiplier: 1.0,
             ..Default::default()
         };
@@ -322,7 +347,7 @@ mod tests {
         let mut stabilizer_no_weight = MovingAverageStabilizer::new();
         let config_no_weight = MovingAverageConfig {
             enabled: true,
-            window_size: 10,
+            window_ms: 150.0,
             velocity_multiplier: 1.0,
             weight: 0.0,
         };
@@ -330,7 +355,7 @@ mod tests {
         let mut stabilizer_weighted = MovingAverageStabilizer::new();
         let config_weighted = MovingAverageConfig {
             enabled: true,
-            window_size: 10,
+            window_ms: 150.0,
             velocity_multiplier: 1.0,
             weight: 1.0, // 100% weight: 100% moving average even at zero velocity
         };
@@ -345,9 +370,39 @@ mod tests {
 
         // With no weight, responsiveness collapses to 0.2, leaving output close to raw event (10.0)
         // With 1.0 weight, responsiveness stays at 1.0 (moving average is fully authoritative)
-        // avg_x will be (0*1 + 10*2.82) / (1 + 2.82) ~ 7.38
-        // out_no_weight = 10 + (7.38 - 10) * 0.2 = 9.47
-        // out_weighted = 10 + (7.38 - 10) * 1.0 = 7.38
         assert!(out_weighted.x < out_no_weight.x, "Weighted stabilizer must pull more strongly towards moving average: weighted={}, unweighted={}", out_weighted.x, out_no_weight.x);
+    }
+
+    /// Runs a 200 px/s wavy stroke at `rate_hz` and returns the final output.
+    fn smoothed_end(rate_hz: f32, window_ms: f32) -> StrokeEvent {
+        let config = MovingAverageConfig {
+            enabled: true,
+            window_ms,
+            weight: 1.0,
+            ..Default::default()
+        };
+        let at = |time: f32| StrokeEvent::new(200.0 * time, 20.0 * (time * 12.0).sin(), 1.0, time);
+        let mut stabilizer = MovingAverageStabilizer::new();
+        let mut last = stabilizer.begin_stroke(at(0.0), &config);
+        for i in 1..=(rate_hz * 0.5) as usize {
+            last = stabilizer.add_event(at(i as f32 / rate_hz), &config).unwrap();
+        }
+        last
+    }
+
+    #[test]
+    fn test_moving_average_independent_of_sample_rate() {
+        let slow = smoothed_end(60.0, 100.0);
+        let fast = smoothed_end(240.0, 100.0);
+        assert!((slow.x - fast.x).abs() < 1.0 && (slow.y - fast.y).abs() < 1.0, "60Hz {slow:?} vs 240Hz {fast:?}");
+    }
+
+    #[test]
+    fn test_moving_average_invalid_window_is_passthrough_or_clamped() {
+        let raw_x = 100.0;
+        for window_ms in [0.0, -50.0, f32::NAN, f32::INFINITY] {
+            assert!((smoothed_end(120.0, window_ms).x - raw_x).abs() < 0.001);
+        }
+        assert_eq!(smoothed_end(120.0, 10_000.0), smoothed_end(120.0, 500.0));
     }
 }

@@ -19,8 +19,8 @@ pub struct AppSettings {
     pub active_color: String,
     #[serde(default = "default_true")]
     pub moving_average_enabled: bool,
-    #[serde(default = "default_window_size")]
-    pub moving_average_window: u32,
+    #[serde(default = "default_window_ms")]
+    pub moving_average_window_ms: f32,
     #[serde(default = "default_velocity_multiplier")]
     pub moving_average_velocity_multiplier: f32,
     #[serde(default = "default_false")]
@@ -37,7 +37,7 @@ fn default_opacity() -> f32 { 1.0 }
 fn default_color() -> String { "#18181b".into() }
 fn default_true() -> bool { true }
 fn default_false() -> bool { false }
-fn default_window_size() -> u32 { 8 }
+fn default_window_ms() -> f32 { 100.0 }
 fn default_velocity_multiplier() -> f32 { 1.5 }
 fn default_string_length() -> f32 { 24.0 }
 
@@ -51,7 +51,7 @@ impl Default for AppSettings {
             brush_opacity: 1.0,
             active_color: "#18181b".into(),
             moving_average_enabled: true,
-            moving_average_window: 8,
+            moving_average_window_ms: 100.0,
             moving_average_velocity_multiplier: 1.5,
             pull_string_enabled: false,
             pull_string_radius: 24.0,

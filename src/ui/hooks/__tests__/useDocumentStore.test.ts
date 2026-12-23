@@ -265,14 +265,14 @@ describe("useDocumentStore (Zustand)", () => {
     const { setMovingAverageConfig } = useDocumentStore.getState();
 
     const initial = useDocumentStore.getState().movingAverageConfig;
-    expect(initial.enabled).toBe(false);
-    expect(initial.windowSize).toBe(8);
+    expect(initial.enabled).toBe(true);
+    expect(initial.windowMs).toBe(100);
     expect(initial.velocityMultiplier).toBe(1.5);
 
-    setMovingAverageConfig({ enabled: true, windowSize: 12 });
+    setMovingAverageConfig({ enabled: true, windowMs: 12 });
     const updated = useDocumentStore.getState().movingAverageConfig;
     expect(updated.enabled).toBe(true);
-    expect(updated.windowSize).toBe(12);
+    expect(updated.windowMs).toBe(12);
     expect(updated.velocityMultiplier).toBe(1.5);
   });
 });

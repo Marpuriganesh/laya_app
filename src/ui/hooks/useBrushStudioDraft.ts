@@ -147,7 +147,7 @@ export function useBrushStudioDraft(
     ...DEFAULT_STROKE_SMOOTHING_CONFIG,
     ...activePreset.smoothingConfig,
     movingAverage: {
-      ...(DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage ?? { enabled: false, windowSize: 8, velocityMultiplier: 1.5 }),
+      ...(DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage ?? { enabled: false, windowMs: 100, velocityMultiplier: 1.5 }),
       ...(activePreset.smoothingConfig.movingAverage ?? {}),
     },
     pullString: {

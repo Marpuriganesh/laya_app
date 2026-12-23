@@ -152,7 +152,7 @@ export class WasmBrushBridge {
     if (!this.engine) return;
     this.engine.set_moving_average_config(
       config.enabled,
-      config.windowSize,
+      config.windowMs,
       config.velocityMultiplier,
       config.weight ?? 0.0
     );

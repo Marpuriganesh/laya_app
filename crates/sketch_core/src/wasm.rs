@@ -389,13 +389,13 @@ impl WasmBrushEngine {
     pub fn set_moving_average_config(
         &mut self,
         enabled: bool,
-        window_size: u32,
+        window_ms: f32,
         velocity_multiplier: f32,
         weight: Option<f32>,
     ) {
         self.engine.config.moving_average = crate::stroke::MovingAverageConfig {
             enabled,
-            window_size: window_size as usize,
+            window_ms,
             velocity_multiplier,
             weight: weight.unwrap_or(0.0),
         };
