@@ -1,0 +1,275 @@
+use super::*;
+
+const XML: &str = concat!(
+    "<Preset name=\"Ink\" paintopid=\"paintbrush\">",
+    "<param name=\"UnknownThing\" type=\"string\"><![CDATA[keep <me> & me]]></param>",
+    "<param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" spacing=\"0.1\" angle=\"0\" density=\"1\"><MaskGenerator diameter=\"5\" ratio=\"1\" hfade=\"1\" vfade=\"1\" spikes=\"2\"/></Brush>]]></param>",
+    "<param name=\"PressureSize\" type=\"internal\">true</param>",
+    "<param name=\"SizeUseCurve\" type=\"internal\">true</param>",
+    "<param name=\"SizeUseSameCurve\" type=\"internal\">true</param>",
+    "<param name=\"SizeValue\" type=\"internal\">1</param>",
+    "<param name=\"SizecommonCurve\" type=\"string\"><![CDATA[0,0.25;1,1;]]></param>",
+    "<param name=\"SizeSensor\" type=\"string\"><![CDATA[<!DOCTYPE params> <params id=\"pressure\"/> ]]></param>",
+    "<param name=\"OpacityValue\" type=\"internal\">0.8</param>",
+    "</Preset>",
+);
+
+fn kpp(chunk_type: &[u8; 4], xml: impl AsRef<[u8]>) -> Vec<u8> {
+    let xml = xml.as_ref();
+    let mut data = b"preset\0".to_vec();
+    if chunk_type == b"zTXt" {
+        use std::io::Write;
+        data.push(0);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(xml).unwrap();
+        data.extend(encoder.finish().unwrap());
+    } else {
+        data.extend_from_slice(xml);
+    }
+    let mut bytes = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    png::append_chunk(&mut bytes, chunk_type, &data);
+    png::append_chunk(&mut bytes, b"IEND", &[]);
+    bytes
+}
+
+fn load() -> KppDocument {
+    KppDocument::parse(&kpp(b"zTXt", XML)).unwrap()
+}
+
+#[test]
+fn reads_tip_and_options() {
+    let settings = load().settings().unwrap();
+    assert_eq!(settings.name, "Ink");
+    let tip = settings.tip.clone().unwrap();
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0 });
+    assert_eq!(tip.spacing, 0.1);
+    let size = settings.option(OptionKind::Size).unwrap();
+    assert!(size.checked && size.use_curve);
+    assert_eq!(size.sensors[0].curve, vec![(0.0, 0.25), (1.0, 1.0)]);
+    assert_eq!(settings.option(OptionKind::Opacity).unwrap().strength, 0.8);
+    assert!(settings.option(OptionKind::Flow).is_none());
+}
+
+#[test]
+fn unchanged_settings_keep_the_original_bytes() {
+    for chunk_type in [b"tEXt", b"zTXt"] {
+        let bytes = kpp(chunk_type, XML);
+        let mut document = KppDocument::parse(&bytes).unwrap();
+        let settings = document.settings().unwrap();
+        document.apply(&settings).unwrap();
+        assert_eq!(document.to_bytes(), bytes);
+    }
+}
+
+#[test]
+fn changing_one_value_changes_only_that_value() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.options.iter_mut().find(|(kind, _)| *kind == OptionKind::Opacity).unwrap().1.strength = 0.5;
+    document.apply(&settings).unwrap();
+    assert_eq!(document.xml(), XML.replace(">0.8<", ">0.5<"));
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap();
+    assert_eq!(reloaded.settings().unwrap(), settings);
+}
+
+#[test]
+fn every_edit_survives_a_reload_and_keeps_unknown_data() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.name = "My \"Ink\" & <co>".into();
+    settings.airbrush = true;
+    let tip = settings.tip.as_mut().unwrap();
+    tip.spacing = 0.25;
+    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3 };
+    let size = &mut settings.options[0].1;
+    size.mode = 2;
+    size.sensors = vec![
+        Sensor { id: "pressure".into(), curve: vec![(0.0, 0.0), (1.0, 0.5)] },
+        Sensor { id: "fuzzy".into(), curve: Vec::new() },
+    ];
+    settings.laya_smoothing = Some("{\"windowMs\":100}".into());
+    settings.laya_tags = Some("Inking,]]>odd".into());
+    document.apply(&settings).unwrap();
+
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap();
+    assert_eq!(reloaded.settings().unwrap(), settings);
+    assert!(reloaded.xml().contains("<![CDATA[keep <me> & me]]>"));
+    assert!(reloaded.xml().contains("density=&quot;1&quot;") || reloaded.xml().contains("density=\"1\""));
+}
+
+#[test]
+fn switching_to_a_predefined_tip_builds_a_new_definition() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.tip.as_mut().unwrap().shape = TipShape::Predefined {
+        brush_type: "gbr_brush".into(),
+        filename: "chalk & more.gbr".into(),
+        scale: 0.5,
+    };
+    document.apply(&settings).unwrap();
+    assert_eq!(document.settings().unwrap(), settings);
+}
+
+#[test]
+fn zero_negative_and_non_finite_values_are_clamped_or_ignored() {
+    let xml = XML
+        .replace("diameter=\"5\"", "diameter=\"-3\"")
+        .replace("spacing=\"0.1\"", "spacing=\"NaN\"")
+        .replace("hfade=\"1\"", "hfade=\"7\"");
+    let mut document = KppDocument::parse(&kpp(b"tEXt", &xml)).unwrap();
+    let mut settings = document.settings().unwrap();
+    let tip = settings.tip.clone().unwrap();
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0 });
+    assert_eq!(tip.spacing, 0.1);
+
+    settings.options[0].1.strength = f32::NAN;
+    document.apply(&settings).unwrap();
+    assert!(document.xml().contains("name=\"SizeValue\" type=\"internal\">1<"));
+}
+
+#[test]
+fn damaged_input_returns_errors() {
+    let good = kpp(b"zTXt", XML);
+    assert_eq!(KppDocument::parse(b"").unwrap_err(), KppError::NotPng);
+    assert_eq!(KppDocument::parse(b"GIF89a").unwrap_err(), KppError::NotPng);
+    assert_eq!(KppDocument::parse(&good[..40]).unwrap_err(), KppError::Truncated);
+    assert_eq!(KppDocument::parse(&good[..8]).unwrap_err(), KppError::MissingPreset);
+    assert!(matches!(KppDocument::parse(&kpp(b"tEXt", "<Preset")), Err(KppError::BadXml(_))));
+    let mut huge_length = good.clone();
+    huge_length[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(KppDocument::parse(&huge_length).unwrap_err(), KppError::Truncated);
+}
+
+/// `XML` renamed to `Silkeslør`, with `ø` as the single Latin-1 byte 0xF8.
+fn latin1_xml() -> Vec<u8> {
+    let xml = XML.replace("name=\"Ink\"", "name=\"Silkesl?r\"");
+    let mut bytes = xml.into_bytes();
+    let placeholder = bytes.iter().position(|&byte| byte == b'?').unwrap();
+    bytes[placeholder] = 0xF8;
+    bytes
+}
+
+#[test]
+fn invalid_utf8_loads_and_keeps_its_original_bytes() {
+    for chunk_type in [b"tEXt", b"zTXt"] {
+        let bytes = kpp(chunk_type, latin1_xml());
+        let mut document = KppDocument::parse(&bytes).unwrap();
+        let mut settings = document.settings().unwrap();
+        assert_eq!(settings.name, "Silkeslør");
+        document.apply(&settings).unwrap();
+        assert_eq!(document.to_bytes(), bytes);
+
+        // Editing another value must leave the raw byte as it was.
+        settings.options[0].1.strength = 0.5;
+        document.apply(&settings).unwrap();
+        let expected = latin1_xml();
+        let position = expected.windows(16).position(|window| window.starts_with(b"\"SizeValue\"")).unwrap();
+        let mut expected = expected;
+        let value = position + expected[position..].iter().position(|&byte| byte == b'>').unwrap() + 1;
+        assert_eq!(expected[value], b'1');
+        expected.splice(value..=value, *b"0.5");
+        assert_eq!(document.to_bytes(), kpp(chunk_type, expected));
+    }
+}
+
+#[test]
+fn renaming_replaces_the_invalid_bytes_with_utf8() {
+    let mut document = KppDocument::parse(&kpp(b"tEXt", latin1_xml())).unwrap();
+    let mut settings = document.settings().unwrap();
+    settings.name = "Rå silke".into();
+    document.apply(&settings).unwrap();
+    assert_eq!(document.to_bytes(), kpp(b"tEXt", XML.replace("name=\"Ink\"", "name=\"Rå silke\"")));
+}
+
+#[test]
+fn several_new_params_are_all_appended() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.airbrush = true;
+    settings.laya_smoothing = Some("{}".into());
+    settings.laya_tags = Some("Ink".into());
+    document.apply(&settings).unwrap();
+    assert_eq!(document.settings().unwrap(), settings);
+    assert!(document.xml().ends_with("Ink]]></param></Preset>"));
+}
+
+#[test]
+fn reserved_private_use_characters_are_rejected() {
+    let xml = XML.replace("name=\"Ink\"", "name=\"\u{10FF80}\"");
+    assert!(matches!(KppDocument::parse(&kpp(b"tEXt", &xml)), Err(KppError::BadXml(_))));
+}
+
+#[test]
+fn empty_predefined_tip_strings_are_written() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.tip.as_mut().unwrap().shape = TipShape::Predefined { brush_type: String::new(), filename: String::new(), scale: 1.0 };
+    document.apply(&settings).unwrap();
+    assert_eq!(document.settings().unwrap(), settings);
+}
+
+#[test]
+fn line_breaks_and_tabs_in_names_reload_unchanged() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.name = "Line one\nLine two\tTab\r\nEnd".into();
+    document.apply(&settings).unwrap();
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap();
+    assert_eq!(reloaded.settings().unwrap().name, settings.name);
+}
+
+/// Opt-in check against real presets:
+/// `LAYA_KPP_DIR=<folder> cargo test --manifest-path crates/sketch_core/Cargo.toml real_presets -- --ignored`
+#[test]
+#[ignore = "needs a local folder of Krita presets"]
+fn real_presets_parse_and_round_trip() {
+    let folder = std::env::var("LAYA_KPP_DIR").expect("set LAYA_KPP_DIR");
+    let mut pending = vec![std::path::PathBuf::from(folder)];
+    let (mut checked, mut failures) = (0, Vec::new());
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            pending.extend(std::fs::read_dir(&path).unwrap().flatten().map(|entry| entry.path()));
+        } else if path.extension().is_some_and(|extension| extension == "kpp") {
+            checked += 1;
+            if let Err(reason) = round_trip(&std::fs::read(&path).unwrap()) {
+                failures.push(format!("{}: {reason}", path.display()));
+            }
+        }
+    }
+    println!("checked {checked} presets");
+    assert!(failures.is_empty(), "{} failed:\n{}", failures.len(), failures[..failures.len().min(10)].join("\n"));
+}
+
+/// Unchanged save is byte identical, and editing every option reloads as written.
+fn round_trip(bytes: &[u8]) -> Result<(), String> {
+    let mut document = KppDocument::parse(bytes).map_err(|error| error.to_string())?;
+    let mut settings = document.settings().map_err(|error| error.to_string())?;
+    document.apply(&settings).map_err(|error| error.to_string())?;
+    if document.to_bytes() != bytes {
+        return Err("unchanged save altered the file".into());
+    }
+    settings.name.push_str(" edited");
+    if let Some(tip) = settings.tip.as_mut() {
+        tip.spacing = 0.42;
+    }
+    for (_, option) in &mut settings.options {
+        option.strength = 0.5;
+        option.sensors.push(Sensor { id: "speed".into(), curve: vec![(0.0, 0.0), (1.0, 1.0)] });
+    }
+    document.apply(&settings).map_err(|error| error.to_string())?;
+    let reloaded = KppDocument::parse(&document.to_bytes()).map_err(|error| error.to_string())?;
+    if reloaded.settings().map_err(|error| error.to_string())? != settings {
+        return Err("edited settings did not reload".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn low_private_use_characters_are_saved_unchanged() {
+    let xml = XML.replace("keep <me>", "keep \u{10FF00}");
+    let mut document = KppDocument::parse(&kpp(b"tEXt", &xml)).unwrap();
+    let mut settings = document.settings().unwrap();
+    settings.airbrush = true;
+    document.apply(&settings).unwrap();
+    assert!(document.to_bytes().windows(4).any(|window| window == "\u{10FF00}".as_bytes()));
+}

@@ -1,0 +1,137 @@
+//! Preset XML -> [`KppSettings`].
+
+use super::settings::{CurveOption, KppSettings, OptionKind, Sensor, Texture, Tip, TipShape};
+use super::splice::{param_text, parse_xml};
+use super::text::display;
+use roxmltree::{Document, Node};
+
+pub(super) fn read_settings(document: &Document) -> KppSettings {
+    let root = document.root_element();
+    let options = OptionKind::ALL
+        .into_iter()
+        .filter_map(|kind| Some((kind, read_option(document, kind)?)))
+        .collect();
+    KppSettings {
+        name: display(root.attribute("name").unwrap_or_default()),
+        paintop_id: root.attribute("paintopid").unwrap_or_default().to_string(),
+        tip: param_text(document, "brush_definition").and_then(|text| read_tip(&text)),
+        airbrush: flag(document, "PaintOpSettings/isAirbrushing"),
+        options,
+        texture: read_texture(document),
+        laya_smoothing: param_text(document, "laya_smoothing").map(|text| display(&text)),
+        laya_tags: param_text(document, "laya_tags").map(|text| display(&text)),
+    }
+}
+
+fn flag(document: &Document, name: &str) -> bool {
+    param_text(document, name).is_some_and(|text| text == "true")
+}
+
+/// Parses a finite number; NaN, infinity and junk count as missing.
+fn parse_number(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|value| value.is_finite())
+}
+
+fn number(document: &Document, name: &str, fallback: f32) -> f32 {
+    param_text(document, name).and_then(|text| parse_number(&text)).unwrap_or(fallback)
+}
+
+fn attribute(node: Node, name: &str, fallback: f32) -> f32 {
+    node.attribute(name).and_then(parse_number).unwrap_or(fallback)
+}
+
+/// A tip that cannot be parsed is treated as absent and left as it is in the file.
+fn read_tip(definition: &str) -> Option<Tip> {
+    let document = parse_xml(definition).ok()?;
+    let brush = document.root_element();
+    let brush_type = brush.attribute("type")?;
+    let shape = if brush_type == "auto_brush" {
+        let mask = brush.children().find(|node| node.has_tag_name("MaskGenerator"))?;
+        TipShape::Auto {
+            diameter: attribute(mask, "diameter", 1.0).max(0.01),
+            ratio: attribute(mask, "ratio", 1.0).clamp(0.01, 1.0),
+            hfade: attribute(mask, "hfade", 1.0).clamp(0.0, 1.0),
+            vfade: attribute(mask, "vfade", 1.0).clamp(0.0, 1.0),
+        }
+    } else {
+        TipShape::Predefined {
+            brush_type: brush_type.to_string(),
+            filename: display(brush.attribute("filename")?),
+            scale: attribute(brush, "scale", 1.0).max(0.001),
+        }
+    };
+    Some(Tip {
+        shape,
+        spacing: attribute(brush, "spacing", 0.1).max(0.0),
+        angle: attribute(brush, "angle", 0.0),
+    })
+}
+
+fn read_option(document: &Document, kind: OptionKind) -> Option<CurveOption> {
+    let prefix = kind.prefix();
+    let strength_name = format!("{prefix}Value");
+    let strength = param_text(document, &strength_name).and_then(|text| parse_number(&text))?;
+    let same_curve = flag(document, &format!("{prefix}UseSameCurve"));
+    let common = param_text(document, &format!("{prefix}commonCurve")).map(|text| read_curve(&text));
+    let mut sensors = param_text(document, &format!("{prefix}Sensor"))
+        .map(|text| read_sensors(&text))
+        .unwrap_or_default();
+    if same_curve {
+        for sensor in &mut sensors {
+            sensor.curve = common.clone().unwrap_or_default();
+        }
+    }
+    Some(CurveOption {
+        checked: flag(document, &format!("Pressure{prefix}")),
+        use_curve: flag(document, &format!("{prefix}UseCurve")),
+        strength,
+        mode: number(document, &format!("{prefix}curveMode"), 0.0).clamp(0.0, 4.0) as u8,
+        sensors,
+    })
+}
+
+/// Either one `<params id="pressure">` or a `sensorslist` of `<ChildSensor>`s.
+fn read_sensors(text: &str) -> Vec<Sensor> {
+    let Ok(document) = parse_xml(text) else {
+        return Vec::new();
+    };
+    let root = document.root_element();
+    let nodes: Vec<Node> = if root.attribute("id") == Some("sensorslist") {
+        root.children().filter(|node| node.has_tag_name("ChildSensor")).collect()
+    } else {
+        vec![root]
+    };
+    nodes
+        .into_iter()
+        .filter_map(|node| {
+            let curve = node.children().find(|child| child.has_tag_name("curve"));
+            Some(Sensor {
+                id: node.attribute("id")?.to_string(),
+                curve: curve.and_then(|child| child.text()).map(read_curve).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// Krita curve string: `"0,0;0.5,0.25;1,1;"`.
+fn read_curve(text: &str) -> Vec<(f32, f32)> {
+    text.split(';')
+        .filter_map(|pair| {
+            let (input, output) = pair.split_once(',')?;
+            Some((parse_number(input)?.clamp(0.0, 1.0), parse_number(output)?.clamp(0.0, 1.0)))
+        })
+        .collect()
+}
+
+fn read_texture(document: &Document) -> Option<Texture> {
+    let pattern_file = display(&param_text(document, "Texture/Pattern/PatternFileName")?);
+    Some(Texture {
+        enabled: flag(document, "Texture/Pattern/Enabled"),
+        pattern_file,
+        scale: number(document, "Texture/Pattern/Scale", 1.0).max(0.001),
+        brightness: number(document, "Texture/Pattern/Brightness", 0.0),
+        contrast: number(document, "Texture/Pattern/Contrast", 1.0),
+        invert: flag(document, "Texture/Pattern/Invert"),
+        mode: number(document, "Texture/Pattern/TexturingMode", 0.0).clamp(0.0, 255.0) as u8,
+    })
+}

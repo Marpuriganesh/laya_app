@@ -14,6 +14,8 @@ pub mod canvas;
 pub mod config;
 pub mod dynamics;
 pub mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod kpp;
 pub mod krita_mask;
 pub mod krita_pixel;
 pub mod rasterizer;

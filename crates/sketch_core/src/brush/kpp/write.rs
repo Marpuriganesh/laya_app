@@ -1,0 +1,199 @@
+//! Writes only the settings that changed back into the preset XML.
+
+use super::KppError;
+use super::settings::{CurveOption, KppSettings, OptionKind, Sensor, Texture, Tip, TipShape};
+use super::splice::{Editor, escape, param_text, parse_xml};
+use roxmltree::Document;
+
+pub(super) fn apply_changes(
+    xml: &str,
+    document: &Document,
+    old: &KppSettings,
+    new: &KppSettings,
+) -> Result<String, KppError> {
+    let mut editor = Editor::new(xml, document);
+    if new.name != old.name {
+        editor.set_root_attribute("name", &new.name);
+    }
+    if new.airbrush != old.airbrush {
+        set_flag(&mut editor, "PaintOpSettings/isAirbrushing", new.airbrush)?;
+    }
+    if let Some(tip) = new.tip.as_ref().filter(|tip| old.tip.as_ref() != Some(*tip)) {
+        write_tip(&mut editor, param_text(document, "brush_definition"), old.tip.as_ref(), tip)?;
+    }
+    for (kind, option) in &new.options {
+        if old.option(*kind) != Some(option) {
+            write_option(&mut editor, *kind, old.option(*kind), option)?;
+        }
+    }
+    if let Some(texture) = new.texture.as_ref() {
+        write_texture(&mut editor, old.texture.as_ref(), texture)?;
+    }
+    for (name, before, after) in [
+        ("laya_smoothing", &old.laya_smoothing, &new.laya_smoothing),
+        ("laya_tags", &old.laya_tags, &new.laya_tags),
+    ] {
+        if before != after {
+            editor.set_param(name, after.as_deref().unwrap_or_default(), false)?;
+        }
+    }
+    Ok(editor.finish())
+}
+
+fn set_flag(editor: &mut Editor, name: &str, value: bool) -> Result<(), KppError> {
+    editor.set_param(name, &value.to_string(), true)
+}
+
+/// Writes a number, ignoring NaN and infinity so they never reach the file.
+fn set_number(editor: &mut Editor, name: &str, value: f32) -> Result<(), KppError> {
+    if !value.is_finite() {
+        return Ok(());
+    }
+    editor.set_param(name, &value.to_string(), true)
+}
+
+/// Edits the existing `<Brush>` when the tip kind is unchanged, keeping its other
+/// attributes; otherwise builds a new one.
+fn write_tip(
+    editor: &mut Editor,
+    existing: Option<String>,
+    old: Option<&Tip>,
+    new: &Tip,
+) -> Result<(), KppError> {
+    let same_kind = old.filter(|old| std::mem::discriminant(&old.shape) == std::mem::discriminant(&new.shape));
+    let definition = match (existing, same_kind) {
+        (Some(definition), Some(old)) => edit_tip(&definition, old, new)?,
+        _ => build_tip(new),
+    };
+    editor.set_param("brush_definition", &definition, false)
+}
+
+fn tip_attributes(tip: &Tip) -> Vec<(&'static str, &'static str, String)> {
+    let mut attributes = Vec::new();
+    for (name, value) in [("spacing", tip.spacing), ("angle", tip.angle)] {
+        push_number(&mut attributes, "Brush", name, value);
+    }
+    match &tip.shape {
+        TipShape::Auto { diameter, ratio, hfade, vfade } => {
+            for (name, value) in [("diameter", diameter), ("ratio", ratio), ("hfade", hfade), ("vfade", vfade)] {
+                push_number(&mut attributes, "MaskGenerator", name, *value);
+            }
+        }
+        TipShape::Predefined { brush_type, filename, scale } => {
+            attributes.push(("Brush", "type", brush_type.clone()));
+            attributes.push(("Brush", "filename", filename.clone()));
+            push_number(&mut attributes, "Brush", "scale", *scale);
+        }
+    }
+    attributes
+}
+
+/// Adds a number unless it is NaN or infinite, so those never reach the file.
+fn push_number(attributes: &mut Vec<(&'static str, &'static str, String)>, tag: &'static str, name: &'static str, value: f32) {
+    if value.is_finite() {
+        attributes.push((tag, name, value.to_string()));
+    }
+}
+
+/// Sets only the attributes that differ, so the others keep their original text.
+fn edit_tip(definition: &str, old: &Tip, new: &Tip) -> Result<String, KppError> {
+    let document = parse_xml(definition)?;
+    let mut editor = Editor::new(definition, &document);
+    let before = tip_attributes(old);
+    for attribute in tip_attributes(new).iter().filter(|attribute| !before.contains(attribute)) {
+        let (tag, name, value) = attribute;
+        editor.set_element_attribute(tag, name, value);
+    }
+    Ok(editor.finish())
+}
+
+fn build_tip(tip: &Tip) -> String {
+    let attributes = |wanted: &str| -> String {
+        tip_attributes(tip)
+            .iter()
+            .filter(|(tag, _, _)| *tag == wanted)
+            .map(|(_, name, value)| format!(" {name}=\"{}\"", escape(value)))
+            .collect()
+    };
+    match tip.shape {
+        TipShape::Auto { .. } => format!(
+            "<Brush type=\"auto_brush\" BrushVersion=\"2\"{}><MaskGenerator type=\"circle\" id=\"default\" spikes=\"2\" antialiasEdges=\"1\"{}/></Brush>",
+            attributes("Brush"),
+            attributes("MaskGenerator")
+        ),
+        TipShape::Predefined { .. } => format!("<Brush BrushVersion=\"2\"{}/>", attributes("Brush")),
+    }
+}
+
+fn write_option(
+    editor: &mut Editor,
+    kind: OptionKind,
+    old: Option<&CurveOption>,
+    new: &CurveOption,
+) -> Result<(), KppError> {
+    let prefix = kind.prefix();
+    if old.map(|old| old.checked) != Some(new.checked) {
+        set_flag(editor, &format!("Pressure{prefix}"), new.checked)?;
+    }
+    if old.map(|old| old.use_curve) != Some(new.use_curve) {
+        set_flag(editor, &format!("{prefix}UseCurve"), new.use_curve)?;
+    }
+    if old.map(|old| old.strength) != Some(new.strength) {
+        set_number(editor, &format!("{prefix}Value"), new.strength)?;
+    }
+    if old.map(|old| old.mode) != Some(new.mode) {
+        set_number(editor, &format!("{prefix}curveMode"), f32::from(new.mode.min(4)))?;
+    }
+    if old.map(|old| &old.sensors) != Some(&new.sensors) {
+        // Each sensor gets its own curve, so the shared curve must be switched off.
+        editor.set_param(&format!("{prefix}Sensor"), &build_sensors(&new.sensors), false)?;
+        set_flag(editor, &format!("{prefix}UseSameCurve"), false)?;
+    }
+    Ok(())
+}
+
+fn build_sensors(sensors: &[Sensor]) -> String {
+    let body = |sensor: &Sensor| -> String {
+        if sensor.curve.is_empty() {
+            return String::new();
+        }
+        let points: String = sensor
+            .curve
+            .iter()
+            .filter(|(input, output)| input.is_finite() && output.is_finite())
+            .map(|(input, output)| format!("{},{};", input.clamp(0.0, 1.0), output.clamp(0.0, 1.0)))
+            .collect();
+        format!("<curve>{points}</curve>")
+    };
+    let inner = match sensors {
+        [only] => return format!("<!DOCTYPE params><params id=\"{}\">{}</params>", escape(&only.id), body(only)),
+        many => many
+            .iter()
+            .map(|sensor| format!("<ChildSensor id=\"{}\">{}</ChildSensor>", escape(&sensor.id), body(sensor)))
+            .collect::<String>(),
+    };
+    format!("<!DOCTYPE params><params id=\"sensorslist\">{inner}</params>")
+}
+
+fn write_texture(editor: &mut Editor, old: Option<&Texture>, new: &Texture) -> Result<(), KppError> {
+    if old.map(|old| old.enabled) != Some(new.enabled) {
+        set_flag(editor, "Texture/Pattern/Enabled", new.enabled)?;
+    }
+    if old.map(|old| &old.pattern_file) != Some(&new.pattern_file) {
+        editor.set_param("Texture/Pattern/PatternFileName", &new.pattern_file, false)?;
+    }
+    for (name, before, after) in [
+        ("Texture/Pattern/Scale", old.map(|old| old.scale), new.scale),
+        ("Texture/Pattern/Brightness", old.map(|old| old.brightness), new.brightness),
+        ("Texture/Pattern/Contrast", old.map(|old| old.contrast), new.contrast),
+        ("Texture/Pattern/TexturingMode", old.map(|old| f32::from(old.mode)), f32::from(new.mode)),
+    ] {
+        if before != Some(after) {
+            set_number(editor, name, after)?;
+        }
+    }
+    if old.map(|old| old.invert) != Some(new.invert) {
+        set_flag(editor, "Texture/Pattern/Invert", new.invert)?;
+    }
+    Ok(())
+}

@@ -1,0 +1,119 @@
+//! The part of a Krita preset that this app understands, in Krita's units.
+
+/// Settings read from, and written to, a preset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KppSettings {
+    pub name: String,
+    /// Krita engine, e.g. `paintbrush` (Pixel) or `colorsmudge`.
+    pub paintop_id: String,
+    /// Absent for engines that have no brush tip.
+    pub tip: Option<Tip>,
+    pub airbrush: bool,
+    /// Curve options present in the file.
+    pub options: Vec<(OptionKind, CurveOption)>,
+    pub texture: Option<Texture>,
+    /// Smoothing as JSON. Laya-only; Krita has no per-brush equivalent.
+    pub laya_smoothing: Option<String>,
+    /// Comma-separated tags. Laya-only.
+    pub laya_tags: Option<String>,
+}
+
+impl KppSettings {
+    pub fn option(&self, kind: OptionKind) -> Option<&CurveOption> {
+        self.options.iter().find(|(candidate, _)| *candidate == kind).map(|(_, option)| option)
+    }
+}
+
+/// `brush_definition`: the dab shape and spacing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tip {
+    pub shape: TipShape,
+    /// Fraction of the dab size.
+    pub spacing: f32,
+    /// Radians.
+    pub angle: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TipShape {
+    /// Krita `auto_brush`. `hfade`/`vfade` are 1 for a hard edge (`softness = 1 - fade`).
+    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32 },
+    /// A bitmap tip file. Size is `scale * tip width`.
+    Predefined { brush_type: String, filename: String, scale: f32 },
+}
+
+/// The dynamics-capable options. Each is stored under the same key pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    Size,
+    Opacity,
+    Flow,
+    Rotation,
+    Scatter,
+    Softness,
+    Spacing,
+    Ratio,
+    TextureStrength,
+}
+
+impl OptionKind {
+    pub const ALL: [Self; 9] = [
+        Self::Size,
+        Self::Opacity,
+        Self::Flow,
+        Self::Rotation,
+        Self::Scatter,
+        Self::Softness,
+        Self::Spacing,
+        Self::Ratio,
+        Self::TextureStrength,
+    ];
+
+    /// Prefix of this option's parameter names, e.g. `SizeValue`.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Size => "Size",
+            Self::Opacity => "Opacity",
+            Self::Flow => "Flow",
+            Self::Rotation => "Rotation",
+            Self::Scatter => "Scatter",
+            Self::Softness => "Softness",
+            Self::Spacing => "Spacing",
+            Self::Ratio => "Ratio",
+            Self::TextureStrength => "Texture/Strength/",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveOption {
+    /// Krita `Pressure<Name>`: the option's checkbox (despite the name).
+    pub checked: bool,
+    /// Whether sensor curves modulate the value.
+    pub use_curve: bool,
+    /// Base amount, e.g. opacity or flow itself.
+    pub strength: f32,
+    /// How sensors combine: 0 multiply, 1 add, 2 max, 3 min, 4 difference.
+    pub mode: u8,
+    pub sensors: Vec<Sensor>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sensor {
+    /// Krita sensor id, e.g. `pressure`, `fuzzy`, `drawingangle`.
+    pub id: String,
+    /// `(input, output)` control points. Empty means linear.
+    pub curve: Vec<(f32, f32)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Texture {
+    pub enabled: bool,
+    pub pattern_file: String,
+    pub scale: f32,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub invert: bool,
+    /// Krita `TexturingMode`.
+    pub mode: u8,
+}
