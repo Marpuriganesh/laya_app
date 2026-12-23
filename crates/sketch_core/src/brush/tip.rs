@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use super::krita_mask::KritaCircleMask;
+
 /// Represents the type and geometry configuration of a brush tip.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrushTipType {
@@ -130,18 +132,10 @@ impl BrushTipRasterizer {
 
     /// Renders an AutoBrush circular or elliptical tip matching Krita's `KisCircleMaskGenerator`.
     ///
-    /// # Coordinates & Rotation
-    /// Rotates coordinates into local brush space:
+    /// The falloff, anti-aliasing and supersampling live in `krita_mask::KritaCircleMask`.
+    /// Coordinates are rotated into brush space there as
     ///   x_r = dx * cos(θ) + dy * sin(θ)
     ///   y_r = -dx * sin(θ) + dy * cos(θ)
-    ///
-    /// # Elliptical Metric
-    ///   u = x_r / r_x
-    ///   v = y_r / r_y
-    ///   d = sqrt(u^2 + v^2)
-    ///
-    /// # Subpixel Anti-Aliasing
-    /// Applies analytical coverage band along outer perimeter.
     #[allow(clippy::too_many_arguments)]
     pub fn render_auto_brush(
         &self,
@@ -160,61 +154,14 @@ impl BrushTipRasterizer {
             out_mask.resize(total_pixels, 0);
         }
 
-        let cos_a = angle_rad.cos();
-        let sin_a = angle_rad.sin();
-        let r_x = radius.max(0.5);
-        let r_y = (radius * aspect_ratio.clamp(0.01, 1.0)).max(0.5);
-
-        let fade_r = 1.0 - softness.clamp(0.0, 1.0);
-        let softness_range = softness.clamp(0.001, 1.0);
+        let mask = KritaCircleMask::new(radius, aspect_ratio, angle_rad, softness, antialias);
 
         for y in 0..size {
             let dy = (y as f32 + 0.5) - sub_y;
             let row = y * size;
             for x in 0..size {
                 let dx = (x as f32 + 0.5) - sub_x;
-
-                // 2D coordinate rotation into local brush space
-                let xr = dx * cos_a + dy * sin_a;
-                let yr = -dx * sin_a + dy * cos_a;
-
-                // Normalized elliptical distance
-                let u = xr / r_x;
-                let v = yr / r_y;
-                let d = (u * u + v * v).sqrt();
-
-                if d > 1.0 + (0.5 / r_x) {
-                    out_mask[row + x] = 0;
-                    continue;
-                }
-
-                let alpha = if !antialias {
-                    if d <= 1.0 {
-                        if softness <= 0.001 || d <= fade_r {
-                            255
-                        } else {
-                            let ratio = (1.0 - d) / softness_range;
-                            (ratio * 255.0).clamp(0.0, 255.0) as u8
-                        }
-                    } else {
-                        0
-                    }
-                } else {
-                    // Analytical 1-pixel subpixel anti-aliasing band
-                    let perimeter_dist = d * r_x;
-                    let coverage = (r_x + 0.5 - perimeter_dist).clamp(0.0, 1.0);
-
-                    if coverage <= 0.0 {
-                        0
-                    } else if softness <= 0.001 || d <= fade_r {
-                        (coverage * 255.0).round().clamp(0.0, 255.0) as u8
-                    } else {
-                        let soft_ratio = ((1.0 - d) / softness_range).clamp(0.0, 1.0);
-                        (coverage * soft_ratio * 255.0).round().clamp(0.0, 255.0) as u8
-                    }
-                };
-
-                out_mask[row + x] = alpha;
+                out_mask[row + x] = mask.alpha_at_pixel(dx, dy);
             }
         }
 

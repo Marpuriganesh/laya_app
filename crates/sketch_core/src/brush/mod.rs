@@ -14,6 +14,7 @@ pub mod canvas;
 pub mod config;
 pub mod dynamics;
 pub mod engine;
+pub mod krita_mask;
 pub mod krita_pixel;
 pub mod rasterizer;
 pub mod rect;
