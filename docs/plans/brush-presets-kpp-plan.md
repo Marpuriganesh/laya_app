@@ -77,7 +77,9 @@ The main window owns brush state and disk writes. Detached panels send store act
 
 ## Status
 
-Phase 1 (`.kpp` reader/writer) is done, in `crates/sketch_core/src/brush/kpp/`. Phases 2-4 are not started.
+Phase 1 (`.kpp` reader/writer) is done, in `crates/sketch_core/src/brush/kpp/`. Phase 2 (storage: `preset_store.rs`, `preset_import.rs`, built-ins in `resources/presets/`) is written but not wired into the app. Phases 3-4 are not started.
+
+Known gaps: packaged builds do not bundle `resources/`; a renamed tip or pattern on import is only warned about.
 
 It uses `roxmltree` instead of `quick-xml`, and is left out of wasm builds by target instead of a Cargo feature.
 

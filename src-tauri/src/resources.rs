@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,58 +30,37 @@ pub fn ensure_resource_directories(app: &tauri::AppHandle) -> Result<(), String>
     for sub in &subdirs {
         let dir = root.join(sub);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-
-    // Seed real default assets if brushes folder is empty
-    let brushes_dir = root.join("brushes");
-    if let Ok(entries) = fs::read_dir(&brushes_dir) {
-        if entries.count() == 0 {
-            seed_default_brushes(app, &brushes_dir);
-        }
-    }
-
-    let patterns_dir = root.join("patterns");
-    if let Ok(entries) = fs::read_dir(&patterns_dir) {
-        if entries.count() == 0 {
-            seed_default_patterns(app, &patterns_dir);
+        // Seed bundled defaults only into an empty folder. Hidden `.deleted` and
+        // `.history` folders count as entries, so deleted presets stay deleted.
+        if is_empty_dir(&dir) {
+            seed_default_assets(app, sub, &dir);
         }
     }
 
     Ok(())
 }
 
-fn seed_default_brushes(app: &tauri::AppHandle, brushes_dir: &PathBuf) {
-    let candidates = [
-        PathBuf::from("resources/brushes"),
-        PathBuf::from("../resources/brushes"),
-        app.path().resource_dir().map(|p| p.join("resources/brushes")).unwrap_or_default(),
-    ];
-
-    for src_dir in &candidates {
-        if src_dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(src_dir) {
-                for entry in entries.flatten() {
-                    let dest = brushes_dir.join(entry.file_name());
-                    let _ = fs::copy(entry.path(), dest);
-                }
-                return;
-            }
-        }
-    }
+fn is_empty_dir(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
 
-fn seed_default_patterns(app: &tauri::AppHandle, patterns_dir: &PathBuf) {
+/// Copies the bundled `resources/<name>` folder into `dest_dir`. The first source
+/// folder that exists is used; if none does, nothing is seeded.
+fn seed_default_assets(app: &tauri::AppHandle, name: &str, dest_dir: &Path) {
     let candidates = [
-        PathBuf::from("resources/patterns"),
-        PathBuf::from("../resources/patterns"),
-        app.path().resource_dir().map(|p| p.join("resources/patterns")).unwrap_or_default(),
+        PathBuf::from(format!("resources/{name}")),
+        PathBuf::from(format!("../resources/{name}")),
+        app.path()
+            .resource_dir()
+            .map(|p| p.join("resources").join(name))
+            .unwrap_or_default(),
     ];
 
     for src_dir in &candidates {
         if src_dir.is_dir() {
             if let Ok(entries) = fs::read_dir(src_dir) {
                 for entry in entries.flatten() {
-                    let dest = patterns_dir.join(entry.file_name());
+                    let dest = dest_dir.join(entry.file_name());
                     let _ = fs::copy(entry.path(), dest);
                 }
                 return;
@@ -187,4 +166,104 @@ pub async fn rust_resource_open_folder(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sketch_core::brush::kpp::{KppDocument, KppSettings, OptionKind, TipShape};
+
+    // Read at compile time, so the test checks the committed files themselves.
+    const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
+    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../resources/presets/technical_pencil.kpp");
+    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../resources/presets/calligraphy_pen.kpp");
+    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../resources/presets/soft_airbrush.kpp");
+
+    const LINEAR: [(f32, f32); 2] = [(0.0, 0.0), (1.0, 1.0)];
+
+    fn load(bytes: &[u8]) -> KppSettings {
+        KppDocument::parse(bytes).expect("preset parses").settings().expect("settings read")
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+    }
+
+    /// Checks the auto-brush tip and spacing. Krita fade is `1 - softness`.
+    fn assert_tip(settings: &KppSettings, diameter: f32, ratio: f32, angle: f32, spacing: f32, softness: f32) {
+        let tip = settings.tip.as_ref().expect("tip present");
+        let TipShape::Auto { diameter: actual_diameter, ratio: actual_ratio, hfade, vfade } = tip.shape else {
+            panic!("expected an auto brush tip, got {:?}", tip.shape);
+        };
+        assert_close(actual_diameter, diameter);
+        assert_close(actual_ratio, ratio);
+        assert_close(hfade, 1.0 - softness);
+        assert_close(vfade, 1.0 - softness);
+        assert_close(tip.spacing, spacing);
+        assert_close(tip.angle, angle);
+    }
+
+    /// Checks one dynamics option: its checkbox, base strength and the pressure curve.
+    fn assert_option(settings: &KppSettings, kind: OptionKind, checked: bool, strength: f32, curve: &[(f32, f32)]) {
+        let option = settings.option(kind).unwrap_or_else(|| panic!("{kind:?} present"));
+        assert_eq!(option.checked, checked, "{kind:?} checkbox");
+        assert_close(option.strength, strength);
+        assert_eq!(option.sensors.len(), 1, "{kind:?} sensor count");
+        assert_eq!(option.sensors[0].id, "pressure");
+        assert_eq!(option.sensors[0].curve.len(), curve.len(), "{kind:?} curve points");
+        for (actual, expected) in option.sensors[0].curve.iter().zip(curve) {
+            assert_close(actual.0, expected.0);
+            assert_close(actual.1, expected.1);
+        }
+    }
+
+    fn assert_identity(settings: &KppSettings, name: &str, airbrush: bool, tags: &str, mode: &str) {
+        assert_eq!(settings.name, name);
+        assert_eq!(settings.paintop_id, "paintbrush");
+        assert_eq!(settings.airbrush, airbrush);
+        assert_eq!(settings.laya_tags.as_deref(), Some(tags));
+        let smoothing: serde_json::Value =
+            serde_json::from_str(settings.laya_smoothing.as_deref().expect("smoothing present"))
+                .expect("smoothing is JSON");
+        assert_eq!(smoothing["mode"], mode);
+    }
+
+    #[test]
+    fn studio_pen_matches_its_definition() {
+        let settings = load(STUDIO_PEN);
+        assert_identity(&settings, "Studio Pen", false, "Inking,Default", "movingAverage");
+        assert_tip(&settings, 24.0, 1.0, 0.0, 0.12, 0.15);
+        assert_option(&settings, OptionKind::Size, true, 1.0, &[(0.0, 0.15), (1.0, 1.0)]);
+        assert_option(&settings, OptionKind::Opacity, false, 1.0, &LINEAR);
+        assert_option(&settings, OptionKind::Flow, false, 1.0, &LINEAR);
+    }
+
+    #[test]
+    fn technical_pencil_matches_its_definition() {
+        let settings = load(TECHNICAL_PENCIL);
+        assert_identity(&settings, "Technical Pencil", false, "Pencils", "movingAverage");
+        assert_tip(&settings, 8.0, 1.0, 0.0, 0.08, 0.30);
+        assert_option(&settings, OptionKind::Size, true, 1.0, &[(0.0, 0.3), (1.0, 1.0)]);
+        assert_option(&settings, OptionKind::Opacity, true, 0.85, &[(0.0, 0.2), (1.0, 1.0)]);
+        assert_option(&settings, OptionKind::Flow, false, 0.9, &LINEAR);
+    }
+
+    #[test]
+    fn calligraphy_pen_matches_its_definition() {
+        let settings = load(CALLIGRAPHY_PEN);
+        assert_identity(&settings, "Calligraphy Pen", false, "Inking", "streamline");
+        assert_tip(&settings, 28.0, 0.6, 0.785, 0.08, 0.10);
+        assert_option(&settings, OptionKind::Size, true, 1.0, &[(0.0, 0.1), (1.0, 1.0)]);
+        assert_option(&settings, OptionKind::Opacity, false, 1.0, &LINEAR);
+        assert_option(&settings, OptionKind::Flow, false, 1.0, &LINEAR);
+    }
+
+    #[test]
+    fn soft_airbrush_matches_its_definition() {
+        let settings = load(SOFT_AIRBRUSH);
+        assert_identity(&settings, "Soft Airbrush", true, "Airbrush", "none");
+        assert_tip(&settings, 64.0, 1.0, 0.0, 0.08, 0.85);
+        assert_option(&settings, OptionKind::Size, false, 1.0, &LINEAR);
+        assert_option(&settings, OptionKind::Opacity, true, 0.70, &[(0.0, 0.1), (1.0, 1.0)]);
+        assert_option(&settings, OptionKind::Flow, false, 0.60, &LINEAR);
+    }
 }

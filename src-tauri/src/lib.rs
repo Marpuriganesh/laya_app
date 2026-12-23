@@ -1,6 +1,8 @@
 use tauri::Manager;
 
 pub mod brush_commands;
+pub mod preset_import;
+pub mod preset_store;
 pub mod resources;
 pub mod settings;
 
