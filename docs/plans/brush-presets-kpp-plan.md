@@ -77,7 +77,9 @@ The main window owns brush state and disk writes. Detached panels send store act
 
 ## Status
 
-Phase 1 (`.kpp` reader/writer) is done, in `crates/sketch_core/src/brush/kpp/`. Phase 2 (storage: `preset_store.rs`, `preset_import.rs`, built-ins in `resources/presets/`) is written but not wired into the app. Phases 3-4 are not started.
+Phase 1 (`.kpp` reader/writer) is done, in `crates/sketch_core/src/brush/kpp/`. Phase 2 (storage: `preset_store.rs`, `preset_import.rs`, built-ins in `resources/presets/`) is written but not wired into the app. Phase 3 is split: 3a (Tauri commands `rust_preset_*`) is done; 3b (one Zustand brush store) and 3c (engine takes settings only from it) are next. Phase 4 is not started.
+
+For 3b: the list command sends thumbnails inline (may be slow with many presets), and does not send textures or multi-sensor dynamics.
 
 Known gap: a renamed tip or pattern on import is only warned about.
 

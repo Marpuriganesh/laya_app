@@ -24,7 +24,8 @@ const PRESET_EXTENSION: &str = ".kpp";
 const BUNDLE_EXTENSION: &str = ".bundle";
 const TEMP_NAME_PREFIX: &str = ".import-";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
     Preset,
     Brush,
@@ -32,20 +33,23 @@ pub enum ResourceKind {
 }
 
 /// A file that was added or skipped, by the name it has in its folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportedFile {
     pub kind: ResourceKind,
     pub file_name: String,
 }
 
 /// A file that was not imported as-is. `source` is the entry name or the source file name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportWarning {
     pub source: String,
     pub message: String,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub added: Vec<ImportedFile>,
     pub skipped: Vec<ImportedFile>,

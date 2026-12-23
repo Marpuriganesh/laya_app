@@ -1,6 +1,9 @@
 use tauri::Manager;
 
 pub mod brush_commands;
+pub mod preset_apply;
+pub mod preset_commands;
+pub mod preset_dto;
 pub mod preset_import;
 pub mod preset_store;
 pub mod resources;
@@ -27,6 +30,9 @@ use brush_commands::{
     rust_update_artboard_rect, BrushEngineState,
 };
 use resources::{rust_resource_list, rust_resource_open_folder, rust_resource_read_file};
+use preset_commands::{
+    rust_preset_delete, rust_preset_import, rust_preset_list, rust_preset_overwrite, rust_preset_save_new,
+};
 use settings::{rust_settings_load, rust_settings_save};
 
 #[tauri::command]
@@ -197,6 +203,12 @@ pub fn run() {
             rust_resource_list,
             rust_resource_read_file,
             rust_resource_open_folder,
+            // Preset Commands
+            rust_preset_list,
+            rust_preset_overwrite,
+            rust_preset_save_new,
+            rust_preset_delete,
+            rust_preset_import,
             // Settings Commands
             rust_settings_load,
             rust_settings_save,
