@@ -14,6 +14,7 @@ pub mod canvas;
 pub mod config;
 pub mod dynamics;
 pub mod engine;
+pub mod krita_pixel;
 pub mod rasterizer;
 pub mod rect;
 pub mod resource;
@@ -38,6 +39,7 @@ pub use dynamics::{
     SensorDynamicsMapping, SensorType,
 };
 pub use engine::PixelBrushEngine;
+pub use krita_pixel::KritaPixelSettings;
 pub use rasterizer::MaskRasterizer;
 pub use rect::Rect;
 pub use resource::{
