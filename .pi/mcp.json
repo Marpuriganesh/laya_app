@@ -7,14 +7,16 @@
         "mcp",
         "--attach",
         "47800"
-      ]
+      ],
+      "enabled": false
     },
     "vectorcraft": {
       "type": "stdio",
       "command": "/Users/ganeshmarpuri/bin/vectorcraft-cli",
       "args": [
         "mcp"
-      ]
+      ],
+      "enabled": false
     }
   }
 }
