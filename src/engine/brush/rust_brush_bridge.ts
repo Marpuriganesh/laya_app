@@ -130,7 +130,9 @@ export class RustBrushBridge {
   public async loadPreset(presetId: string): Promise<BrushPresetLoadResult | null> {
     if (!(await this.checkAvailability()) || !this.invokeFn) return null;
     try {
-      return (await this.invokeFn("rust_brush_load_preset", { presetId })) as BrushPresetLoadResult;
+      const result = (await this.invokeFn("rust_brush_load_preset", { presetId })) as BrushPresetLoadResult;
+      // A result without curves (an older engine build) has no sensors to adopt, so it is treated as linear.
+      return result ? { ...result, dynamicsCurves: result.dynamicsCurves ?? [] } : result;
     } catch (err) {
       console.warn("Failed to load brush preset in Rust:", err);
       return null;

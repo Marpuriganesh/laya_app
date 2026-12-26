@@ -43,7 +43,7 @@ beforeEach(() => {
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (command: string) => {
     if (command === "rust_brush_load_preset") {
-      return { engineSupported: true, ignored: [], size: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3 };
+      return { engineSupported: true, ignored: [], size: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3, dynamicsCurves: [] };
     }
     return undefined;
   });
@@ -72,6 +72,20 @@ describe("studio smoothing edits keep the native disk brush", () => {
     expect(config).not.toHaveProperty("angle_radians");
     expect(config).not.toHaveProperty("size_by_pressure");
     expect(config).not.toHaveProperty("opacity_by_pressure");
+  });
+});
+
+describe("a disk preset load without curves", () => {
+  it("a load result with no dynamicsCurves field does not reject", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "rust_brush_load_preset") {
+        return { engineSupported: true, ignored: [], size: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3 };
+      }
+      return undefined;
+    });
+    globalDrawingEngine.setActiveBrush(diskPreset("no-curves.kpp"));
+    await flush();
+    expect(globalDrawingEngine.getActiveBrush()?.presetId).toBe("no-curves.kpp");
   });
 });
 
