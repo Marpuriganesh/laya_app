@@ -26,6 +26,8 @@ pub struct KppSettings {
     /// Absent for engines that have no brush tip.
     pub tip: Option<Tip>,
     pub airbrush: bool,
+    /// Krita `CompositeOp` is `erase`: the stroke removes paint instead of adding it.
+    pub erase: bool,
     /// Krita `Scattering/AxisX` and `Scattering/AxisY`. Krita reads both as on when they are absent.
     pub scatter_axis_x: bool,
     pub scatter_axis_y: bool,

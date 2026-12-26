@@ -16,6 +16,7 @@ pub(super) fn read_settings(document: &Document) -> KppSettings {
         paintop_id: root.attribute("paintopid").unwrap_or_default().to_string(),
         tip: param_text(document, "brush_definition").and_then(|text| read_tip(&text)),
         airbrush: flag(document, "PaintOpSettings/isAirbrushing"),
+        erase: param_text(document, "CompositeOp").is_some_and(|text| text == "erase"),
         scatter_axis_x: axis_flag(document, "Scattering/AxisX"),
         scatter_axis_y: axis_flag(document, "Scattering/AxisY"),
         options,

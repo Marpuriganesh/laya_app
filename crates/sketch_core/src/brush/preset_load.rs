@@ -92,6 +92,10 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     config.opacity = strength_or_one(settings, OptionKind::Opacity);
     config.flow = strength_or_one(settings, OptionKind::Flow);
     config.painting_mode = painting_mode(settings);
+    // Krita CompositeOp `erase` (destination-out) is the preset's eraser; the engine blends it as Erase.
+    if settings.erase {
+        config.blend_mode = ColorBlendMode::Erase;
+    }
     let image_tip = matches!(config.tip_type, BrushTipType::Predefined { .. });
     let (dynamics, dynamics_curves) = build_dynamics(settings, image_tip, &mut ignored);
     config.dynamics = dynamics;
@@ -677,6 +681,7 @@ mod tests {
             paintop_id: paintop.into(),
             tip,
             airbrush: false,
+            erase: false,
             scatter_axis_x: true,
             scatter_axis_y: true,
             options: Vec::new(),
@@ -994,6 +999,15 @@ mod tests {
         let loaded = load_brush(&plain_settings("paintbrush", Some(tip)), &BrushConfig::default(), &BrushAssets::default());
         assert_eq!(loaded.config.auto_mask, AutoMaskShape::Circle);
         assert!(loaded.ignored.iter().any(|reason| reason.contains("\"soft\"")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn erase_composite_op_sets_erase_blend_and_normal_stays_normal() {
+        let mut eraser = plain_settings("paintbrush", Some(auto_tip(12.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        eraser.erase = true;
+        assert_eq!(load(&eraser).config.blend_mode, ColorBlendMode::Erase);
+        let ink = plain_settings("paintbrush", Some(auto_tip(12.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        assert_eq!(load(&ink).config.blend_mode, ColorBlendMode::Normal);
     }
 
     #[test]

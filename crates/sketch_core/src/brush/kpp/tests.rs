@@ -293,6 +293,15 @@ fn opacity_and_flow_are_always_checked_like_krita() {
 }
 
 #[test]
+fn composite_op_erase_is_read_as_eraser() {
+    let erase = "<Preset name=\"Eraser\" paintopid=\"paintbrush\"><param name=\"CompositeOp\" type=\"string\"><![CDATA[erase]]></param></Preset>";
+    let normal = "<Preset name=\"Ink\" paintopid=\"paintbrush\"><param name=\"CompositeOp\" type=\"string\"><![CDATA[normal]]></param></Preset>";
+    assert!(KppDocument::parse(&kpp(b"zTXt", erase)).unwrap().settings().unwrap().erase);
+    assert!(!KppDocument::parse(&kpp(b"zTXt", normal)).unwrap().settings().unwrap().erase);
+    assert!(!load().settings().unwrap().erase, "a preset without CompositeOp paints");
+}
+
+#[test]
 fn checkable_options_still_follow_their_flag() {
     let xml = concat!(
         "<Preset name=\"Ink\" paintopid=\"paintbrush\">",
