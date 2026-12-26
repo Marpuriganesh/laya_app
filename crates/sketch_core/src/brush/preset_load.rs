@@ -586,6 +586,11 @@ mod tests {
     const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/technical_pencil.kpp");
     const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../../resources/presets/calligraphy_pen.kpp");
     const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../../resources/presets/soft_airbrush.kpp");
+    const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_2b_pencil.kpp");
+    const SKETCH_2B_SHADER: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_2b_shader.kpp");
+    const SKETCH_GRAINY: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_sketch_grainy.kpp");
+    /// Pressures the Krita Sketch_V2 pencils were checked at.
+    const CHECK_PRESSURES: [f32; 5] = [0.1, 0.3, 0.5, 0.7, 1.0];
 
     fn preset(bytes: &[u8]) -> KppSettings {
         KppDocument::parse(bytes).unwrap().settings().unwrap()
@@ -1124,5 +1129,68 @@ mod tests {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
         settings.options = options;
         settings
+    }
+
+    /// Krita per-dab values, computed offline from the XML with Krita's natural spline sampled into
+    /// 256 entries, linear interpolation, `sizeLikeValue` (clamp to [0, 1]) and the curve-combine rules.
+    /// Size and opacity use strength 1. Flow uses `FlowValue` as its constant. Pressure is one dab, so
+    /// Krita's `pressureIn` (stroke max pressure) equals the current pressure.
+    fn dab_multiplier(config: &BrushConfig, kind: OptionKind, pressure: f32) -> f32 {
+        let fuzzy = FuzzyDab::new(7, 0);
+        let event = pressure_event(pressure);
+        let property = match kind {
+            OptionKind::Size => &config.dynamics.size,
+            OptionKind::Opacity => &config.dynamics.opacity,
+            _ => &config.dynamics.flow,
+        };
+        let (base, stream) = match kind {
+            OptionKind::Size => (1.0, FuzzyStream::Size),
+            OptionKind::Opacity => (config.opacity, FuzzyStream::Opacity),
+            _ => (config.flow, FuzzyStream::Flow),
+        };
+        base * property.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy, stream)
+    }
+
+    #[test]
+    fn sketch_2b_pencil_matches_krita_per_dab_values() {
+        let config = load(&preset(SKETCH_2B_PENCIL)).config;
+        let size = [0.303517, 0.458291, 0.613065, 0.767839, 1.0];
+        // Opacity uses the common curve (UseSameCurve = true).
+        let opacity = [0.064060, 0.306576, 0.778286, 1.0, 1.0];
+        let flow = [0.048748, 0.044228, 0.075565, 0.166665, 0.431457];
+        for (index, pressure) in CHECK_PRESSURES.iter().enumerate() {
+            assert_close(dab_multiplier(&config, OptionKind::Size, *pressure), size[index]);
+            assert_close(dab_multiplier(&config, OptionKind::Opacity, *pressure), opacity[index]);
+            assert_close(dab_multiplier(&config, OptionKind::Flow, *pressure), flow[index]);
+        }
+    }
+
+    #[test]
+    fn sketch_2b_shader_matches_krita_per_dab_values() {
+        let config = load(&preset(SKETCH_2B_SHADER)).config;
+        let size = [0.210992, 0.585120, 0.827703, 0.946303, 1.0];
+        let opacity = [0.300231, 0.806300, 1.0, 1.0, 1.0];
+        let flow = [0.003455, 0.016027, 0.045590, 0.105492, 0.295176];
+        for (index, pressure) in CHECK_PRESSURES.iter().enumerate() {
+            assert_close(dab_multiplier(&config, OptionKind::Size, *pressure), size[index]);
+            assert_close(dab_multiplier(&config, OptionKind::Opacity, *pressure), opacity[index]);
+            assert_close(dab_multiplier(&config, OptionKind::Flow, *pressure), flow[index]);
+        }
+    }
+
+    #[test]
+    #[ignore = "Krita pressureIn (stroke max pressure) sensor is not implemented; the pencil is shown with the curve only"]
+    fn sketch_grainy_size_is_pressure_max_pressure_in_times_fuzzy() {
+        let config = load(&preset(SKETCH_GRAINY)).config;
+        // Scaling = max(sensor curve(p), pressureIn = p) with curveMode max. Fuzzy adds 0.5 * (1 + additive).
+        let scaling = [0.1, 0.371889, 0.830836, 0.987810, 1.0];
+        for (index, pressure) in CHECK_PRESSURES.iter().enumerate() {
+            let fuzzy = FuzzyDab::new(7, 0);
+            let event = pressure_event(*pressure);
+            let parts = config.dynamics.size.parts(&event, 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Size);
+            assert_close(parts.scaling, scaling[index]);
+            let expected = (scaling[index] * 0.5 * (1.0 + parts.additive)).clamp(0.0, 1.0);
+            assert_close(dab_multiplier(&config, OptionKind::Size, *pressure), expected);
+        }
     }
 }

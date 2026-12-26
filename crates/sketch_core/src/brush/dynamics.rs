@@ -327,9 +327,6 @@ impl PropertyDynamicsConfig {
                 parts.has_scaling = true;
             }
         }
-        if self.calculation_mode == DynamicsCalculationMode::Add && parts.has_scaling {
-            parts.scaling = parts.scaling.clamp(0.0, 1.0);
-        }
         parts
     }
 
@@ -345,7 +342,10 @@ impl PropertyDynamicsConfig {
     }
 
     /// Size-like multiplier (size, opacity, flow, ratio, spacing, softness, texture strength):
-    /// `constant * scaling * (0.5 * (1 + additive))`. Missing parts count as 1 (KisCurveOption.cpp:78-86).
+    /// `clamp(constant * scaling * (0.5 * (1 + additive)), 0, 1)`. Missing parts count as 1.
+    /// The clamp is Krita's `qBound(minSizeLikeValue, ..., maxSizeLikeValue)` with the default range [0, 1]
+    /// (KisCurveOption.cpp:78-86, KisCurveOptionDataCommon.h). Scaling is not clamped before the
+    /// additive factor, as Krita does not clamp it there.
     /// Returns 1.0 when no mapping is enabled. Non-finite results fall back to 1.0.
     pub fn evaluate(
         &self,
@@ -362,7 +362,7 @@ impl PropertyDynamicsConfig {
         }
         let parts = self.parts(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream);
         let additive_factor = if parts.has_additive { 0.5 * (1.0 + parts.additive) } else { 1.0 };
-        let result = self.constant * parts.scaling * additive_factor;
+        let result = (self.constant * parts.scaling * additive_factor).clamp(0.0, 1.0);
         if result.is_finite() { result } else { 1.0 }
     }
 
@@ -766,6 +766,23 @@ mod tests {
         assert_eq!(SensorType::from_str("FuzzyStroke"), SensorType::FuzzyStroke);
         assert!(SensorType::Fuzzy.is_additive() && SensorType::FuzzyStroke.is_additive());
         assert!(!SensorType::Pressure.is_additive());
+    }
+
+    #[test]
+    fn size_like_result_is_clamped_to_zero_one_like_krita() {
+        // Krita qBound(0, ..., 1): a strength above 1 cannot grow the dab; negative strength gives 0.
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        let over = fuzzy_prop(SensorType::Pressure, 2.0);
+        assert_eq!(over.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
+        let negative = fuzzy_prop(SensorType::Pressure, -1.0);
+        assert_eq!(negative.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 0.0);
+        // Add mode: pressure 0.8 + velocity 0.8 = 1.6. Krita does not clamp the sum before the final clamp.
+        let mut add = PropertyDynamicsConfig { calculation_mode: DynamicsCalculationMode::Add, ..Default::default() };
+        add.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
+        add.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Velocity, 0.0, 1.0));
+        let sum_event = StrokeEvent::new(0.0, 0.0, 0.8, 0.0);
+        let parts = add.parts(&sum_event, 2000.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size);
+        assert!((parts.scaling - 1.6).abs() < 1e-5);
     }
 
     #[test]
