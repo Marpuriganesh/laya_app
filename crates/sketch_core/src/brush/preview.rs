@@ -23,13 +23,13 @@ const MIN_DIAMETER: f32 = 1.0;
 /// Pressure at the two ends of the stroke. The middle reaches 1.0.
 const TAPER_MIN_PRESSURE: f32 = 0.15;
 
-/// RGBA8 pixels of the preview over white paper, `width * height * 4` bytes.
-/// Empty when either side is zero. An unsupported engine gives a blank white strip.
+/// RGBA8 pixels of the preview on a transparent background, `width * height * 4` bytes.
+/// Empty when either side is zero. Pixels without ink have alpha 0. An unsupported engine gives a blank strip.
 pub fn render_preview(loaded: &LoadedBrush, width: u32, height: u32) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    let mut stack = CompositeStack::with_background(width, height, [255, 255, 255, 255], true);
+    let mut stack = CompositeStack::with_background(width, height, [0, 0, 0, 0], false);
     if loaded.engine_supported {
         let mut engine = PixelBrushEngine::new(fitted_config(&loaded.config, height));
         paint_s_curve(&mut engine, &mut stack, width, height);
@@ -90,7 +90,7 @@ mod tests {
     }
 
     fn ink_pixel_count(pixels: &[u8]) -> usize {
-        pixels.chunks_exact(4).filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255).count()
+        pixels.chunks_exact(4).filter(|px| px[3] != 0).count()
     }
 
     #[test]
@@ -114,11 +114,20 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_engine_gives_a_blank_white_strip() {
+    fn unsupported_engine_gives_a_blank_transparent_strip() {
         let loaded = loaded_with_diameter(12.0, false);
         let pixels = render_preview(&loaded, 60, 30);
         assert_eq!(pixels.len(), 60 * 30 * 4);
         assert_eq!(ink_pixel_count(&pixels), 0);
+    }
+
+    #[test]
+    fn background_is_transparent_and_ink_is_opaque_dark() {
+        let loaded = loaded_with_diameter(12.0, true);
+        let pixels = render_preview(&loaded, 120, 48);
+        assert_eq!(pixels[3], 0, "top-left corner has no ink");
+        let opaque_ink = pixels.chunks_exact(4).find(|px| px[3] == 255).expect("some ink is fully opaque");
+        assert!(opaque_ink[0] < 128 && opaque_ink[1] < 128 && opaque_ink[2] < 128);
     }
 
     #[test]

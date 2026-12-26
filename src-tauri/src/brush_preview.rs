@@ -39,7 +39,7 @@ pub fn render_preset_preview(
     Ok(preview::render_preview(&loaded, width, height))
 }
 
-/// `width * height * 4` RGBA8 bytes of preset `preset_id` over white paper, sent as a raw binary response.
+/// `width * height * 4` RGBA8 bytes of preset `preset_id` on a transparent background, sent as a raw binary response.
 #[tauri::command]
 pub async fn rust_brush_preview(app: tauri::AppHandle, preset_id: String, width: u32, height: u32) -> Result<Response, String> {
     check_preview_request(&preset_id, width, height)?;
@@ -79,7 +79,7 @@ mod tests {
         let patterns = repo_path("resources/patterns");
         let pixels = render_preset_preview(&repo_path("resources/presets/studio_pen.kpp"), &brushes, &patterns, 160, 44).unwrap();
         assert_eq!(pixels.len(), 160 * 44 * 4);
-        assert!(pixels.chunks_exact(4).any(|px| px[0] != 255 || px[1] != 255 || px[2] != 255));
+        assert!(pixels.chunks_exact(4).any(|px| px[3] != 0));
     }
 
     #[test]

@@ -5,6 +5,7 @@
  */
 
 import { createStore } from "zustand/vanilla";
+import type { StrokeSmoothingConfig } from "@/types/brush";
 
 /** Wire shape of `LibraryFolder` (camelCase). */
 export interface LibraryFolderWire {
@@ -20,6 +21,8 @@ export interface BrushLibraryWire {
   favourites: string[];
   collapsed: string[];
   shipped: string[];
+  /** Stabilizer per preset id, as the webview's `StrokeSmoothingConfig`. */
+  stabilizers: Record<string, StrokeSmoothingConfig>;
 }
 
 export interface BrushLibraryState extends BrushLibraryWire {
@@ -31,10 +34,18 @@ export interface BrushLibraryState extends BrushLibraryWire {
   setFavourite(presetId: string, favourite: boolean): Promise<void>;
   setCollapsed(folderId: string, collapsed: boolean): Promise<void>;
   removeBundle(folderId: string): Promise<void>;
+  setStabilizer(presetId: string, stabilizer: StrokeSmoothingConfig): Promise<void>;
   setError(message: string | null): void;
 }
 
-const EMPTY_LIBRARY: BrushLibraryWire = { folders: [], membership: {}, favourites: [], collapsed: [], shipped: [] };
+const EMPTY_LIBRARY: BrushLibraryWire = {
+  folders: [],
+  membership: {},
+  favourites: [],
+  collapsed: [],
+  shipped: [],
+  stabilizers: {},
+};
 
 export type LibraryInvokeFn = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -78,6 +89,9 @@ export function createBrushLibraryStore(invoke: LibraryInvokeFn) {
     },
     async removeBundle(folderId) {
       await run("rust_brush_library_remove_bundle", { folderId });
+    },
+    async setStabilizer(presetId, stabilizer) {
+      await run("rust_brush_library_set_stabilizer", { id: presetId, stabilizer });
     },
     setError(message) {
       set({ error: message });

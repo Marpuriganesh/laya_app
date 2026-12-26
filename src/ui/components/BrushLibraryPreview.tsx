@@ -54,8 +54,9 @@ export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cs
   }, [isOnScreen, presetId, pixelWidth, pixelHeight, revision]);
 
   return (
-    <div ref={containerRef} style={{ width: cssWidth, height: cssHeight }} className="rounded bg-zinc-100 dark:bg-zinc-900/60 overflow-hidden">
-      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className="block" aria-hidden="true" />
+    <div ref={containerRef} style={{ width: cssWidth, height: cssHeight }} className="overflow-hidden">
+      {/* Transparent background: no box. Dark theme inverts the ink so dark strokes stay visible on the panel. */}
+      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className="block dark:invert" aria-hidden="true" />
     </div>
   );
 };

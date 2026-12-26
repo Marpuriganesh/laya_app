@@ -6,7 +6,7 @@
  * settings button that opens the Brush Studio for that brush. Also imports Krita bundles and presets.
  */
 
-import { useState, useRef, useEffect, type FC, type ChangeEvent, type KeyboardEvent } from "react";
+import { useState, useRef, useEffect, useMemo, type FC, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   Brush,
   ChevronDown,
@@ -43,6 +43,8 @@ const PREVIEW_CSS_HEIGHT = 40;
 
 /** Tip thumbnail square size in CSS pixels. */
 const TIP_THUMB_SIZE = 28;
+/** Row thumbnail square size in CSS pixels: the brush's own PNG, or the tip drawing when it has none. */
+const THUMB_SIZE = 36;
 /** Padding inside the thumbnail square so the tip never touches the edge. */
 const TIP_THUMB_PADDING = 2;
 /**
@@ -186,6 +188,45 @@ const BrushTipThumbnail: FC<{ tip: BrushTip }> = ({ tip }) => {
   );
 };
 
+/** First bytes of every PNG file. A `.kpp` thumbnail without them is not a picture. */
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47];
+
+const isPngBytes = (bytes: Uint8Array | null | undefined): bytes is Uint8Array =>
+  bytes !== null && bytes !== undefined && bytes.length > PNG_SIGNATURE.length && PNG_SIGNATURE.every((byte, i) => bytes[i] === byte);
+
+/**
+ * The brush's own image, the PNG stored inside its `.kpp`. Falls back to the tip drawing when the file has no
+ * PNG or the image fails to decode.
+ */
+const PresetThumbnail: FC<{ preset: BrushPreset }> = ({ preset }) => {
+  const bytes = preset.thumbnailPngData;
+  const [failed, setFailed] = useState(false);
+  const imageUrl = useMemo(
+    () => (isPngBytes(bytes) ? URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" })) : null),
+    [bytes],
+  );
+
+  useEffect(() => () => {
+    if (imageUrl !== null) URL.revokeObjectURL(imageUrl);
+  }, [imageUrl]);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUrl]);
+
+  if (imageUrl === null || failed) return <BrushTipThumbnail tip={resolvePresetTip(preset)} />;
+  return (
+    <img
+      src={imageUrl}
+      alt=""
+      draggable={false}
+      onError={() => setFailed(true)}
+      style={{ width: THUMB_SIZE, height: THUMB_SIZE }}
+      className="block object-contain"
+    />
+  );
+};
+
 /** Ignores a failed library command here: the store keeps the message and the notes show it. */
 const ignoreFailure = (): undefined => undefined;
 
@@ -315,15 +356,15 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
             : "bg-white/60 dark:bg-zinc-800/25 border-zinc-200/60 dark:border-white/5 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50 text-zinc-800 dark:text-zinc-200"
         }`}
       >
-        {/* Column 1: brush tip thumbnail (fixed) */}
-        <div className="w-9 h-9 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 flex items-center justify-center shrink-0 border border-zinc-200/60 dark:border-white/5 overflow-hidden shadow-xs">
-          <BrushTipThumbnail tip={resolvePresetTip(preset)} />
+        {/* Column 1: the brush's own image (fixed) */}
+        <div style={{ width: THUMB_SIZE, height: THUMB_SIZE }} className="flex items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800/90 shrink-0 border border-zinc-200/60 dark:border-white/5 overflow-hidden shadow-xs">
+          <PresetThumbnail preset={preset} />
         </div>
 
-        {/* Column 2: name + subtitle (flexible) */}
-        <div className="flex flex-col min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-semibold truncate leading-tight">
+        {/* Column 2: full name on top, stroke preview under it (flexible) */}
+        <div className="flex flex-col gap-1 min-w-0 flex-1">
+          <div className="flex items-start gap-1.5 min-w-0">
+            <span className="text-xs font-semibold break-words min-w-0 leading-tight">
               {preset.displayName}
             </span>
             {isDirty && (
@@ -333,15 +374,8 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
               />
             )}
           </div>
-          <div className="flex items-center gap-1 min-w-0 h-4 mt-0.5">
-            <span className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate min-w-0">
-              {preset.tags.join(" • ")}
-            </span>
-          </div>
-        </div>
-
-        {/* Column 3: stroke preview from the Rust engine, or a label for brushes that cannot be painted yet */}
-        <div className="hidden sm:flex items-center justify-center shrink-0 opacity-85 group-hover:opacity-100 transition-opacity">
+          {/* Stroke preview from the Rust engine, or a label for brushes that cannot be painted yet */}
+          <div className="flex items-center min-w-0 max-w-full opacity-85 group-hover:opacity-100 transition-opacity">
           {isSupported ? (
             <BrushLibraryPreview presetId={preset.presetId} cssWidth={PREVIEW_CSS_WIDTH} cssHeight={PREVIEW_CSS_HEIGHT} />
           ) : (
@@ -352,9 +386,10 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
               Coming soon
             </span>
           )}
+          </div>
         </div>
 
-        {/* Column 4: favourite star */}
+        {/* Column 3: favourite star */}
         <button
           type="button"
           onClick={(e) => {
@@ -373,7 +408,7 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
           <Star className={`w-4 h-4 ${isFavourite ? "fill-current" : ""}`} />
         </button>
 
-        {/* Column 5: revert (icon, only for the modified active brush; slot always reserved) and settings */}
+        {/* Column 4: revert (icon, only for the modified active brush; slot always reserved) and settings */}
         <div className="flex items-center shrink-0 w-8">
           {isActive && isDirty && (
             <button
@@ -504,7 +539,7 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
         )}
       </div>
 
-      {/* Folders of preset rows: [tip][name + tags][stroke preview][favourite][revert][settings] */}
+      {/* Folders of preset rows: [image][name + stroke preview][favourite][revert][settings] */}
       <div className="studio-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 flex flex-col gap-3">
         {groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-48 text-center text-zinc-400 text-xs">

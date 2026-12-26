@@ -339,6 +339,9 @@ export class DrawingAppEngine implements IDrawingEngine {
   private smoothingConfig: StrokeSmoothingConfig = { ...DEFAULT_STROKE_SMOOTHING_CONFIG };
   private movingAverageConfig: MovingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
   private pullStringConfig: PullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
+  /** Stabilizer the user set, per brush id. Restored from the library file at startup, then kept in session. */
+  private rememberedStabilizers = new Map<string, StrokeSmoothingConfig>();
+  private onStabilizerChangedListener: ((presetId: string, config: StrokeSmoothingConfig) => void) | null = null;
 
   /** Disk preset whose tip, dynamics and texture the native loader owns. Null when the TS sync owns them. */
   private nativeLoadedPresetId: string | null = null;
@@ -545,13 +548,31 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.syncBrushConfigToRust();
   }
 
+  /** Receives every stabilizer the user sets, so it can be saved for that brush. */
+  public setOnStabilizerChangedListener(listener: ((presetId: string, config: StrokeSmoothingConfig) => void) | null): void {
+    this.onStabilizerChangedListener = listener;
+  }
+
+  /** Loads the stabilizers saved for each brush. A stabilizer set in this session wins over the saved one. */
+  public setRememberedStabilizers(record: Readonly<Record<string, StrokeSmoothingConfig>>): void {
+    for (const [presetId, config] of Object.entries(record)) {
+      if (!this.rememberedStabilizers.has(presetId)) this.rememberedStabilizers.set(presetId, config);
+    }
+    if (this.activeBrush) this.applyPresetSmoothing(this.activeBrush);
+  }
+
   /**
-   * Picking a brush applies its stabilizer only when the brush carries smoothing the user saved. Krita imports
-   * and presets without saved smoothing hold the default, which must not overwrite the user's stabilizer.
+   * Each brush gets its own stabilizer: the one the user set for it, else the one its preset saved, else the
+   * default. Always assigns all of it, so a brush never inherits the previous brush's stabilizer.
    */
   private applyPresetSmoothing(preset: BrushPreset): void {
-    if (!hasUserSavedSmoothing(preset.smoothingConfig)) return;
-    const saved = preset.smoothingConfig;
+    const remembered = this.rememberedStabilizers.get(preset.presetId);
+    const saved = remembered ?? (hasUserSavedSmoothing(preset.smoothingConfig) ? preset.smoothingConfig : null);
+    if (saved === null) {
+      this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
+      this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
+      return;
+    }
 
     if (saved.movingAverage) {
       // Defaults first: presets saved before `windowMs` existed don't have it.
@@ -920,9 +941,23 @@ export class DrawingAppEngine implements IDrawingEngine {
     }
   }
 
+  /** Saves the current stabilizer as the active brush's, and tells the listener so it is kept across restarts. */
+  private rememberActiveStabilizer(): void {
+    if (!this.activeBrush) return;
+    const config: StrokeSmoothingConfig = {
+      ...DEFAULT_STROKE_SMOOTHING_CONFIG,
+      movingAverage: this.movingAverageConfig,
+      pullString: this.pullStringConfig,
+      mode: this.pullStringConfig.enabled ? "streamline" : this.movingAverageConfig.enabled ? "movingAverage" : "none",
+    };
+    this.rememberedStabilizers.set(this.activeBrush.presetId, config);
+    this.onStabilizerChangedListener?.(this.activeBrush.presetId, config);
+  }
+
   public setMovingAverageConfig(config: MovingAverageConfig): void {
     this.movingAverageConfig = config;
     this.syncActivePresetSmoothing({ movingAverage: config });
+    this.rememberActiveStabilizer();
     globalWasmBrushBridge.setMovingAverageConfig(config);
     void globalRustBrushBridge.setMovingAverageConfig(config);
   }
@@ -934,6 +969,7 @@ export class DrawingAppEngine implements IDrawingEngine {
   public setPullStringConfig(config: PullStringConfig): void {
     this.pullStringConfig = config;
     this.syncActivePresetSmoothing({ pullString: config });
+    this.rememberActiveStabilizer();
     globalWasmBrushBridge.setPullStringConfig(config);
     void globalRustBrushBridge.setPullStringConfig(config);
   }

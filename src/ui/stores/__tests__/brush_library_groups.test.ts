@@ -17,6 +17,7 @@ const EMPTY_LIBRARY: BrushLibraryWire = {
   favourites: [],
   collapsed: [],
   shipped: ["studio_pen.kpp", "technical_pencil.kpp"],
+  stabilizers: {},
 };
 
 const PRESETS = [

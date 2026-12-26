@@ -55,6 +55,8 @@ pub struct LibraryState {
     pub favourites: BTreeSet<String>,
     /// Folder ids that are collapsed in the library.
     pub collapsed: BTreeSet<String>,
+    /// Stabilizer the user set per brush, by preset id. Kept here, not in the `.kpp`, so imports stay byte-identical.
+    pub stabilizers: BTreeMap<String, serde_json::Value>,
 }
 
 /// What the webview receives: the stored state plus the shipped preset names.
@@ -187,6 +189,16 @@ pub fn remove_bundle_with(state: &mut LibraryState, presets_dir: &Path, folder_i
 pub fn forget_preset(state: &mut LibraryState, preset_id: &str) {
     state.membership.remove(preset_id);
     state.favourites.remove(preset_id);
+    state.stabilizers.remove(preset_id);
+}
+
+/// Remembers the stabilizer of `preset_id`. The value is the webview's `StrokeSmoothingConfig`, stored as given.
+pub fn set_stabilizer(state: &mut LibraryState, preset_id: &str, stabilizer: serde_json::Value) -> Result<(), String> {
+    if !stabilizer.is_object() {
+        return Err("stabilizer must be an object".to_string());
+    }
+    state.stabilizers.insert(preset_id.to_string(), stabilizer);
+    Ok(())
 }
 
 /// Sets whether `preset_id` is starred.
@@ -240,6 +252,13 @@ pub async fn rust_brush_library_state(app: tauri::AppHandle) -> Result<LibraryDt
     let root = resources::get_resources_root(&app);
     let _guard = lock();
     Ok(dto(load(&root)))
+}
+
+#[tauri::command]
+pub async fn rust_brush_library_set_stabilizer(app: tauri::AppHandle, id: String, stabilizer: serde_json::Value) -> Result<LibraryDto, String> {
+    preset_store::validate_id(&id).map_err(|error| error.to_string())?;
+    let root = resources::get_resources_root(&app);
+    update(&root, |state| set_stabilizer(state, &id, stabilizer)).map(dto)
 }
 
 #[tauri::command]
@@ -455,6 +474,26 @@ mod tests {
         assert_eq!(load(dir.path()), LibraryState::default());
         fs::write(library_path(dir.path()), b"{ not json").unwrap();
         assert_eq!(load(dir.path()), LibraryState::default());
+    }
+
+    #[test]
+    fn stabilizer_is_remembered_per_preset_and_dropped_with_the_preset() {
+        let mut state = LibraryState::default();
+        set_stabilizer(&mut state, "Ink.kpp", serde_json::json!({ "mode": "movingAverage" })).unwrap();
+        set_stabilizer(&mut state, "Pen.kpp", serde_json::json!({ "mode": "none" })).unwrap();
+        assert_eq!(state.stabilizers["Ink.kpp"]["mode"], "movingAverage");
+        forget_preset(&mut state, "Ink.kpp");
+        assert!(!state.stabilizers.contains_key("Ink.kpp"));
+        assert!(state.stabilizers.contains_key("Pen.kpp"));
+    }
+
+    #[test]
+    fn stabilizer_rejects_non_object_values_and_keeps_the_old_one() {
+        let mut state = LibraryState::default();
+        set_stabilizer(&mut state, "Ink.kpp", serde_json::json!({ "mode": "none" })).unwrap();
+        assert!(set_stabilizer(&mut state, "Ink.kpp", serde_json::json!(null)).is_err());
+        assert!(set_stabilizer(&mut state, "Ink.kpp", serde_json::json!(3)).is_err());
+        assert_eq!(state.stabilizers["Ink.kpp"]["mode"], "none");
     }
 
     #[test]

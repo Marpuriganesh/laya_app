@@ -92,7 +92,7 @@ describe("stabilizer toggles keep the native disk brush", () => {
 });
 
 describe("picking a brush keeps the user's stabilizer", () => {
-  it("a Krita-style preset with default smoothing does not overwrite the user's stabilizer", async () => {
+  it("a Krita-style preset with default smoothing gets the default stabilizer, not the previous brush's", async () => {
     globalDrawingEngine.setActiveBrush(diskPreset("ink.kpp"));
     await flush();
     globalDrawingEngine.setMovingAverageConfig({ enabled: true, windowMs: 333, velocityMultiplier: 1.5 });
@@ -103,7 +103,7 @@ describe("picking a brush keeps the user's stabilizer", () => {
       smoothingConfig: { ...DEFAULT_STROKE_SMOOTHING_CONFIG },
     });
 
-    expect(globalDrawingEngine.getMovingAverageConfig?.()).toMatchObject({ enabled: true, windowMs: 333 });
+    expect(globalDrawingEngine.getMovingAverageConfig?.().enabled).toBe(false);
   });
 
   it("a preset with explicit saved smoothing applies it", () => {

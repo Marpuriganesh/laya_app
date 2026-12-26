@@ -7,6 +7,7 @@ const WIRE: BrushLibraryWire = {
   favourites: ["Ink.kpp"],
   collapsed: ["basic"],
   shipped: ["studio_pen.kpp"],
+  stabilizers: {},
 };
 
 describe("brush library store", () => {

@@ -8,7 +8,7 @@ import { createTauriPresetRepository } from "@/engine/brush/preset_repository";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
-import { loadBrushLibrary } from "@/ui/stores/brush_library";
+import { brushLibraryStore, loadBrushLibrary } from "@/ui/stores/brush_library";
 import { clearBrushPreviewCache } from "@/ui/stores/brush_preview_cache";
 import { useBrushStore } from "@/ui/stores/brush_store";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
@@ -40,7 +40,13 @@ async function reloadLibrary(selectId: string): Promise<void> {
   globalDrawingEngine.useSavedPresets(Object.values(saved), selectId);
   useBrushStore.getState().bumpBrushSettingsRevision();
   clearBrushPreviewCache();
+  await loadLibraryStabilizers();
+}
+
+/** Loads the library, then hands each brush's remembered stabilizer to the engine. */
+async function loadLibraryStabilizers(): Promise<void> {
   await loadBrushLibrary();
+  globalDrawingEngine.setRememberedStabilizers(brushLibraryStore.getState().stabilizers);
 }
 
 /**
@@ -84,6 +90,9 @@ async function loadIntoEngine(): Promise<void> {
   globalDrawingEngine.setOnNativeLoadListener((presetId, result) => {
     brushNoticeStore.getState().setLoadNotice({ presetId, engineSupported: result.engineSupported, ignored: result.ignored });
   });
+  globalDrawingEngine.setOnStabilizerChangedListener((presetId, stabilizer) => {
+    brushLibraryStore.getState().setStabilizer(presetId, stabilizer).catch((err) => console.warn("Stabilizer not saved:", err));
+  });
   if (!isDetachedWindow()) {
     listenForBrushDrops().catch((err) => console.warn("Brush drop listener unavailable:", err));
   }
@@ -92,6 +101,7 @@ async function loadIntoEngine(): Promise<void> {
     brushPresetStore.getState().select(STARTUP_PRESET_ID);
     const { saved, activePresetId, warnings } = brushPresetStore.getState();
     for (const [id, message] of Object.entries(warnings)) console.warn(`Brush ${id}: ${message}`);
+    await loadLibraryStabilizers();
     if (activePresetId === null) return;
     globalDrawingEngine.useSavedPresets(Object.values(saved), isDetachedWindow() ? null : activePresetId);
     useBrushStore.getState().bumpBrushSettingsRevision();
