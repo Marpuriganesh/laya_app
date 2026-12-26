@@ -145,10 +145,11 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
 
     float pressure = (float)[event pressure];
-    rust_record_pen_event(0, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
-    if (!isTablet && pressure <= 0.001f) {
+    // Krita: input without a tablet is full pressure, whatever the trackpad reports (force click).
+    if (!isTablet) {
         pressure = 1.0f;
     }
+    rust_record_pen_event(0, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
 
     g_last_pressure = pressure;
     g_is_drawing = YES;
@@ -178,10 +179,11 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
 
     float pressure = (float)[event pressure];
-    rust_record_pen_event(1, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
-    if (!isTablet && pressure <= 0.001f) {
+    // Krita: input without a tablet is full pressure, whatever the trackpad reports (force click).
+    if (!isTablet) {
         pressure = 1.0f;
     }
+    rust_record_pen_event(1, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
 
     g_last_pressure = pressure;
     g_canvas_image_needs_update = YES;
