@@ -26,6 +26,8 @@ static CALayer *g_canvas_layer = nil;
 static NSView *g_overlay_view = nil;
 // Canvas pixels are a grid of tile sublayers inside g_canvas_layer. Each tile owns its own RGBA copy (see canvas_tile_present).
 #define CANVAS_TILE_PX 256
+// Each tile image carries this many neighbour pixels on every side, so filtering at a tile edge samples real pixels, not clamped ones.
+#define CANVAS_TILE_GUTTER_PX 2
 static NSMutableArray<CALayer *> *g_canvas_tiles = nil;   // row-major: index = row * g_canvas_tile_cols + col
 static int32_t g_canvas_tile_cols = 0;
 static int32_t g_canvas_tile_rows = 0;
@@ -123,20 +125,28 @@ static void canvas_tile_free_bytes(void *info, const void *data, size_t size) {
     free((void *)data);
 }
 
-// Tile frame in g_canvas_layer coordinates. Edges come from the same pixel index, so neighbours share exact edges (no gaps).
+// Rounds a layer-space coordinate to the device pixel grid. Shared edges round to the same value,
+// so neighbouring tiles abut exactly and no fractional edge leaves a notch showing the paper.
+static CGFloat snap_to_device_px(CGFloat value, CGFloat scale) {
+    if (scale <= 0) return value;
+    return round(value * scale) / scale;
+}
+
+// Tile frame in g_canvas_layer coordinates. Edges come from the same pixel index and snap to device pixels.
 // Canvas row 0 is the artboard top edge, so the layer's y axis is flipped against the pixel rows.
 static CGRect canvas_tile_frame(int32_t col, int32_t row) {
     CGRect bounds = g_canvas_layer.bounds;
+    CGFloat deviceScale = g_canvas_layer.contentsScale;
     CGFloat scaleX = bounds.size.width / (CGFloat)g_canvas_pixels_w;
     CGFloat scaleY = bounds.size.height / (CGFloat)g_canvas_pixels_h;
     int32_t x0 = col * CANVAS_TILE_PX;
     int32_t y0 = row * CANVAS_TILE_PX;
     int32_t x1 = MIN(x0 + CANVAS_TILE_PX, g_canvas_pixels_w);
     int32_t y1 = MIN(y0 + CANVAS_TILE_PX, g_canvas_pixels_h);
-    CGFloat left = x0 * scaleX;
-    CGFloat right = x1 * scaleX;
-    CGFloat top = bounds.size.height - y0 * scaleY;
-    CGFloat bottom = bounds.size.height - y1 * scaleY;
+    CGFloat left = snap_to_device_px(x0 * scaleX, deviceScale);
+    CGFloat right = snap_to_device_px(x1 * scaleX, deviceScale);
+    CGFloat top = snap_to_device_px(bounds.size.height - y0 * scaleY, deviceScale);
+    CGFloat bottom = snap_to_device_px(bounds.size.height - y1 * scaleY, deviceScale);
     return CGRectMake(left, bottom, right - left, top - bottom);
 }
 
@@ -194,32 +204,43 @@ static void canvas_tiles_build(int32_t pageW, int32_t pageH) {
     canvas_tiles_layout();
 }
 
-// Copies one tile from Rust into fresh owned bytes and presents it. Only this tile's pixels cross into Core Animation.
+// Copies one tile plus its gutter from Rust and presents it. contentsRect crops the gutter away,
+// so the layer shows exactly its interior while filtering reads the neighbour pixels around it.
 static void canvas_tile_present(int32_t col, int32_t row) {
     int32_t x0 = col * CANVAS_TILE_PX;
     int32_t y0 = row * CANVAS_TILE_PX;
     int32_t w = MIN(CANVAS_TILE_PX, g_canvas_pixels_w - x0);
     int32_t h = MIN(CANVAS_TILE_PX, g_canvas_pixels_h - y0);
-    size_t byteCount = (size_t)w * (size_t)h * 4;
+    int32_t gutterLeft = MIN(CANVAS_TILE_GUTTER_PX, x0);
+    int32_t gutterTop = MIN(CANVAS_TILE_GUTTER_PX, y0);
+    int32_t gutterRight = MIN(CANVAS_TILE_GUTTER_PX, g_canvas_pixels_w - (x0 + w));
+    int32_t gutterBottom = MIN(CANVAS_TILE_GUTTER_PX, g_canvas_pixels_h - (y0 + h));
+    int32_t imageW = gutterLeft + w + gutterRight;
+    int32_t imageH = gutterTop + h + gutterBottom;
+    size_t byteCount = (size_t)imageW * (size_t)imageH * 4;
     uint8_t *pixels = malloc(byteCount);
     if (!pixels) return;
     // Rust copies the rect under its own lock, so the bytes are a consistent snapshot.
-    if (!rust_overlay_copy_display_rect(x0, y0, w, h, pixels, byteCount)) {
+    if (!rust_overlay_copy_display_rect(x0 - gutterLeft, y0 - gutterTop, imageW, imageH, pixels, byteCount)) {
         free(pixels);
         return;
     }
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     // The provider owns `pixels` and frees them through canvas_tile_free_bytes when the image goes away.
     CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount, canvas_tile_free_bytes);
-    CGImageRef image = CGImageCreate(w, h, 8, 32, (size_t)w * 4, colorSpace,
+    CGImageRef image = CGImageCreate(imageW, imageH, 8, 32, (size_t)imageW * 4, colorSpace,
                                      kCGImageAlphaLast | kCGBitmapByteOrder32Big, provider, NULL, NO,
                                      kCGRenderingIntentDefault);
     CGDataProviderRelease(provider);
     CGColorSpaceRelease(colorSpace);
     if (!image) return;
+    // Unit-space crop of the interior: the gutter pixels are sampled for filtering but never drawn.
+    CGRect interiorRect = CGRectMake((CGFloat)gutterLeft / imageW, (CGFloat)gutterTop / imageH,
+                                     (CGFloat)w / imageW, (CGFloat)h / imageH);
     CALayer *tile = g_canvas_tiles[(NSUInteger)(row * g_canvas_tile_cols + col)];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    tile.contentsRect = interiorRect;
     tile.contents = (__bridge id)image;
     [CATransaction commit];
     CGImageRelease(image);
@@ -246,10 +267,11 @@ static void canvas_store_refresh(int32_t x0, int32_t y0, int32_t w, int32_t h, B
     x0 = clamp_canvas_index(x0, 0, bufW);
     y0 = clamp_canvas_index(y0, 0, bufH);
     if (x1 <= x0 || y1 <= y0) return;
-    int32_t col0 = x0 / CANVAS_TILE_PX;
-    int32_t col1 = (x1 - 1) / CANVAS_TILE_PX;
-    int32_t row0 = y0 / CANVAS_TILE_PX;
-    int32_t row1 = (y1 - 1) / CANVAS_TILE_PX;
+    // A changed pixel also sits in the gutter of the neighbouring tiles, so widen the range by the gutter.
+    int32_t col0 = clamp_canvas_index(x0 - CANVAS_TILE_GUTTER_PX, 0, bufW - 1) / CANVAS_TILE_PX;
+    int32_t col1 = clamp_canvas_index(x1 - 1 + CANVAS_TILE_GUTTER_PX, 0, bufW - 1) / CANVAS_TILE_PX;
+    int32_t row0 = clamp_canvas_index(y0 - CANVAS_TILE_GUTTER_PX, 0, bufH - 1) / CANVAS_TILE_PX;
+    int32_t row1 = clamp_canvas_index(y1 - 1 + CANVAS_TILE_GUTTER_PX, 0, bufH - 1) / CANVAS_TILE_PX;
     for (int32_t row = row0; row <= row1; row++) {
         for (int32_t col = col0; col <= col1; col++) {
             canvas_tile_present(col, row);
