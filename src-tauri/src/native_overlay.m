@@ -1,7 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import "native_overlay.h"
 
-#define MAX_UI_BLOCKING_RECTS 64
+#define MAX_UI_BLOCKING_RECTS 256
 
 static BOOL g_modal_open = NO;
 static BOOL g_pan_active = NO;

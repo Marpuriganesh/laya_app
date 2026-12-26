@@ -129,3 +129,22 @@ describe("collectNativeUiRects", () => {
     expect(() => triggerNativeUiRectsSync()).not.toThrow();
   });
 });
+
+describe("native UI rect limit", () => {
+  it("collects every sized element below NATIVE_UI_RECT_LIMIT and matches the native overlay cap", async () => {
+    const { NATIVE_UI_RECT_LIMIT } = await import("../useNativeUiRectsSync");
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const nativeSource = readFileSync(
+      resolve(__dirname, "../../../../src-tauri/src/native_overlay.m"),
+      "utf8"
+    );
+    expect(nativeSource).toContain(`#define MAX_UI_BLOCKING_RECTS ${NATIVE_UI_RECT_LIMIT}`);
+
+    const elements: QueryableElement[] = Array.from({ length: 100 }, (_, i) => ({
+      getBoundingClientRect: () => ({ left: i, top: 0, width: 10, height: 10 }),
+    }));
+    const rects = collectNativeUiRects({ querySelectorAll: () => elements });
+    expect(rects).toHaveLength(100);
+  });
+});
