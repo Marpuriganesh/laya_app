@@ -222,8 +222,8 @@ mod tests {
         assert_eq!(safe_asset_name("dir/tip.gbr"), Some("tip.gbr"));
     }
 
-    const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_2b_pencil.kpp");
-    const OIL_BRISTLE: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_oil_bristle.png");
+    const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_2b_pencil.kpp");
+    const OIL_BRISTLE: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_oil_bristle.png");
 
     #[test]
     fn bundled_pencil_finds_its_tip_after_import_layout() {

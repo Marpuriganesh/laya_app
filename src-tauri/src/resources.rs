@@ -233,8 +233,9 @@ mod tests {
         assert_identity(&settings, "Studio Pen", false, "Inking,Default", "movingAverage");
         assert_tip(&settings, 24.0, 1.0, 0.0, 0.12, 0.15);
         assert_option(&settings, OptionKind::Size, true, 1.0, &[(0.0, 0.15), (1.0, 1.0)]);
-        assert_option(&settings, OptionKind::Opacity, false, 1.0, &LINEAR);
-        assert_option(&settings, OptionKind::Flow, false, 1.0, &LINEAR);
+        // Opacity and Flow have no checkbox in Krita (always on), so their checked flag is true.
+        assert_option(&settings, OptionKind::Opacity, true, 1.0, &LINEAR);
+        assert_option(&settings, OptionKind::Flow, true, 1.0, &LINEAR);
     }
 
     #[test]
@@ -244,7 +245,7 @@ mod tests {
         assert_tip(&settings, 8.0, 1.0, 0.0, 0.08, 0.30);
         assert_option(&settings, OptionKind::Size, true, 1.0, &[(0.0, 0.3), (1.0, 1.0)]);
         assert_option(&settings, OptionKind::Opacity, true, 0.85, &[(0.0, 0.2), (1.0, 1.0)]);
-        assert_option(&settings, OptionKind::Flow, false, 0.9, &LINEAR);
+        assert_option(&settings, OptionKind::Flow, true, 0.9, &LINEAR);
     }
 
     #[test]
@@ -253,8 +254,8 @@ mod tests {
         assert_identity(&settings, "Calligraphy Pen", false, "Inking", "streamline");
         assert_tip(&settings, 28.0, 0.6, 0.785, 0.08, 0.10);
         assert_option(&settings, OptionKind::Size, true, 1.0, &[(0.0, 0.1), (1.0, 1.0)]);
-        assert_option(&settings, OptionKind::Opacity, false, 1.0, &LINEAR);
-        assert_option(&settings, OptionKind::Flow, false, 1.0, &LINEAR);
+        assert_option(&settings, OptionKind::Opacity, true, 1.0, &LINEAR);
+        assert_option(&settings, OptionKind::Flow, true, 1.0, &LINEAR);
     }
 
     #[test]
@@ -264,6 +265,6 @@ mod tests {
         assert_tip(&settings, 64.0, 1.0, 0.0, 0.08, 0.85);
         assert_option(&settings, OptionKind::Size, false, 1.0, &LINEAR);
         assert_option(&settings, OptionKind::Opacity, true, 0.70, &[(0.0, 0.1), (1.0, 1.0)]);
-        assert_option(&settings, OptionKind::Flow, false, 0.60, &LINEAR);
+        assert_option(&settings, OptionKind::Flow, true, 0.60, &LINEAR);
     }
 }

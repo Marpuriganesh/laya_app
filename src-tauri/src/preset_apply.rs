@@ -160,7 +160,8 @@ fn apply_dynamics(
     after: Option<&DynamicsDto>,
 ) -> Result<(), String> {
     let Some(after) = after.filter(|dynamics| dynamics.is_enabled) else {
-        if before.is_some() {
+        // Krita has no checkbox for Opacity and Flow (NotCheckable), so they cannot be turned off.
+        if before.is_some() && kind.is_checkable() {
             option_mut(settings, kind).checked = false;
         }
         return Ok(());
@@ -463,6 +464,9 @@ mod tests {
         ];
         for (id, bytes) in resource_presets() {
             for (kind, path, disable) in cases {
+                if !kind.is_checkable() {
+                    continue;
+                }
                 let presets = TestDir::new(&format!("disable_{kind:?}_{id}"));
                 let brushes = TestDir::new("disable_brushes");
                 write_preset(presets.path(), &id, &bytes);
@@ -480,6 +484,27 @@ mod tests {
                 assert_eq!(option_after.sensors, option_before.sensors, "{id} {kind:?}");
                 let after_dto = current_dto(presets.path(), &id);
                 assert_eq!(changed_paths(&to_json(&before_dto), &to_json(&after_dto)), [path], "{id} {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn opacity_and_flow_stay_on_when_disabled_in_the_dto() {
+        for (id, bytes) in resource_presets() {
+            for kind in [OptionKind::Opacity, OptionKind::Flow] {
+                let presets = TestDir::new(&format!("stay_on_{kind:?}_{id}"));
+                let brushes = TestDir::new("stay_on_brushes");
+                write_preset(presets.path(), &id, &bytes);
+                let mut incoming = current_dto(presets.path(), &id);
+                match kind {
+                    OptionKind::Opacity => incoming.engine_parameters.opacity_dynamics = None,
+                    _ => incoming.engine_parameters.flow_dynamics = None,
+                }
+                overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+                let after = settings_of(presets.path(), &id);
+                if let Some(option) = after.option(kind) {
+                    assert!(option.checked, "{id} {kind:?} must stay on");
+                }
             }
         }
     }

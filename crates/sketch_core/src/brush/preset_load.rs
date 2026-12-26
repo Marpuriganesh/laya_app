@@ -588,9 +588,9 @@ mod tests {
     const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/technical_pencil.kpp");
     const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../../resources/presets/calligraphy_pen.kpp");
     const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../../resources/presets/soft_airbrush.kpp");
-    const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_2b_pencil.kpp");
-    const SKETCH_2B_SHADER: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_2b_shader.kpp");
-    const SKETCH_GRAINY: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_sketch_grainy.kpp");
+    const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_2b_pencil.kpp");
+    const SKETCH_2B_SHADER: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_2b_shader.kpp");
+    const SKETCH_GRAINY: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_sketch_grainy.kpp");
     /// Pressures the Krita Sketch_V2 pencils were checked at.
     const CHECK_PRESSURES: [f32; 5] = [0.1, 0.3, 0.5, 0.7, 1.0];
 
