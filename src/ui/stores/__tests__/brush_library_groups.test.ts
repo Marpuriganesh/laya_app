@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import {
+  groupLibraryPresets,
+  isGroupOpen,
+  matchesQuery,
+  normaliseQuery,
+} from "@/ui/stores/brush_library_groups";
+import type { BrushLibraryWire } from "@/ui/stores/brush_library";
+import type { BrushPreset } from "@/types/brush";
+
+const preset = (presetId: string, displayName = presetId): BrushPreset =>
+  ({ presetId, displayName, tags: [], engineSupported: true }) as unknown as BrushPreset;
+
+const EMPTY_LIBRARY: BrushLibraryWire = {
+  folders: [],
+  membership: {},
+  favourites: [],
+  collapsed: [],
+  shipped: ["studio_pen.kpp", "technical_pencil.kpp"],
+};
+
+const PRESETS = [
+  preset("studio_pen.kpp", "Studio Pen"),
+  preset("technical_pencil.kpp", "Technical Pencil"),
+  preset("my_ink.kpp", "My Ink"),
+  preset("Ink.kpp", "Ink Basic"),
+  preset("Pen.kpp", "Pen Bundle"),
+];
+
+const names = (groups: ReturnType<typeof groupLibraryPresets>) =>
+  groups.map((group) => [group.name, group.presets.map((p) => p.presetId)]);
+
+describe("brush library grouping", () => {
+  it("shows Basic and My Brushes, and hides Favourites when nothing is starred", () => {
+    const groups = groupLibraryPresets(PRESETS, EMPTY_LIBRARY, "");
+    expect(names(groups)).toEqual([
+      ["Basic", ["studio_pen.kpp", "technical_pencil.kpp"]],
+      ["My Brushes", ["my_ink.kpp", "Ink.kpp", "Pen.kpp"]],
+    ]);
+    expect(groups.map((g) => g.kind)).toEqual(["basic", "mine"]);
+  });
+
+  it("lists built-in folders even when they are empty, so a fresh library still has them", () => {
+    const groups = groupLibraryPresets([], EMPTY_LIBRARY, "");
+    expect(names(groups)).toEqual([
+      ["Basic", []],
+      ["My Brushes", []],
+    ]);
+  });
+
+  it("puts starred brushes in Favourites first, and also in the folder they belong to", () => {
+    const library = { ...EMPTY_LIBRARY, favourites: ["my_ink.kpp"] };
+    const groups = groupLibraryPresets(PRESETS, library, "");
+    expect(groups[0].id).toBe("favourites");
+    expect(groups[0].presets.map((p) => p.presetId)).toEqual(["my_ink.kpp"]);
+    expect(groups.find((g) => g.id === "mine")?.presets.map((p) => p.presetId)).toContain("my_ink.kpp");
+  });
+
+  it("places imported files in their stored folders, in creation order, with bundle and imported kinds", () => {
+    const library: BrushLibraryWire = {
+      ...EMPTY_LIBRARY,
+      folders: [
+        { id: "bundle-1", name: "Ink Pack", kind: "bundle" },
+        { id: "imported", name: "Imported", kind: "imported" },
+      ],
+      membership: { "Ink.kpp": "bundle-1", "Pen.kpp": "imported" },
+    };
+    const groups = groupLibraryPresets(PRESETS, library, "");
+    expect(groups.map((g) => [g.id, g.kind])).toEqual([
+      ["basic", "basic"],
+      ["mine", "mine"],
+      ["bundle-1", "bundle"],
+      ["imported", "imported"],
+    ]);
+    expect(groups.find((g) => g.id === "bundle-1")?.presets.map((p) => p.presetId)).toEqual(["Ink.kpp"]);
+    expect(groups.find((g) => g.id === "imported")?.presets.map((p) => p.presetId)).toEqual(["Pen.kpp"]);
+  });
+
+  it("keeps an empty bundle folder visible, since it still exists", () => {
+    const library: BrushLibraryWire = { ...EMPTY_LIBRARY, folders: [{ id: "bundle-1", name: "Gone", kind: "bundle" }] };
+    const groups = groupLibraryPresets(PRESETS, library, "");
+    expect(groups.at(-1)).toMatchObject({ id: "bundle-1", name: "Gone", kind: "bundle", presets: [] });
+  });
+
+  it("falls back to Basic or My Brushes when a membership points at a folder that is gone", () => {
+    const library: BrushLibraryWire = { ...EMPTY_LIBRARY, membership: { "studio_pen.kpp": "bundle-9", "Ink.kpp": "bundle-9" } };
+    const groups = groupLibraryPresets(PRESETS, library, "");
+    expect(groups.find((g) => g.id === "basic")?.presets.map((p) => p.presetId)).toEqual(["studio_pen.kpp", "technical_pencil.kpp"]);
+    expect(groups.find((g) => g.id === "mine")?.presets.map((p) => p.presetId)).toContain("Ink.kpp");
+  });
+
+  it("filters by name, ignoring case and surrounding spaces, and drops folders with no match", () => {
+    const groups = groupLibraryPresets(PRESETS, EMPTY_LIBRARY, "  PENCIL ");
+    expect(names(groups)).toEqual([["Basic", ["technical_pencil.kpp"]]]);
+  });
+
+  it("matches on the display name, not the file name", () => {
+    expect(groupLibraryPresets([preset("x.kpp", "Ink")], EMPTY_LIBRARY, "x.kpp")).toEqual([]);
+    expect(groupLibraryPresets([preset("x.kpp", "Ink")], EMPTY_LIBRARY, "ink")[0].presets).toHaveLength(1);
+  });
+
+  it("reports no groups when nothing matches the search", () => {
+    expect(groupLibraryPresets(PRESETS, EMPTY_LIBRARY, "zzz")).toEqual([]);
+  });
+
+  it("treats a whitespace-only search as no search", () => {
+    expect(groupLibraryPresets(PRESETS, EMPTY_LIBRARY, "   ")).toEqual(groupLibraryPresets(PRESETS, EMPTY_LIBRARY, ""));
+  });
+});
+
+describe("brush library helpers", () => {
+  it("normalises queries and matches names", () => {
+    expect(normaliseQuery("  Ink ")).toBe("ink");
+    expect(matchesQuery(preset("a", "Ink Pen"), "")).toBe(true);
+    expect(matchesQuery(preset("a", "Ink Pen"), "pen")).toBe(true);
+    expect(matchesQuery(preset("a", "Ink Pen"), "brush")).toBe(false);
+  });
+
+  it("keeps collapsed folders shut, but a search opens every folder", () => {
+    expect(isGroupOpen("basic", ["basic"], false)).toBe(false);
+    expect(isGroupOpen("basic", ["basic"], true)).toBe(true);
+    expect(isGroupOpen("mine", ["basic"], false)).toBe(true);
+    expect(isGroupOpen("mine", [], true)).toBe(true);
+  });
+});

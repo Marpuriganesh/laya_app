@@ -2,7 +2,7 @@
 
 use crate::preset_dto::{parse_tip_width, preset_dto, PresetDto, PresetListDto, PresetWarningDto};
 use crate::preset_import::{self, ImportReport, ImportTargets};
-use crate::{preset_apply, preset_store, resources};
+use crate::{brush_library, preset_apply, preset_store, resources};
 use sketch_core::brush::kpp::TipShape;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,9 @@ pub async fn rust_preset_save_new(app: tauri::AppHandle, source_id: String, pres
 #[tauri::command]
 pub async fn rust_preset_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let (presets_dir, _) = preset_dirs(&app)?;
-    preset_store::delete(&presets_dir, &id).map_err(|error| error.to_string())
+    preset_store::delete(&presets_dir, &id).map_err(|error| error.to_string())?;
+    brush_library::forget_deleted_preset(&resources::get_resources_root(&app), &id);
+    Ok(())
 }
 
 /// Imports a `.kpp` or `.bundle` file into the presets, brushes and patterns folders.
@@ -65,7 +67,10 @@ pub async fn rust_preset_import(app: tauri::AppHandle, path: String) -> Result<I
     let (presets, brushes) = preset_dirs(&app)?;
     let patterns = resources::get_resources_root(&app).join("patterns");
     let targets = ImportTargets { presets: &presets, brushes: &brushes, patterns: &patterns };
-    preset_import::import_file(Path::new(&path), targets).map_err(|error| error.to_string())
+    let report = preset_import::import_file(Path::new(&path), targets).map_err(|error| error.to_string())?;
+    let source_name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    brush_library::record_import(&resources::get_resources_root(&app), source_name, &report);
+    Ok(report)
 }
 
 /// Imports a `.kpp` or `.bundle` the webview read as bytes (picked files have no path there).
@@ -74,7 +79,9 @@ pub async fn rust_preset_import_bytes(app: tauri::AppHandle, file_name: String, 
     let (presets, brushes) = preset_dirs(&app)?;
     let patterns = resources::get_resources_root(&app).join("patterns");
     let targets = ImportTargets { presets: &presets, brushes: &brushes, patterns: &patterns };
-    preset_import::import_bytes(&file_name, &bytes, targets).map_err(|error| error.to_string())
+    let report = preset_import::import_bytes(&file_name, &bytes, targets).map_err(|error| error.to_string())?;
+    brush_library::record_import(&resources::get_resources_root(&app), &file_name, &report);
+    Ok(report)
 }
 
 /// Width of the predefined tip image, or `None` for other tip shapes and unreadable files.

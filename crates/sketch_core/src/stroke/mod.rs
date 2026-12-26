@@ -14,5 +14,5 @@ pub use event::StrokeEvent;
 pub use input::{apply_pressure_lut, pressure_lut_index, stroke_event_time_seconds};
 pub use moving_average::{MovingAverageConfig, MovingAverageStabilizer};
 pub use pull_string::{PullStringConfig, PullStringStabilizer};
-pub use stepper::StrokeStepper;
+pub use stepper::{QuadArcTable, StrokeStepper};
 pub use trajectory::StrokeTrajectory;

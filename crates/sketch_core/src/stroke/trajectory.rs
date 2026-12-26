@@ -1,5 +1,5 @@
 use crate::stroke::event::StrokeEvent;
-use crate::stroke::stepper::StrokeStepper;
+use crate::stroke::stepper::{QuadArcTable, StrokeStepper};
 
 /// Coordinates smooth Midpoint Quadratic Bézier Spline trajectory generation.
 /// Decouples curve interpolation, subpixel arc-length stepping, and distance preservation
@@ -97,15 +97,16 @@ impl StrokeTrajectory {
                 // Control point: P1 (p_prev)
                 // End midpoint: M1 = midpoint(P1, P2) (m_next)
                 // Curve: B(t) = (1-t)^2 * M0 + 2*(1-t)*t * P1 + t^2 * M1
+                // Dabs are spaced by arc length (QuadArcTable), not by equal steps in t.
                 let m_next = StrokeEvent::midpoint(&p_prev, &next_event);
-                let curve_len = StrokeStepper::quad_bezier_length(&m_prev, &p_prev, &m_next);
+                let arc_table = QuadArcTable::new(&m_prev, &p_prev, &m_next);
 
                 let mut current_t = 0.0;
                 let mut current_dab = m_prev;
 
                 while current_t < 1.0 {
                     let required_spacing = spacing_fn(&current_dab).max(1.0);
-                    if let Some(next_t) = self.stepper.get_next_quad_step(curve_len, current_t, required_spacing) {
+                    if let Some(next_t) = self.stepper.get_next_arc_step(&arc_table, current_t, required_spacing) {
                         current_t = next_t;
                         current_dab = StrokeEvent::quad_bezier(&m_prev, &p_prev, &m_next, current_t);
                         yield_dab(current_dab);

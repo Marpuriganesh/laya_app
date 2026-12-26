@@ -1,0 +1,61 @@
+/**
+ * Brush library preview. Asks the Rust engine for a stroke preview only once the row is on screen,
+ * then draws the returned pixels. Nothing is painted here.
+ */
+
+import { useEffect, useRef, useState, type FC } from "react";
+import { useStore } from "zustand";
+import { brushPreviewStore, requestBrushPreview } from "@/ui/stores/brush_preview_cache";
+
+export interface BrushLibraryPreviewProps {
+  presetId: string;
+  /** Size in CSS pixels. The preview is requested at device-pixel size. */
+  cssWidth: number;
+  cssHeight: number;
+}
+
+export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cssWidth, cssHeight }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [isOnScreen, setIsOnScreen] = useState(false);
+  const revision = useStore(brushPreviewStore, (state) => state.revision);
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
+  const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
+
+  // Wait until the row is visible; the observer is dropped after the first hit.
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element || isOnScreen) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setIsOnScreen(true);
+        observer.disconnect();
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [isOnScreen]);
+
+  useEffect(() => {
+    if (!isOnScreen) return;
+    let cancelled = false;
+    void requestBrushPreview(presetId, pixelWidth, pixelHeight).then((pixels) => {
+      const canvas = canvasRef.current;
+      if (cancelled || !canvas || pixels === null) return;
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      const ctx = canvas.getContext("2d");
+      ctx?.putImageData(new ImageData(pixels, pixelWidth, pixelHeight), 0, 0);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnScreen, presetId, pixelWidth, pixelHeight, revision]);
+
+  return (
+    <div ref={containerRef} style={{ width: cssWidth, height: cssHeight }} className="rounded bg-zinc-100 dark:bg-zinc-900/60 overflow-hidden">
+      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className="block" aria-hidden="true" />
+    </div>
+  );
+};

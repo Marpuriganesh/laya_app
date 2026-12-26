@@ -1,6 +1,8 @@
 use tauri::Manager;
 
 pub mod brush_commands;
+pub mod brush_library;
+pub mod brush_preview;
 pub mod preset_apply;
 pub mod preset_commands;
 pub mod preset_dto;
@@ -34,6 +36,10 @@ use preset_commands::{
     rust_preset_delete, rust_preset_import, rust_preset_import_bytes, rust_preset_list, rust_preset_overwrite, rust_preset_save_new,
 };
 use settings::{rust_settings_load, rust_settings_save};
+use brush_library::{
+    rust_brush_library_remove_bundle, rust_brush_library_set_collapsed, rust_brush_library_set_favourite, rust_brush_library_state,
+};
+use brush_preview::rust_brush_preview;
 
 #[tauri::command]
 async fn detach_panel(
@@ -212,6 +218,12 @@ pub fn run() {
             rust_preset_delete,
             rust_preset_import,
             rust_preset_import_bytes,
+            // Brush Library Commands
+            rust_brush_library_state,
+            rust_brush_library_set_favourite,
+            rust_brush_library_set_collapsed,
+            rust_brush_library_remove_bundle,
+            rust_brush_preview,
             // Settings Commands
             rust_settings_load,
             rust_settings_save,

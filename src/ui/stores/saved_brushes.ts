@@ -8,6 +8,8 @@ import { createTauriPresetRepository } from "@/engine/brush/preset_repository";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
+import { loadBrushLibrary } from "@/ui/stores/brush_library";
+import { clearBrushPreviewCache } from "@/ui/stores/brush_preview_cache";
 import { useBrushStore } from "@/ui/stores/brush_store";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import {
@@ -37,6 +39,23 @@ async function reloadLibrary(selectId: string): Promise<void> {
   const { saved } = brushPresetStore.getState();
   globalDrawingEngine.useSavedPresets(Object.values(saved), selectId);
   useBrushStore.getState().bumpBrushSettingsRevision();
+  clearBrushPreviewCache();
+  await loadBrushLibrary();
+}
+
+/**
+ * Reloads the list after a bundle folder was removed. The active brush keeps its live tweaks,
+ * unless its own file was removed: then the first remaining brush becomes active.
+ */
+export async function refreshBrushLibrary(): Promise<void> {
+  const previousActiveId = brushPresetStore.getState().activePresetId;
+  await brushPresetStore.getState().load();
+  const { saved, activePresetId } = brushPresetStore.getState();
+  if (activePresetId === null) return;
+  const activeWasRemoved = previousActiveId !== null && !(previousActiveId in saved);
+  globalDrawingEngine.useSavedPresets(Object.values(saved), activeWasRemoved ? activePresetId : null);
+  useBrushStore.getState().bumpBrushSettingsRevision();
+  clearBrushPreviewCache();
 }
 
 /** Imports picked brush files (bytes). The library reloads and selects the first imported brush. */
@@ -105,6 +124,7 @@ export async function saveBrush(): Promise<boolean> {
     console.warn("Failed to save brush:", err);
   }
   useBrushStore.getState().bumpBrushSettingsRevision();
+  clearBrushPreviewCache();
   return written;
 }
 
@@ -117,4 +137,5 @@ export async function saveNewBrush(name: string): Promise<void> {
     console.warn("Failed to save new brush:", err);
   }
   useBrushStore.getState().bumpBrushSettingsRevision();
+  clearBrushPreviewCache();
 }
