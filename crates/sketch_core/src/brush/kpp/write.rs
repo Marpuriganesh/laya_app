@@ -70,12 +70,15 @@ fn write_tip(
 
 fn tip_attributes(tip: &Tip) -> Vec<(&'static str, &'static str, String)> {
     let mut attributes = Vec::new();
-    for (name, value) in [("spacing", tip.spacing), ("angle", tip.angle)] {
+    // With auto spacing the stored `spacing` is the coefficient, so it is written as `autoSpacingCoeff`.
+    let spacing_name = if tip.auto_spacing { "autoSpacingCoeff" } else { "spacing" };
+    attributes.push(("Brush", "useAutoSpacing", u8::from(tip.auto_spacing).to_string()));
+    for (name, value) in [(spacing_name, tip.spacing), ("angle", tip.angle), ("density", tip.density), ("randomness", tip.randomness)] {
         push_number(&mut attributes, "Brush", name, value);
     }
     match &tip.shape {
-        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias } => {
-            for (name, value) in [("diameter", diameter), ("ratio", ratio), ("hfade", hfade), ("vfade", vfade)] {
+        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias, spikes } => {
+            for (name, value) in [("diameter", diameter), ("ratio", ratio), ("hfade", hfade), ("vfade", vfade), ("spikes", spikes)] {
                 push_number(&mut attributes, "MaskGenerator", name, *value);
             }
             attributes.push(("MaskGenerator", "id", mask_id.clone()));
@@ -119,7 +122,7 @@ fn build_tip(tip: &Tip) -> String {
     };
     match tip.shape {
         TipShape::Auto { ref mask_id, antialias, .. } => format!(
-            "<Brush type=\"auto_brush\" BrushVersion=\"2\"{}><MaskGenerator type=\"circle\" id=\"{}\" spikes=\"2\" antialiasEdges=\"{}\"{}/></Brush>",
+            "<Brush type=\"auto_brush\" BrushVersion=\"2\"{}><MaskGenerator type=\"circle\" id=\"{}\" antialiasEdges=\"{}\"{}/></Brush>",
             attributes("Brush"),
             escape(mask_id),
             u8::from(antialias),

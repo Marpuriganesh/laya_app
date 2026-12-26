@@ -30,18 +30,24 @@ impl KppSettings {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tip {
     pub shape: TipShape,
-    /// Fraction of the dab size.
+    /// Fraction of the dab size. With `auto_spacing` this is `autoSpacingCoeff`, which Krita multiplies by the dab size.
     pub spacing: f32,
+    /// Krita `useAutoSpacing`: when true, `spacing` is the auto coefficient.
+    pub auto_spacing: bool,
     /// Radians.
     pub angle: f32,
+    /// Krita `density` (KisAutoBrush), 1 by default.
+    pub density: f32,
+    /// Krita `randomness` (KisAutoBrush), 0 by default.
+    pub randomness: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TipShape {
     /// Krita `auto_brush`. `hfade`/`vfade` are 1 for a hard edge (`softness = 1 - fade`).
     /// `mask_id` is the `MaskGenerator` id (`default` = circle, `gauss`, or another Krita shape).
-    /// `antialias` is `antialiasEdges`.
-    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32, mask_id: String, antialias: bool },
+    /// `antialias` is `antialiasEdges`. `spikes` is the star point count (Krita `MaskGenerator spikes`, default 2).
+    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32, mask_id: String, antialias: bool, spikes: f32 },
     /// A bitmap tip file. Size is `scale * tip width`.
     Predefined { brush_type: String, filename: String, scale: f32 },
 }

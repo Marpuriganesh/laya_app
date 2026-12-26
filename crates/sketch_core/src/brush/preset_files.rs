@@ -130,7 +130,7 @@ mod tests {
         settings.tip = Some(Tip {
             shape: TipShape::Predefined { brush_type: "img".into(), filename: tip_file.into(), scale: 1.0 },
             spacing: 0.1,
-            angle: 0.0,
+            auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         });
         document.apply(&settings).unwrap();
         let path = scratch.path("preset.kpp");

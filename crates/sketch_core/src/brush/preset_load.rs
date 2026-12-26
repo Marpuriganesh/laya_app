@@ -146,7 +146,7 @@ fn apply_tip(tip: Option<&Tip>, asset: Option<&AssetFile>, config: &mut BrushCon
         return round_fallback(config, 0.0, FALLBACK_SPACING, "no brush tip; shown as round", ignored);
     };
     match &tip.shape {
-        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias } => {
+        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias, .. } => {
             apply_auto_tip(tip, (*diameter, *ratio, *hfade, *vfade), mask_id, *antialias, config, ignored)
         }
         TipShape::Predefined { filename, scale, .. } => {
@@ -681,11 +681,11 @@ mod tests {
     }
 
     fn auto_tip(diameter: f32, ratio: f32, hfade: f32, vfade: f32, spacing: f32, angle: f32) -> Tip {
-        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade, mask_id: "default".into(), antialias: true }, spacing, angle }
+        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade, mask_id: "default".into(), antialias: true, spikes: 2.0 }, spacing, auto_spacing: false, angle, density: 1.0, randomness: 0.0 }
     }
 
     fn image_tip(filename: &str, scale: f32) -> Tip {
-        Tip { shape: TipShape::Predefined { brush_type: "img".into(), filename: filename.into(), scale }, spacing: 0.1, angle: 0.0 }
+        Tip { shape: TipShape::Predefined { brush_type: "img".into(), filename: filename.into(), scale }, spacing: 0.1, auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0 }
     }
 
     fn curve_option(checked: bool, use_curve: bool, strength: f32, mode: u8, sensors: Vec<Sensor>) -> CurveOption {
@@ -941,9 +941,9 @@ mod tests {
     #[test]
     fn gauss_mask_id_and_antialias_come_from_the_preset() {
         let tip = Tip {
-            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 0.5, vfade: 0.5, mask_id: "gauss".into(), antialias: false },
+            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 0.5, vfade: 0.5, mask_id: "gauss".into(), antialias: false, spikes: 2.0 },
             spacing: 0.1,
-            angle: 0.0,
+            auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         };
         let loaded = load_brush(&plain_settings("paintbrush", Some(tip)), &BrushConfig::default(), &BrushAssets::default());
         assert_eq!(loaded.config.auto_mask, AutoMaskShape::Gauss);
@@ -954,9 +954,9 @@ mod tests {
     #[test]
     fn unsupported_mask_id_is_drawn_as_circle_and_reported() {
         let tip = Tip {
-            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "soft".into(), antialias: true },
+            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "soft".into(), antialias: true, spikes: 2.0 },
             spacing: 0.1,
-            angle: 0.0,
+            auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         };
         let loaded = load_brush(&plain_settings("paintbrush", Some(tip)), &BrushConfig::default(), &BrushAssets::default());
         assert_eq!(loaded.config.auto_mask, AutoMaskShape::Circle);

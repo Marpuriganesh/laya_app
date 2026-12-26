@@ -321,7 +321,7 @@ mod tests {
     }
 
     fn auto_tip(diameter: f32, ratio: f32, hfade: f32, spacing: f32, angle: f32) -> Tip {
-        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade: hfade, mask_id: "default".into(), antialias: true }, spacing, angle }
+        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade: hfade, mask_id: "default".into(), antialias: true, spikes: 2.0 }, spacing, auto_spacing: false, angle, density: 1.0, randomness: 0.0 }
     }
 
     fn curve_option(checked: bool, use_curve: bool, strength: f32, sensors: Vec<Sensor>) -> CurveOption {
@@ -444,7 +444,7 @@ mod tests {
         settings.tip = Some(Tip {
             shape: TipShape::Predefined { brush_type: "img".into(), filename: "chalk.png".into(), scale: 0.5 },
             spacing: 0.2,
-            angle: 0.0,
+            auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         });
         let dto = preset_dto("p.kpp", &settings, Vec::new(), Some(40));
         let params = &dto.engine_parameters;
@@ -461,7 +461,7 @@ mod tests {
         settings.tip = Some(Tip {
             shape: TipShape::Predefined { brush_type: "img".into(), filename: "gone.gbr".into(), scale: 1.0 },
             spacing: 0.1,
-            angle: 0.0,
+            auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         });
         let dto = preset_dto("p.kpp", &settings, Vec::new(), None);
         assert_close(dto.engine_parameters.brush_tip.diameter, 20.0);

@@ -56,6 +56,7 @@ fn read_tip(definition: &str) -> Option<Tip> {
             mask_id: mask.attribute("id").unwrap_or("default").to_string(),
             // Krita `KisMaskGenerator::fromXML` reads `antialiasEdges` with a default of 0.
             antialias: attribute(mask, "antialiasEdges", 0.0) != 0.0,
+            spikes: attribute(mask, "spikes", 2.0).max(2.0),
         }
     } else {
         TipShape::Predefined {
@@ -67,7 +68,10 @@ fn read_tip(definition: &str) -> Option<Tip> {
     Some(Tip {
         shape,
         spacing: tip_spacing(brush),
+        auto_spacing: brush.attribute("useAutoSpacing") == Some("1"),
         angle: attribute(brush, "angle", 0.0),
+        density: attribute(brush, "density", 1.0).clamp(0.0, 1.0),
+        randomness: attribute(brush, "randomness", 0.0).clamp(0.0, 1.0),
     })
 }
 

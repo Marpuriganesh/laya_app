@@ -41,7 +41,7 @@ fn reads_tip_and_options() {
     let settings = load().settings().unwrap();
     assert_eq!(settings.name, "Ink");
     let tip = settings.tip.clone().unwrap();
-    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false });
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false, spikes: 2.0 });
     assert_eq!(tip.spacing, 0.1);
     let size = settings.option(OptionKind::Size).unwrap();
     assert!(size.checked && size.use_curve);
@@ -80,7 +80,7 @@ fn every_edit_survives_a_reload_and_keeps_unknown_data() {
     settings.airbrush = true;
     let tip = settings.tip.as_mut().unwrap();
     tip.spacing = 0.25;
-    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3, mask_id: "default".into(), antialias: true };
+    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3, mask_id: "default".into(), antialias: true, spikes: 2.0 };
     let size = &mut settings.options[0].1;
     size.mode = 2;
     size.sensors = vec![
@@ -119,7 +119,7 @@ fn zero_negative_and_non_finite_values_are_clamped_or_ignored() {
     let mut document = KppDocument::parse(&kpp(b"tEXt", &xml)).unwrap();
     let mut settings = document.settings().unwrap();
     let tip = settings.tip.clone().unwrap();
-    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false });
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false, spikes: 2.0 });
     assert_eq!(tip.spacing, 0.1);
 
     settings.options[0].1.strength = f32::NAN;
@@ -329,4 +329,46 @@ fn auto_spacing_coefficient_zero_or_negative_is_clamped() {
     assert_eq!(tip_spacing_for("useAutoSpacing=\"1\" autoSpacingCoeff=\"0\""), 0.0);
     assert_eq!(tip_spacing_for("useAutoSpacing=\"1\" autoSpacingCoeff=\"-2\""), 0.0);
     assert_eq!(tip_spacing_for("useAutoSpacing=\"1\""), 1.0);
+}
+
+#[test]
+fn spikes_density_randomness_and_auto_spacing_are_read() {
+    let xml = "<Preset name=\"T\" paintopid=\"paintbrush\"><param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" useAutoSpacing=\"1\" autoSpacingCoeff=\"0.7\" density=\"0.4\" randomness=\"0.25\"><MaskGenerator diameter=\"3\" ratio=\"1\" hfade=\"1\" vfade=\"1\" spikes=\"5\"/></Brush>]]></param></Preset>";
+    let tip = KppDocument::parse(&kpp(b"zTXt", xml)).unwrap().settings().unwrap().tip.unwrap();
+    assert!(tip.auto_spacing);
+    assert_eq!(tip.spacing, 0.7);
+    assert_eq!((tip.density, tip.randomness), (0.4, 0.25));
+    assert!(matches!(tip.shape, TipShape::Auto { spikes, .. } if spikes == 5.0));
+}
+
+#[test]
+fn missing_or_out_of_range_tip_extras_take_krita_defaults() {
+    let tip = tip_from("<Brush type=\"auto_brush\" density=\"7\" randomness=\"-1\"><MaskGenerator diameter=\"3\" spikes=\"1\"/></Brush>");
+    assert_eq!((tip.density, tip.randomness), (1.0, 0.0));
+    assert!(!tip.auto_spacing);
+    assert!(matches!(tip.shape, TipShape::Auto { spikes, .. } if spikes == 2.0));
+    let defaults = tip_from("<Brush type=\"auto_brush\"><MaskGenerator diameter=\"3\"/></Brush>");
+    assert_eq!((defaults.density, defaults.randomness), (1.0, 0.0));
+    assert!(matches!(defaults.shape, TipShape::Auto { spikes, .. } if spikes == 2.0));
+}
+
+#[test]
+fn auto_spacing_round_trips_as_a_coefficient() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    let tip = settings.tip.as_mut().unwrap();
+    tip.auto_spacing = true;
+    tip.spacing = 0.6;
+    tip.density = 0.5;
+    document.apply(&settings).unwrap();
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap().settings().unwrap().tip.unwrap();
+    assert!(reloaded.auto_spacing);
+    assert_eq!(reloaded.spacing, 0.6);
+    assert_eq!(reloaded.density, 0.5);
+}
+
+/// Parses a preset whose `brush_definition` is the given `<Brush>` XML and returns its tip.
+fn tip_from(brush: &str) -> Tip {
+    let xml = format!("<Preset name=\"T\" paintopid=\"paintbrush\"><param name=\"brush_definition\" type=\"string\"><![CDATA[{brush}]]></param></Preset>");
+    KppDocument::parse(&kpp(b"zTXt", &xml)).unwrap().settings().unwrap().tip.unwrap()
 }
