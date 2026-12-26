@@ -2,6 +2,7 @@
 #define NATIVE_OVERLAY_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -20,6 +21,7 @@ bool rust_overlay_paint_event_dirty(float x, float y, float pressure, double tim
 bool rust_overlay_paint_event_tilt_dirty(float x, float y, float pressure, double timestamp, float tilt_x, float tilt_y, int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 bool rust_overlay_end_stroke_dirty(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 const uint8_t* rust_overlay_get_pixels(int32_t* out_width, int32_t* out_height);
+bool rust_overlay_copy_display_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t* dst, size_t dst_len);
 float rust_overlay_get_diameter(void);
 bool rust_overlay_get_size_dynamics(void);
 bool rust_overlay_get_smoothed_tip(float* out_x, float* out_y);

@@ -17,9 +17,6 @@ static NSRect g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS];
 static uint32_t g_ui_blocking_count = 0;
 static BOOL g_is_dark_theme = YES;
 
-static CGImageRef g_cached_canvas_image = NULL;
-static BOOL g_canvas_image_needs_update = YES;
-
 
 @interface NativeBackgroundWorkspaceView : NSView
 - (void)handleMouseDown:(NSEvent *)event;
@@ -54,7 +51,70 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     return NO;
 }
 
+static void release_owned_canvas_pixels(void *info, const void *data, size_t size) {
+    (void)info;
+    (void)size;
+    free((void *)data);
+}
+
+static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
+    return value < low ? low : (value > high ? high : value);
+}
+
 @implementation NativeBackgroundWorkspaceView
+
+// Draws only the canvas pixels under `dirtyRect` (window coords). Copies that canvas rect out of Rust while the
+// session lock is held, so the CGImage owns its bytes and never points into Rust memory that might be replaced.
+- (void)drawCanvasPixelsInDirtyRect:(NSRect)dirtyRect paperPath:(NSBezierPath *)paperPath context:(CGContextRef)ctx {
+    NSRect visible = NSIntersectionRect(dirtyRect, g_artboard_rect);
+    if (visible.size.width <= 0 || visible.size.height <= 0) return;
+
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+    if (bufW <= 0 || bufH <= 0) return;
+
+    // Window rect -> canvas pixel rect. Padded by one pixel so neighbouring invalidations overlap without seams.
+    NSPoint c0 = [self canvasPointFromWindowPoint:NSMakePoint(NSMinX(visible), NSMinY(visible))];
+    NSPoint c1 = [self canvasPointFromWindowPoint:NSMakePoint(NSMaxX(visible), NSMaxY(visible))];
+    int32_t x0 = clamp_canvas_index((int32_t)floorf(fminf(c0.x, c1.x)) - 1, 0, bufW);
+    int32_t y0 = clamp_canvas_index((int32_t)floorf(fminf(c0.y, c1.y)) - 1, 0, bufH);
+    int32_t x1 = clamp_canvas_index((int32_t)ceilf(fmaxf(c0.x, c1.x)) + 1, 0, bufW);
+    int32_t y1 = clamp_canvas_index((int32_t)ceilf(fmaxf(c0.y, c1.y)) + 1, 0, bufH);
+    if (x1 <= x0 || y1 <= y0) return;
+
+    int32_t w = x1 - x0;
+    int32_t h = y1 - y0;
+    size_t byteCount = (size_t)w * (size_t)h * 4;
+    uint8_t *pixels = malloc(byteCount);
+    if (!pixels) return;
+    if (!rust_overlay_copy_display_rect(x0, y0, w, h, pixels, byteCount)) {
+        free(pixels);
+        return;
+    }
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount, release_owned_canvas_pixels);
+    CGImageRef image = CGImageCreate(w, h, 8, 32, (size_t)w * 4, colorSpace,
+                                     kCGImageAlphaLast | kCGBitmapByteOrder32Big, provider, NULL, NO,
+                                     kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(colorSpace);
+    if (!image) return;
+
+    // Canvas rect -> window rect. Canvas row 0 is the artboard top, so the image's first row lands on the top edge.
+    NSPoint w0 = [self windowPointFromCanvasPoint:NSMakePoint(x0, y0)];
+    NSPoint w1 = [self windowPointFromCanvasPoint:NSMakePoint(x1, y1)];
+    NSRect destRect = NSMakeRect(fminf(w0.x, w1.x), fminf(w0.y, w1.y), fabs((double)(w1.x - w0.x)), fabs((double)(w1.y - w0.y)));
+
+    CGContextSaveGState(ctx);
+    [paperPath addClip]; // Clip strokes to artboard paper boundary
+    // Zoomed-out pages average many canvas pixels into each screen pixel; high interpolation keeps that smooth.
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, destRect, image);
+    CGContextRestoreGState(ctx);
+    CGImageRelease(image);
+}
 
 - (BOOL)isFlipped {
     return NO;
@@ -153,7 +213,6 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
 
     g_last_pressure = pressure;
     g_is_drawing = YES;
-    g_canvas_image_needs_update = YES;
 
     NSPoint tilt = [event tilt];
     float tiltX = (float)tilt.x;
@@ -186,7 +245,6 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     rust_record_pen_event(1, (float)loc.x, (float)loc.y, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
 
     g_last_pressure = pressure;
-    g_canvas_image_needs_update = YES;
 
     NSPoint tilt = [event tilt];
     float tiltX = (float)tilt.x;
@@ -214,7 +272,6 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
         g_is_drawing = NO;
         int32_t ex = 0, ey = 0, ew = 0, eh = 0;
         rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
-        g_canvas_image_needs_update = YES;
         [self setNeedsDisplay:YES];
     }
 }
@@ -300,6 +357,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     NSBezierPath *paperPath = [NSBezierPath bezierPathWithRoundedRect:g_artboard_rect xRadius:2.0f yRadius:2.0f];
     int32_t bufferWidth = 0;
     int32_t bufferHeight = 0;
+    rust_overlay_get_pixels(&bufferWidth, &bufferHeight);
 
     // Only draw artboard and canvas if dirtyRect intersects the artboard
     if (NSIntersectsRect(dirtyRect, g_artboard_rect)) {
@@ -325,45 +383,8 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
         [paperPath setLineWidth:1.0f];
         [paperPath stroke];
 
-        // 3. Draw Rust Canvas Framebuffer onto Artboard Paper (cached CGImage)
-        if (g_canvas_image_needs_update || g_cached_canvas_image == NULL) {
-            if (g_cached_canvas_image) {
-                CGImageRelease(g_cached_canvas_image);
-                g_cached_canvas_image = NULL;
-            }
-
-            const uint8_t *pixelBuffer = rust_overlay_get_pixels(&bufferWidth, &bufferHeight);
-
-            if (pixelBuffer && bufferWidth > 0 && bufferHeight > 0) {
-                CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-                CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixelBuffer, bufferWidth * bufferHeight * 4, NULL);
-                if (provider) {
-                    g_cached_canvas_image = CGImageCreate(
-                        bufferWidth,
-                        bufferHeight,
-                        8,
-                        32,
-                        bufferWidth * 4,
-                        colorSpace,
-                        kCGImageAlphaLast | kCGBitmapByteOrder32Big,
-                        provider,
-                        NULL,
-                        NO,
-                        kCGRenderingIntentDefault
-                    );
-                    CGDataProviderRelease(provider);
-                }
-                CGColorSpaceRelease(colorSpace);
-            }
-            g_canvas_image_needs_update = NO;
-        }
-
-        if (g_cached_canvas_image) {
-            CGContextSaveGState(ctx);
-            [paperPath addClip]; // Clip strokes to artboard paper boundary
-            CGContextDrawImage(ctx, g_artboard_rect, g_cached_canvas_image);
-            CGContextRestoreGState(ctx);
-        }
+        // 3. Draw the invalidated part of the Rust canvas onto the artboard paper.
+        [self drawCanvasPixelsInDirtyRect:dirtyRect paperPath:paperPath context:ctx];
     }
 
     // 3.5. Release-tail preview: Rust composites what releasing the pen now would commit, so the
@@ -409,7 +430,6 @@ void set_native_overlay_pan_active(bool is_panning) {
 }
 
 void trigger_native_overlay_repaint(void) {
-    g_canvas_image_needs_update = YES;
     if (g_active_workspace_view) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [g_active_workspace_view setNeedsDisplay:YES];
@@ -425,7 +445,6 @@ void update_canvas_artboard_rect(float x, float y, float width, float height) {
         float winH = (float)window.contentView.bounds.size.height;
         // Invert Y for Cocoa window coordinates (0 is bottom-left):
         g_artboard_rect = NSMakeRect(x, winH - y - height, width, height);
-        g_canvas_image_needs_update = YES;
         [g_active_workspace_view setNeedsDisplay:YES];
     };
 
@@ -480,7 +499,6 @@ void set_ui_blocking_rects(const float *rects, uint32_t count) {
 
 void set_workspace_theme(bool is_dark) {
     g_is_dark_theme = is_dark;
-    g_canvas_image_needs_update = YES;
     if (g_active_workspace_view) {
         void (^applyBlock)(void) = ^{
             [g_active_workspace_view setNeedsDisplay:YES];

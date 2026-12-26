@@ -1564,3 +1564,88 @@ mod tests {
         assert_eq!(merge_tip_type(predefined.clone(), BrushTipType::default(), false), predefined);
     }
 }
+
+/// Copies the `x, y, w, h` rect of a row-major RGBA buffer (`stride` bytes per row) into `dst`.
+/// Returns false and writes nothing when the rect is empty, starts before 0, leaves the buffer,
+/// or `dst` is not exactly `w * h * 4` bytes.
+fn copy_rect_rgba(src: &[u8], width: usize, height: usize, stride: usize, rect: [i32; 4], dst: &mut [u8]) -> bool {
+    let [x, y, w, h] = rect;
+    if x < 0 || y < 0 || w <= 0 || h <= 0 {
+        return false;
+    }
+    let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+    if x + w > width || y + h > height || dst.len() != w * h * 4 {
+        return false;
+    }
+    for row in 0..h {
+        let src_start = (y + row) * stride + x * 4;
+        let dst_start = row * w * 4;
+        dst[dst_start..dst_start + w * 4].copy_from_slice(&src[src_start..src_start + w * 4]);
+    }
+    true
+}
+
+/// Copies a canvas rect of the display framebuffer into a caller-owned buffer under the session lock.
+/// The native side never keeps a pointer into Rust memory, so a concurrent `rust_overlay_init` cannot dangle it.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_overlay_copy_display_rect(x: i32, y: i32, w: i32, h: i32, dst: *mut u8, dst_len: usize) -> bool {
+    if dst.is_null() {
+        return false;
+    }
+    let guard = GLOBAL_SESSION.lock().unwrap();
+    let Some(session) = guard.as_ref() else {
+        return false;
+    };
+    let stack = &session.stack;
+    // SAFETY: the caller passes a buffer of `dst_len` bytes it owns for the duration of this call.
+    let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
+    copy_rect_rgba(
+        stack.get_display_pixels(),
+        stack.width as usize,
+        stack.height as usize,
+        stack.display_framebuffer.stride,
+        [x, y, w, h],
+        dst_slice,
+    )
+}
+
+#[cfg(test)]
+mod copy_rect_tests {
+    use super::copy_rect_rgba;
+
+    /// 4x3 buffer where each byte's value is its index mod 256, so copied rows are easy to check.
+    fn grid() -> Vec<u8> {
+        (0..4 * 3 * 4).map(|i| (i % 256) as u8).collect()
+    }
+
+    #[test]
+    fn copies_inner_rect_row_by_row() {
+        let src = grid();
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        assert!(copy_rect_rgba(&src, 4, 3, 16, [1, 1, 2, 2], &mut dst));
+        assert_eq!(&dst[0..8], &src[16 + 4..16 + 12]);
+        assert_eq!(&dst[8..16], &src[32 + 4..32 + 12]);
+    }
+
+    #[test]
+    fn rejects_zero_and_negative_sizes_and_origins() {
+        let src = grid();
+        let mut dst = vec![0u8; 0];
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [0, 0, 0, 2], &mut dst));
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [0, 0, -1, 2], &mut dst));
+        let mut dst = vec![0u8; 4];
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [-1, 0, 1, 1], &mut dst));
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [0, -1, 1, 1], &mut dst));
+    }
+
+    #[test]
+    fn rejects_rects_outside_buffer_and_mismatched_dst() {
+        let src = grid();
+        let mut dst = vec![0u8; 4];
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [4, 0, 1, 1], &mut dst));
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [0, 2, 1, 2], &mut dst));
+        let mut small = vec![7u8; 4];
+        assert!(!copy_rect_rgba(&src, 4, 3, 16, [0, 0, 2, 1], &mut small));
+        assert_eq!(small, vec![7u8; 4], "dst untouched on failure");
+    }
+}

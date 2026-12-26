@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from "react";
-import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
+import { useShallow } from "zustand/react/shallow";
+import { useDocumentStore, type DocumentState } from "@/ui/hooks/useDocumentStore";
 import { useDetachedWindowSync } from "@/ui/hooks/useDetachedWindowSync";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 import { useSpringLoadedToolShortcuts } from "@/ui/hooks/useSpringLoadedToolShortcuts";
@@ -37,6 +38,34 @@ export default function App() {
   );
 }
 
+// Only the fields MainWindow renders or passes down. Unrelated store writes (layers, wheel, mask) then skip this shell.
+const selectMainWindowState = (state: DocumentState) => ({
+  document: state.document,
+  activeTool: state.activeTool,
+  activeColor: state.activeColor,
+  brushSize: state.brushSize,
+  brushOpacity: state.brushOpacity,
+  transform: state.transform,
+  activePopover: state.activePopover,
+  isBrushStudioOpen: state.isBrushStudioOpen,
+  isDebugPanelOpen: state.isDebugPanelOpen,
+  softProofMode: state.softProofMode,
+  detachedPanels: state.detachedPanels,
+  detachPanel: state.detachPanel,
+  setDocument: state.setDocument,
+  setActiveTool: state.setActiveTool,
+  setActiveColor: state.setActiveColor,
+  setBrushSize: state.setBrushSize,
+  setBrushOpacity: state.setBrushOpacity,
+  setTransform: state.setTransform,
+  setActivePopover: state.setActivePopover,
+  setBrushStudioOpen: state.setBrushStudioOpen,
+  setDebugPanelOpen: state.setDebugPanelOpen,
+  toggleDebugPanel: state.toggleDebugPanel,
+  togglePopover: state.togglePopover,
+  setSoftProofMode: state.setSoftProofMode,
+});
+
 function MainWindow() {
   useDetachedWindowSync({ role: "main" });
   const { resolvedTheme } = useTheme();
@@ -66,7 +95,7 @@ function MainWindow() {
     toggleDebugPanel,
     togglePopover,
     setSoftProofMode,
-  } = useDocumentStore();
+  } = useDocumentStore(useShallow(selectMainWindowState));
 
   useWindowKeyShortcuts({ enableMinimize: true, onToggleDebug: toggleDebugPanel });
   useSpringLoadedToolShortcuts();
