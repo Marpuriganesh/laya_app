@@ -4,7 +4,7 @@
  * with the drawing canvas.
  */
 
-import type { BrushPreset, MultiDynamicsConfig, PixelBrushParameters, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
+import type { BrushPreset, MultiDynamicsConfig, PixelBrushParameters, SmoothingMode, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
 import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG, normalizeStabilizerConfig } from "@/types/brush";
 import type { IDrawingEngine } from "@/types/engine";
 import { DEFAULT_ARTWORK_HEIGHT, DEFAULT_ARTWORK_WIDTH } from "@/types/document";
@@ -635,17 +635,21 @@ export class DrawingAppEngine implements IDrawingEngine {
     if (savedRaw === null) {
       this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
       this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
-      return;
+    } else {
+      // Only the selected mode is enabled, so a stored entry with both flags on still runs one stabilizer.
+      const saved = normalizeStabilizerConfig(savedRaw);
+      this.movingAverageConfig = {
+        ...DEFAULT_MOVING_AVERAGE_CONFIG,
+        ...(savedRaw.movingAverage ?? { windowMs: savedRaw.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs }),
+        enabled: saved.movingAverage?.enabled ?? false,
+      };
+      this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG, ...saved.pullString, enabled: saved.pullString?.enabled ?? false };
     }
-
-    // Only the selected mode is enabled, so a stored entry with both flags on still runs one stabilizer.
-    const saved = normalizeStabilizerConfig(savedRaw);
-    this.movingAverageConfig = {
-      ...DEFAULT_MOVING_AVERAGE_CONFIG,
-      ...(savedRaw.movingAverage ?? { windowMs: savedRaw.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs }),
-      enabled: saved.movingAverage?.enabled ?? false,
-    };
-    this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG, ...saved.pullString, enabled: saved.pullString?.enabled ?? false };
+    // The active brush must carry the resolved stabilizer too: the studio reads it when it opens.
+    if (this.activeBrush === preset) {
+      const mode: SmoothingMode = this.pullStringConfig.enabled ? "streamline" : this.movingAverageConfig.enabled ? "movingAverage" : "none";
+      this.syncActivePresetSmoothing({ mode, movingAverage: this.movingAverageConfig, pullString: this.pullStringConfig });
+    }
   }
 
   public updateActivePreset(

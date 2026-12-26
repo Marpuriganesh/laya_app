@@ -253,7 +253,7 @@ export class RustBrushBridge {
         catchUpSpeed: config.catchUpSpeed,
         baseDeadzone: config.baseDeadzone,
         connectToTipOnRelease: config.connectToTipOnRelease,
-        pressureSmoothing: config.pressureSmoothing ?? 0.35,
+        pressureSmoothing: config.pressureSmoothing ?? 0,
         weight: config.weight ?? 0.0,
       });
     } catch (err) {

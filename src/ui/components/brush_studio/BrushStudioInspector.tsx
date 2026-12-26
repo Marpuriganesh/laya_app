@@ -728,14 +728,14 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
         <div className="flex flex-col gap-2">
           <div className="flex justify-between items-center text-xs">
             <span className="font-medium text-zinc-700 dark:text-zinc-300">Pressure Smoothing</span>
-            <span className="font-mono text-zinc-500">{Math.round((pullString.pressureSmoothing ?? 0.35) * 100)}%</span>
+            <span className="font-mono text-zinc-500">{Math.round((pullString.pressureSmoothing ?? 0) * 100)}%</span>
           </div>
           <input
             type="range"
             min={0}
             max={0.9}
             step={0.02}
-            value={pullString.pressureSmoothing ?? 0.35}
+            value={pullString.pressureSmoothing ?? 0}
             onChange={(e) => onUpdateSmoothing({ pullString: { ...pullString, pressureSmoothing: Number(e.target.value) } })}
             className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
           />

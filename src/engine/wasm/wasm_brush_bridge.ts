@@ -170,7 +170,7 @@ export class WasmBrushBridge {
       config.catchUpSpeed,
       config.baseDeadzone,
       config.connectToTipOnRelease,
-      config.pressureSmoothing ?? 0.35,
+      config.pressureSmoothing ?? 0,
       config.weight ?? 0.0
     );
   }

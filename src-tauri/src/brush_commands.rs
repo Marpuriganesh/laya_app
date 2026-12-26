@@ -1125,7 +1125,7 @@ pub async fn rust_brush_set_pull_string_config(
             catch_up_speed,
             base_deadzone,
             connect_to_tip_on_release,
-            pressure_smoothing: pressure_smoothing.unwrap_or(0.35),
+            pressure_smoothing: pressure_smoothing.unwrap_or(0.0),
             weight: weight.unwrap_or(0.0),
         };
     }

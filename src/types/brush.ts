@@ -108,7 +108,7 @@ export interface PullStringConfig {
   readonly catchUpSpeed: number;           // Leash catch-up rate [0.05..1.0] (default: 0.20)
   readonly baseDeadzone: number;           // Base deadzone radius in pixels (default: 0)
   readonly connectToTipOnRelease: boolean; // Connect brush tip on release (default: false)
-  readonly pressureSmoothing: number;      // Pressure response smoothing [0..1] (default: 0.35)
+  readonly pressureSmoothing: number;      // Pressure response smoothing [0..1] (default: 0 = raw pressure)
   readonly weight?: number;                // Inertial weight factor [0..1] (default: 0.0)
 }
 
@@ -119,7 +119,7 @@ export const DEFAULT_PULL_STRING_CONFIG: PullStringConfig = {
   catchUpSpeed: 0.35,
   baseDeadzone: 0.0,
   connectToTipOnRelease: false,
-  pressureSmoothing: 0.35,
+  pressureSmoothing: 0,
   weight: 0.0,
 };
 
@@ -275,6 +275,15 @@ export interface BrushPreset {
   readonly engineSupported?: boolean;
 }
 
+/** Pressure smoothing values older builds defaulted to. They are not user choices, so they read as 0. */
+const LEGACY_PRESSURE_SMOOTHING_DEFAULTS: readonly number[] = [0.35, 0.18];
+
+/** Pressure smoothing is 0 unless the user set a value: missing or legacy default values become 0. */
+export function effectivePressureSmoothing(value: number | undefined): number {
+  if (value === undefined || LEGACY_PRESSURE_SMOOTHING_DEFAULTS.includes(value)) return 0;
+  return value;
+}
+
 /**
  * Makes the stabilizer flags agree with its selected mode: only that mode's `enabled` is true.
  * The mode is the source of truth, because the UI and the engine both show one stabilizer at a time.
@@ -290,6 +299,7 @@ export function normalizeStabilizerConfig(config: StrokeSmoothingConfig): Stroke
     pullString: {
       ...DEFAULT_PULL_STRING_CONFIG,
       ...config.pullString,
+      pressureSmoothing: effectivePressureSmoothing(config.pullString?.pressureSmoothing),
       enabled: config.mode === "streamline",
     },
   };

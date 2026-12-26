@@ -8,7 +8,7 @@ import type {
   PredefinedBrushTip,
   GeneratedBrushTip,
 } from "@/types/brush";
-import { DEFAULT_STROKE_SMOOTHING_CONFIG } from "@/types/brush";
+import { DEFAULT_STROKE_SMOOTHING_CONFIG, effectivePressureSmoothing } from "@/types/brush";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { createLinearCurve } from "@/engine/math/dynamics_curve";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
@@ -178,9 +178,10 @@ function buildOpeningSmoothing(preset: BrushPreset): StrokeSmoothingConfig {
         catchUpSpeed: 0.35,
         baseDeadzone: 0.0,
         connectToTipOnRelease: false,
-        pressureSmoothing: 0.35,
+        pressureSmoothing: 0,
       }),
       ...(source.pullString ?? {}),
+      pressureSmoothing: effectivePressureSmoothing(source.pullString?.pressureSmoothing),
     },
   };
 }

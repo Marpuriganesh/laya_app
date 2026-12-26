@@ -24,7 +24,7 @@ pub struct PullStringConfig {
     /// exact stylus lift position on stroke release (default: false).
     /// Disabled by default to prevent thin flick/whiplash lines at stroke endings.
     pub connect_to_tip_on_release: bool,
-    /// Pressure response smoothing factor [0.0..1.0] (default: 0.35).
+    /// Pressure response smoothing factor [0.0..1.0] (default: 0.0, raw pressure).
     /// 0.0 = raw 1:1 stylus pressure; higher values filter out jitter and pressure steps.
     pub pressure_smoothing: f32,
     /// Inertial weight factor [0.0..1.0] (default: 0.0).
@@ -41,7 +41,7 @@ impl Default for PullStringConfig {
             catch_up_speed: 0.35,
             base_deadzone: 0.0,
             connect_to_tip_on_release: false,
-            pressure_smoothing: 0.35,
+            pressure_smoothing: 0.0,
             weight: 0.0,
         }
     }
