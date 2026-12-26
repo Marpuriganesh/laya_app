@@ -98,7 +98,7 @@ export const BrushScratchpad: FC<BrushScratchpadProps> = ({
       color: [strokeRgb[0], strokeRgb[1], strokeRgb[2], 255],
       opacity: Math.max(0, Math.min(1, brushOpacity)),
       flow: 1.0,
-      sizeByPressure: sizeDynamics ?? true,
+      sizeByPressure: sizeDynamics ?? false,
       opacityByPressure: opacityDynamics ?? false,
       isErase: false,
       antialias: true,

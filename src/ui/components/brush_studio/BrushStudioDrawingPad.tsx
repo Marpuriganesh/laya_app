@@ -104,7 +104,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
       color: [strokeRgb[0], strokeRgb[1], strokeRgb[2], 255],
       opacity: Math.max(0, Math.min(1, params.baseOpacity ?? 1.0)),
       flow: Math.max(0, Math.min(1, params.baseFlow ?? 1.0)),
-      sizeByPressure: params.sizeDynamics?.isEnabled ?? true,
+      sizeByPressure: params.sizeDynamics?.isEnabled ?? false,
       opacityByPressure: params.opacityDynamics?.isEnabled ?? false,
       isErase: false,
       antialias: true,

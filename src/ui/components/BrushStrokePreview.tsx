@@ -54,7 +54,7 @@ export const BrushStrokePreview: FC<BrushStrokePreviewProps> = ({
     let softness = 0.45;
     let baseOpacity = 1.0;
     let spacingFraction = 0.08;
-    let sizeByPressure = true;
+    let sizeByPressure = false;
     let opacityByPressure = false;
     let scatterAmp = 0;
     let hasScatter = false;
@@ -66,7 +66,7 @@ export const BrushStrokePreview: FC<BrushStrokePreviewProps> = ({
       softness = typeof params.softness === "number" ? params.softness : 0.45;
       baseOpacity = typeof params.baseOpacity === "number" ? params.baseOpacity : 1.0;
       spacingFraction = typeof params.spacingFraction === "number" ? params.spacingFraction : 0.08;
-      sizeByPressure = params.sizeDynamics?.isEnabled ?? true;
+      sizeByPressure = params.sizeDynamics?.isEnabled ?? false;
       opacityByPressure = params.opacityDynamics?.isEnabled ?? false;
       scatterAmp = typeof params.scatterAmplitude === "number" ? params.scatterAmplitude : 0;
       hasScatter = (params.scatterDynamics && params.scatterDynamics.isEnabled) || scatterAmp > 0.01;

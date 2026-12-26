@@ -332,7 +332,7 @@ export class DrawingAppEngine implements IDrawingEngine {
   private brushSoftness = 0.45;
   private brushSpacing = 0.08;
   private brushFlow = 1.0;
-  private sizeByPressure = true;
+  private sizeByPressure = false;
   private opacityByPressure = false;
   private brushAntialias = true;
 
