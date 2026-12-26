@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sketch_core::{
     parse_gbr, parse_pat, BrushConfig, BrushTipType, ColorBlendMode, CompositeStack,
-    PatternData, PatternRegistry, PixelBrushEngine, PredefinedTipData, StrokeEvent,
+    PatternData, PatternRegistry, PixelBrushEngine, PredefinedTipData, SensorType, StrokeEvent,
     TailPreview, TextureBlendMode, TextureConfig, TipRegistry,
 };
+use sketch_core::brush::preset_load::SensorCurve;
 use crate::{preset_store, resources};
 
 /// Default artwork size: A4 portrait at 300 DPI. Mirrors DEFAULT_ARTWORK_* in src/types/document.ts.
@@ -1232,6 +1233,47 @@ pub struct BrushPresetLoadDto {
     pub flow: f32,
     pub softness: f32,
     pub spacing: f32,
+    /// The preset's Krita sensor curves, so the Studio shows what the engine holds.
+    pub dynamics_curves: Vec<PresetCurveDto>,
+}
+
+/// One Krita sensor curve for the Studio. `param` is the engine parameter (`size`, `opacity`, ...), and
+/// `sensor` is the Studio's sensor id. `points` is empty when the curve is linear.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetCurveDto {
+    pub param: String,
+    pub calculation_mode: String,
+    pub sensor: String,
+    pub points: Vec<[f32; 2]>,
+}
+
+/// The Studio's sensor id for an engine sensor. Sensors the Studio does not list return `None` and are not
+/// sent, so the Studio never writes them back and they stay as the engine loaded them.
+fn studio_sensor_id(sensor: SensorType) -> Option<&'static str> {
+    match sensor {
+        SensorType::Pressure => Some("pressure"),
+        SensorType::TiltElevation => Some("tilt_elevation"),
+        SensorType::TiltAzimuth => Some("tilt_azimuth"),
+        SensorType::Velocity => Some("velocity"),
+        SensorType::Distance => Some("distance"),
+        SensorType::StrokeDirection => Some("stroke_direction"),
+        SensorType::Random | SensorType::InitialStrokeDirection | SensorType::Fuzzy | SensorType::FuzzyStroke => None,
+    }
+}
+
+fn studio_curves(curves: &[SensorCurve]) -> Vec<PresetCurveDto> {
+    curves
+        .iter()
+        .filter_map(|curve| {
+            Some(PresetCurveDto {
+                param: curve.param.to_string(),
+                calculation_mode: curve.calculation_mode.as_str().to_string(),
+                sensor: studio_sensor_id(curve.sensor)?.to_string(),
+                points: curve.points.iter().map(|&(input, output)| [input, output]).collect(),
+            })
+        })
+        .collect()
 }
 
 /// Loads preset `preset_id` from the presets folder. Its tip, dynamics and texture come from the file.
@@ -1249,7 +1291,7 @@ pub async fn rust_brush_load_preset(app: tauri::AppHandle, preset_id: String) ->
         loaded.config.blend_mode = ColorBlendMode::Erase;
     }
     crate::brush_record::note_preset(presets_dir.join(&preset_id).display().to_string());
-    let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored);
+    let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored, &loaded.dynamics_curves);
     if loaded.engine_supported {
         install_engine_config(loaded.config)?;
     }
@@ -1273,7 +1315,7 @@ fn install_engine_config(config: BrushConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<String>) -> BrushPresetLoadDto {
+fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<String>, curves: &[SensorCurve]) -> BrushPresetLoadDto {
     BrushPresetLoadDto {
         engine_supported,
         ignored,
@@ -1282,6 +1324,7 @@ fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<St
         flow: config.flow,
         softness: config.softness,
         spacing: config.spacing,
+        dynamics_curves: studio_curves(curves),
     }
 }
 
@@ -1348,8 +1391,22 @@ mod tests {
     #[test]
     fn test_load_result_dto_reports_engine_values() {
         let config = BrushConfig { diameter: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, ..BrushConfig::default() };
-        let dto = load_result_dto(&config, false, vec!["note".into()]);
-        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2 });
+        let dto = load_result_dto(&config, false, vec!["note".into()], &[]);
+        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, dynamics_curves: Vec::new() });
+    }
+
+    #[test]
+    fn studio_curves_keep_only_sensors_the_studio_lists() {
+        use sketch_core::brush::dynamics::DynamicsCalculationMode;
+        let curve = |sensor, points: Vec<(f32, f32)>| SensorCurve { param: "size", calculation_mode: DynamicsCalculationMode::Max, sensor, points };
+        let curves = vec![
+            curve(SensorType::Pressure, vec![(0.0, 0.0), (1.0, 1.0)]),
+            curve(SensorType::FuzzyStroke, Vec::new()),
+            curve(SensorType::Fuzzy, Vec::new()),
+        ];
+        let dto = studio_curves(&curves);
+        assert_eq!(dto.len(), 1, "fuzzy sensors have no Studio id and are not sent");
+        assert_eq!(dto[0], PresetCurveDto { param: "size".into(), calculation_mode: "max".into(), sensor: "pressure".into(), points: vec![[0.0, 0.0], [1.0, 1.0]] });
     }
 
     #[test]

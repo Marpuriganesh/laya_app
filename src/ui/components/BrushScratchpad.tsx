@@ -12,6 +12,7 @@ import { useTheme } from "@/ui/theme/ThemeProvider";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { WasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
+import { sendPropertyToBridge } from "@/engine/brush/native_dynamics";
 import type { BrushPreset } from "@/types/brush";
 import type { StrokePoint } from "@/types/stroke";
 
@@ -117,26 +118,7 @@ export const BrushScratchpad: FC<BrushScratchpadProps> = ({
     const multiDyn = params && "multiDynamics" in params ? params.multiDynamics : null;
     if (multiDyn) {
       for (const [paramKey, pConfig] of Object.entries(multiDyn)) {
-        if (!pConfig) continue;
-        if (pConfig.calculationMode) {
-          bridge.setDynamicsCalculationMode(paramKey, pConfig.calculationMode);
-        }
-        if (pConfig.sensors) {
-          for (const [sensorKey, sVal] of Object.entries(pConfig.sensors)) {
-            if (!sVal) continue;
-            const lut = sVal.curvePoints && sVal.curvePoints.length >= 2
-              ? generateCurveLookupTable256(sVal.curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue })))
-              : new Float32Array(256);
-            bridge.setDynamicsMapping(
-              paramKey,
-              sVal.isEnabled,
-              sensorKey,
-              sVal.minOutput ?? 0.0,
-              sVal.maxOutput ?? 1.0,
-              lut
-            );
-          }
-        }
+        if (pConfig) sendPropertyToBridge(bridge, paramKey, pConfig);
       }
     } else {
       // Legacy single dynamics fallback

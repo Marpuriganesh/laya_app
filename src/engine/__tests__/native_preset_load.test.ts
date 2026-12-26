@@ -14,7 +14,7 @@ type LoadResponder = (presetId: string) => Promise<BrushPresetLoadResult | null>
 let respondToLoad: LoadResponder;
 
 function loadResult(overrides: Partial<BrushPresetLoadResult> = {}): BrushPresetLoadResult {
-  return { engineSupported: true, ignored: [], size: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3, ...overrides };
+  return { engineSupported: true, ignored: [], size: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3, dynamicsCurves: [], ...overrides };
 }
 
 function deferred<T>() {
@@ -307,5 +307,176 @@ describe("unsupported engines block native painting until the eraser or a suppor
     engine.setBrushSize(12);
     await flush();
     expect(paintBlocks()).toEqual([true, true]);
+  });
+});
+
+describe("Krita dynamics of a disk preset stay in the native engine", () => {
+  /** A preset whose file has a size curve on pressure and a linear one on speed, as the Rust loader reports it. */
+  function kppWithSizeCurves(): BrushPresetLoadResult {
+    return loadResult({
+      dynamicsCurves: [
+        { param: "size", calculationMode: "add", sensor: "pressure", points: [[0, 0], [1, 1]] },
+        { param: "size", calculationMode: "add", sensor: "velocity", points: [] },
+      ],
+    });
+  }
+
+  function mappingCalls(): Array<Record<string, unknown>> {
+    return callsTo("rust_brush_set_dynamics_mapping");
+  }
+
+  it("the Studio shows every sensor the file holds, and parameters without curves are off", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+
+    expect(engine.hasNativeLoadedPreset()).toBe(true);
+    const multi = activeParams(engine).multiDynamics;
+    expect(multi?.size?.isEnabled).toBe(true);
+    expect(multi?.size?.calculationMode).toBe("add");
+    expect(Object.keys(multi?.size?.sensors ?? {}).sort()).toEqual(["pressure", "velocity"]);
+    expect(multi?.size?.sensors.pressure?.curvePoints).toEqual([{ inputValue: 0, outputValue: 0 }, { inputValue: 1, outputValue: 1 }]);
+    expect(multi?.opacity?.isEnabled).toBe(false);
+    expect(engine.getSizeDynamicsEnabled()).toBe(true);
+  });
+
+  it("an edit of size dynamics does not release the native brush or clear its dynamics", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    invokeMock.mockClear();
+
+    const multi = activeParams(engine).multiDynamics ?? {};
+    if (!multi.size) throw new Error("expected a size property");
+    engine.updateActivePreset({ multiDynamics: { ...multi, size: { ...multi.size, calculationMode: "max" } } });
+    await flush();
+
+    expect(engine.hasNativeLoadedPreset()).toBe(true);
+    expect(callsTo("rust_brush_clear_dynamics")).toEqual([]);
+    expect(callsTo("rust_resource_set_active_tip")).toEqual([]);
+    expect(lastConfigSent()).not.toHaveProperty("size_by_pressure");
+  });
+
+  it("turning size dynamics off writes only the size mappings, switched off, and keeps the native brush", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    invokeMock.mockClear();
+
+    engine.setSizeDynamicsEnabled(false);
+    await flush();
+
+    expect(engine.hasNativeLoadedPreset()).toBe(true);
+    expect(callsTo("rust_brush_clear_dynamics")).toEqual([]);
+    expect(mappingCalls().length).toBeGreaterThan(0);
+    for (const call of mappingCalls()) expect(call.param).toBe("size");
+    const pressure = mappingCalls().find((call) => call.sensor === "pressure");
+    expect(pressure).toMatchObject({ enabled: false, minOutput: 0, maxOutput: 1 });
+    expect(callsTo("rust_brush_set_dynamics_calculation_mode")).toEqual([{ param: "size", mode: "add" }]);
+    expect(engine.getSizeDynamicsEnabled()).toBe(false);
+  });
+
+  it("turning size dynamics back on re-enables the file's curve, with min 0", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    engine.setSizeDynamicsEnabled(false);
+    await flush();
+    invokeMock.mockClear();
+
+    engine.setSizeDynamicsEnabled(true);
+    await flush();
+
+    const pressure = mappingCalls().find((call) => call.sensor === "pressure");
+    expect(pressure).toMatchObject({ enabled: true, minOutput: 0, maxOutput: 1 });
+    const lut = pressure?.lut as number[];
+    expect(lut).toHaveLength(256);
+    expect(lut[0]).toBeCloseTo(0, 5);
+    expect(lut[255]).toBeCloseTo(1, 5);
+    expect(callsTo("rust_brush_clear_dynamics")).toEqual([]);
+  });
+
+  it("a size edit sends the shown curve for each listed sensor and leaves unlisted sensors alone", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    invokeMock.mockClear();
+
+    const flat = [{ inputValue: 0, outputValue: 0.5 }, { inputValue: 1, outputValue: 0.5 }];
+    const multi = activeParams(engine).multiDynamics ?? {};
+    engine.updateActivePreset({
+      multiDynamics: { ...multi, size: { ...multi.size, sensors: { ...multi.size?.sensors, pressure: { isEnabled: true, minOutput: 0, maxOutput: 1, curvePoints: flat } } } },
+    });
+    // The Studio writes the edited property the same way the engine does on a switch.
+    engine.setSizeDynamicsEnabled(true);
+    await flush();
+
+    const sensors = mappingCalls().map((call) => call.sensor);
+    expect(sensors.sort()).toEqual(["pressure", "velocity"]);
+    const pressure = mappingCalls().find((call) => call.sensor === "pressure");
+    expect(pressure?.lut && (pressure.lut as number[])[128]).toBeCloseTo(0.5, 2);
+  });
+
+  it("switching to another brush and back keeps the edited size curve in the engine", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    const flat = [{ inputValue: 0, outputValue: 0.5 }, { inputValue: 1, outputValue: 0.5 }];
+    const multi = activeParams(engine).multiDynamics ?? {};
+    engine.updateActivePreset({
+      multiDynamics: { ...multi, size: { ...multi.size, sensors: { pressure: { isEnabled: true, minOutput: 0, maxOutput: 1, curvePoints: flat } } } },
+    });
+    const edited = engine.getActiveBrush();
+    if (!edited) throw new Error("no active brush");
+
+    engine.setActiveBrush(diskPreset("other.kpp"));
+    await flush();
+    invokeMock.mockClear();
+    engine.setActiveBrush(edited);
+    await flush();
+
+    expect(callsTo("rust_brush_load_preset")).toEqual([{ presetId: "ink.kpp" }]);
+    const pressure = mappingCalls().find((call) => call.sensor === "pressure");
+    expect(pressure).toMatchObject({ enabled: true, minOutput: 0 });
+    expect((pressure?.lut as number[])[128]).toBeCloseTo(0.5, 2);
+  });
+
+  it("a brush with no edits reloads the file's curves on switch-back", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    engine.setActiveBrush(diskPreset("other.kpp"));
+    await flush();
+    invokeMock.mockClear();
+
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+
+    expect(callsTo("rust_brush_load_preset")).toEqual([{ presetId: "ink.kpp" }]);
+    expect(activeParams(engine).multiDynamics?.size?.isEnabled).toBe(true);
+    expect(engine.getSizeDynamicsEnabled()).toBe(true);
+  });
+
+  it("a tip edit still hands the brush back to the TS sync", async () => {
+    respondToLoad = async () => kppWithSizeCurves();
+    const engine = new DrawingAppEngine(16, 16);
+    const preset = diskPreset("ink.kpp");
+    engine.setActiveBrush(preset);
+    await flush();
+    expect(engine.hasNativeLoadedPreset()).toBe(true);
+
+    const tip = pixelParams(preset).brushTip;
+    if (tip.tipType !== "generated") throw new Error("expected a generated tip");
+    engine.updateActivePreset({ brushTip: { ...tip, aspectRatio: 0.5 } });
+    await flush();
+
+    expect(engine.hasNativeLoadedPreset()).toBe(false);
   });
 });

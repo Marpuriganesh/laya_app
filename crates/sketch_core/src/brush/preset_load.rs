@@ -62,6 +62,18 @@ pub struct LoadedBrush {
     pub config: BrushConfig,
     /// One short, human-readable line per setting that was not applied.
     pub ignored: Vec<String>,
+    /// The Krita sensor curves behind `config.dynamics`, as the file wrote them, for the Studio to show.
+    pub dynamics_curves: Vec<SensorCurve>,
+}
+
+/// One Krita sensor curve of a dynamics option. `param` is the engine parameter name (`size`, `opacity`, ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorCurve {
+    pub param: &'static str,
+    pub calculation_mode: DynamicsCalculationMode,
+    pub sensor: SensorType,
+    /// `(input, output)` control points as in the file. Empty means linear.
+    pub points: Vec<(f32, f32)>,
 }
 
 /// Builds the engine config for `settings`. `base` supplies the app-level settings only.
@@ -76,10 +88,11 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     config.flow = strength_or_one(settings, OptionKind::Flow);
     config.painting_mode = painting_mode(settings);
     let image_tip = matches!(config.tip_type, BrushTipType::Predefined { .. });
-    config.dynamics = build_dynamics(settings, image_tip, &mut ignored);
+    let (dynamics, dynamics_curves) = build_dynamics(settings, image_tip, &mut ignored);
+    config.dynamics = dynamics;
     config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), &mut ignored);
     note_unapplied(settings, &mut ignored);
-    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored }
+    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves }
 }
 
 fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush {
@@ -88,6 +101,7 @@ fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush
         engine_supported: false,
         config: base.clone(),
         ignored: vec![format!("engine {} is not supported; kept the current brush", settings.paintop_id)],
+        dynamics_curves: Vec::new(),
     }
 }
 
@@ -334,8 +348,9 @@ fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
 /// mapping with output `[0, 1]`, and each fuzzy sensor an additive mapping. The curve strength is the
 /// property's constant, except for opacity, flow and texture strength, whose base value already
 /// holds it (`apply_curve_strength`).
-fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<String>) -> BrushDynamicsConfig {
+fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<String>) -> (BrushDynamicsConfig, Vec<SensorCurve>) {
     let mut dynamics = BrushDynamicsConfig::default();
+    let mut dynamics_curves = Vec::new();
     for kind in CURVE_KINDS {
         // Krita NotCheckable options (Opacity, Flow) apply their curve without a checkbox.
         let Some(option) = settings.option(kind).filter(|option| (option.checked || !kind.is_checkable()) && option.use_curve) else {
@@ -351,9 +366,25 @@ fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<Str
         if let Some(property) = property_mut(&mut dynamics, kind) {
             *property = build_property(option, name, ignored);
             apply_curve_strength(kind, option.strength, property);
+            dynamics_curves.extend(sensor_curves(option_label(kind), option));
         }
     }
-    dynamics
+    (dynamics, dynamics_curves)
+}
+
+/// The sensor curves of one option, with the same sensor and combine-mode filters as `build_property`.
+fn sensor_curves(param: &'static str, option: &CurveOption) -> Vec<SensorCurve> {
+    let Some(calculation_mode) = combine_mode(option.mode) else {
+        return Vec::new();
+    };
+    option
+        .sensors
+        .iter()
+        .filter_map(|sensor| {
+            let sensor_type = engine_sensor(&sensor.id).ok()?;
+            Some(SensorCurve { param, calculation_mode, sensor: sensor_type, points: sensor.curve.clone() })
+        })
+        .collect()
 }
 
 /// Sets the property's constant to the curve strength, as Krita does (KisCurveOption.cpp:156).
@@ -997,6 +1028,28 @@ mod tests {
     }
 
     #[test]
+    fn checked_curves_are_kept_for_the_studio_with_every_sensor() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        let curve = vec![(0.0, 0.0), (1.0, 1.0)];
+        settings.options = vec![
+            (OptionKind::Size, curve_option(true, true, 1.0, 1, vec![sensor("pressure", curve.clone()), sensor("speed", Vec::new())])),
+            (OptionKind::Flow, curve_option(false, true, 1.0, 0, vec![sensor("pressure", curve.clone())])),
+            (OptionKind::Softness, curve_option(true, true, 1.0, 0, vec![sensor("unknownsensor", curve.clone())])),
+        ];
+        let loaded = load(&settings);
+        let size: Vec<_> = loaded.dynamics_curves.iter().filter(|c| c.param == "size").collect();
+        assert_eq!(size.len(), 2, "{:?}", loaded.dynamics_curves);
+        assert_eq!(size[0].sensor, SensorType::Pressure);
+        assert_eq!(size[0].calculation_mode, DynamicsCalculationMode::Add);
+        assert_eq!(size[0].points, curve);
+        assert_eq!(size[1].sensor, SensorType::Velocity);
+        assert!(size[1].points.is_empty(), "an empty curve stays linear");
+        // Flow is not checkable in Krita, so its curve applies even unchecked. The unknown sensor is dropped.
+        assert!(loaded.dynamics_curves.iter().any(|c| c.param == "flow" && c.sensor == SensorType::Pressure));
+        assert!(loaded.dynamics_curves.iter().all(|c| c.param != "softness"));
+    }
+
+    #[test]
     fn scatter_and_non_base_strength_are_reported() {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
         settings.options = vec![
@@ -1022,7 +1075,7 @@ mod tests {
         // Krita: strength multiplies the whole sensor result (KisCurveOption.cpp:156), so the mapping stays [0, 1].
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::Size, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())]))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         let mapping = &dynamics.size.mappings[0];
         assert_close(mapping.min_output, 0.0);
         assert_close(mapping.max_output, 1.0);
@@ -1036,7 +1089,7 @@ mod tests {
         let mut ignored = Vec::new();
         let sensors = vec![sensor("pressure", Vec::new()), sensor("speed", Vec::new())];
         let settings = settings_with(vec![(OptionKind::Size, curve_option(true, true, 0.5, 0, sensors))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         assert_close(dynamics.size.constant, 0.5);
         assert_close(dynamics.size.mappings[0].max_output, 1.0);
         assert_close(dynamics.size.mappings[1].max_output, 1.0);
@@ -1048,7 +1101,7 @@ mod tests {
         // With s = 0.19 the turns for c = 0 and c = 1 are 0.405 and 0.595.
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 0.19, 0, vec![sensor("pressure", Vec::new())]))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         let fuzzy = FuzzyDab::new(0, 0);
         let turns = |pressure: f32| dynamics.angle.evaluate_rotation_turns(&pressure_event(pressure), 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Rotation);
         assert_close(turns(0.0), 0.405);
@@ -1061,7 +1114,7 @@ mod tests {
         // At strength 1 Krita gives angle = 2c half turns = c turns, so the mapping stays [0, 1].
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("pressure", Vec::new())]))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         assert_close(dynamics.angle.mappings[0].min_output, 0.0);
         assert_close(dynamics.angle.mappings[0].max_output, 1.0);
     }
@@ -1072,7 +1125,7 @@ mod tests {
         let mut ignored = Vec::new();
         let sensors = vec![sensor("pressure", Vec::new()), sensor("speed", Vec::new())];
         let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 0.5, 0, sensors))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         assert_close(dynamics.angle.constant, 0.5);
         assert!(ignored.is_empty(), "{ignored:?}");
     }
@@ -1081,7 +1134,7 @@ mod tests {
     fn texture_strength_curve_is_applied_and_not_reported() {
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::TextureStrength, curve_option(true, true, 0.8, 0, vec![sensor("pressure", Vec::new())]))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         assert!(dynamics.texture_strength.is_active());
         assert_close(dynamics.texture_strength.constant, 1.0);
         assert!(ignored.is_empty(), "{ignored:?}");
@@ -1095,7 +1148,7 @@ mod tests {
             (OptionKind::Size, curve_option(true, true, 1.0, 0, vec![sensor("fuzzy", Vec::new())])),
             (OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("fuzzystroke", Vec::new())])),
         ]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         assert_eq!(dynamics.size.mappings[0].sensor, SensorType::Fuzzy);
         assert_eq!(dynamics.angle.mappings[0].sensor, SensorType::FuzzyStroke);
         assert!(ignored.is_empty(), "{ignored:?}");
@@ -1105,7 +1158,7 @@ mod tests {
     fn opacity_curve_strength_is_not_folded_again() {
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::Opacity, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())]))]);
-        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
         assert_close(dynamics.opacity.mappings[0].max_output, 1.0);
         assert!(ignored.is_empty(), "{ignored:?}");
     }

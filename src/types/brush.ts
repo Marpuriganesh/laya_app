@@ -190,6 +190,8 @@ export interface SensorDynamicsConfig {
 }
 
 export interface MultiDynamicsConfig {
+  /** Switch for the whole parameter. Missing means on. */
+  readonly isEnabled?: boolean;
   readonly calculationMode?: DynamicsCalculationMode;
   readonly sensors: Partial<Record<SensorInputName, SensorDynamicsConfig>>;
 }

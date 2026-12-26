@@ -4,7 +4,7 @@
  * with the drawing canvas.
  */
 
-import type { BrushPreset, PixelBrushParameters, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
+import type { BrushPreset, MultiDynamicsConfig, PixelBrushParameters, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
 import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG } from "@/types/brush";
 import type { IDrawingEngine } from "@/types/engine";
 import { DEFAULT_ARTWORK_HEIGHT, DEFAULT_ARTWORK_WIDTH } from "@/types/document";
@@ -12,10 +12,11 @@ import type { BlendMode, IRasterTarget } from "@/types/raster";
 import type { StrokePoint } from "@/types/stroke";
 import { Canvas2dRasterTarget } from "./raster/canvas2d_raster_target";
 import { MemoryRasterBuffer } from "./raster/memory_raster_buffer";
-import { globalRustBrushBridge, type BrushPresetLoadResult } from "./brush/rust_brush_bridge";
+import { globalRustBrushBridge, type BrushPresetLoadResult, type PresetCurveDto } from "./brush/rust_brush_bridge";
 import { globalWasmBrushBridge } from "./wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256, type CurvePoint } from "./math/dynamics_curve";
 import { deepEqual } from "./brush/preset_repository";
+import { isPropertyActive, multiDynamicsFromPresetCurves, sendPropertyToBridge } from "./brush/native_dynamics";
 
 /**
  * A disk preset is a `.kpp` file in the presets folder. Its id is the file name.
@@ -26,21 +27,11 @@ export function isDiskPresetId(presetId: string): boolean {
 }
 
 /**
- * Parameters the native loader sets from a `.kpp`: tip, dynamics and texture.
- * An edit that changes one of these hands the native brush back to the TS sync.
+ * Parameters whose edit hands a `.kpp` brush back to the TS sync: the tip and texture, and airbrush mode,
+ * which has no native edit path yet. Dynamics are not here: the engine keeps them and an edit only changes
+ * the property it touches (see `pushNativeProperty`).
  */
-const NATIVE_LOADED_FIELDS = [
-  "brushTip",
-  "grainTexture",
-  "sizeDynamics",
-  "opacityDynamics",
-  "flowDynamics",
-  "angleDynamics",
-  "scatterDynamics",
-  "multiDynamics",
-  "scatterAmplitude",
-  "isAirbrushMode",
-] as const satisfies readonly (keyof PixelBrushParameters)[];
+const NATIVE_RELEASING_FIELDS = ["brushTip", "grainTexture", "isAirbrushMode"] as const satisfies readonly (keyof PixelBrushParameters)[];
 
 /** Compares two parameter values. Binary data is compared by length, so a large texture is not serialized. */
 function sameParameterValue(left: unknown, right: unknown): boolean {
@@ -54,8 +45,8 @@ function sameParameterValue(left: unknown, right: unknown): boolean {
  * A missing optional field and `null` are the same "no value": a deep clone writes `null` where the
  * original has no key, and that must not look like an edit.
  */
-function changesNativeLoadedField(current: PixelBrushParameters, updates: Partial<PixelBrushParameters>): boolean {
-  return NATIVE_LOADED_FIELDS.some(
+function changesNativeReleasingField(current: PixelBrushParameters, updates: Partial<PixelBrushParameters>): boolean {
+  return NATIVE_RELEASING_FIELDS.some(
     (field) => field in updates && !sameParameterValue(current[field] ?? null, updates[field] ?? null)
   );
 }
@@ -520,10 +511,53 @@ export class DrawingAppEngine implements IDrawingEngine {
       softness: result.softness,
       spacingFraction: result.spacing,
     });
+    this.adoptNativeDynamics(result.dynamicsCurves);
     this.syncBrushConfigToRust();
     if (this.onPresetChangedListener && this.activeBrush?.presetId === presetId) {
       this.onPresetChangedListener(this.activeBrush);
     }
+  }
+
+  /**
+   * Sets the Studio's dynamics after a disk preset loads. A brush the user already edited keeps its own
+   * dynamics: they are written over the file's in the engine. Otherwise the file's curves become the Studio's.
+   */
+  private adoptNativeDynamics(curves: readonly PresetCurveDto[]): void {
+    const current = this.activeBrush?.engineParameters;
+    if (current?.engineId !== "pixelbrush") return;
+    const keptDynamics = current.multiDynamics;
+    const multiDynamics = keptDynamics ?? multiDynamicsFromPresetCurves(curves);
+    if (keptDynamics) {
+      for (const [param, property] of Object.entries(keptDynamics)) {
+        if (property) this.pushNativeProperty(param, property);
+      }
+    }
+    this.syncActivePresetEngineParams({ multiDynamics });
+    this.sizeByPressure = isPropertyActive(multiDynamics.size);
+    this.opacityByPressure = isPropertyActive(multiDynamics.opacity);
+  }
+
+  /** Writes one property's sensor mappings to the native engine. Other properties are not touched. */
+  private pushNativeProperty(param: string, property: MultiDynamicsConfig): void {
+    // A muted window mirrors another window's brush and must not write to the shared native engine.
+    if (globalRustBrushBridge.isMutedNow) return;
+    sendPropertyToBridge(globalRustBrushBridge, param, property);
+  }
+
+  /** Turns the size or opacity property on or off. A property with no curves has nothing to switch. */
+  private setPropertyEnabled(param: "size" | "opacity", enabled: boolean): void {
+    const current = this.activeBrush?.engineParameters;
+    if (current?.engineId !== "pixelbrush") return;
+    const property = current.multiDynamics?.[param];
+    if (!property) return;
+    const updated = { ...property, isEnabled: enabled };
+    this.syncActivePresetEngineParams({ multiDynamics: { ...current.multiDynamics, [param]: updated } });
+    if (this.nativeLoadedPresetId !== null) this.pushNativeProperty(param, updated);
+  }
+
+  /** True while a disk preset's dynamics and tip come from the native loader. */
+  public hasNativeLoadedPreset(): boolean {
+    return this.nativeLoadedPresetId !== null;
   }
 
   /** Stops the native loader from owning the brush. Clears its dynamics so they cannot apply twice. */
@@ -604,7 +638,7 @@ export class DrawingAppEngine implements IDrawingEngine {
 
     if (this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const currentParams = this.activeBrush.engineParameters;
-      if (this.nativeLoadedPresetId !== null && changesNativeLoadedField(currentParams, updates)) {
+      if (this.nativeLoadedPresetId !== null && changesNativeReleasingField(currentParams, updates)) {
         this.releaseNativeOwnership();
       }
       const updatedParams: PixelBrushParameters = {
@@ -1025,8 +1059,8 @@ export class DrawingAppEngine implements IDrawingEngine {
     return 0;
   }
   public setSizeDynamicsEnabled(enabled: boolean): void {
-    if (this.sizeByPressure !== enabled) this.releaseNativeOwnership();
     this.sizeByPressure = enabled;
+    this.setPropertyEnabled("size", enabled);
     if (this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const current = this.activeBrush.engineParameters.sizeDynamics;
       this.syncActivePresetEngineParams({
@@ -1041,8 +1075,8 @@ export class DrawingAppEngine implements IDrawingEngine {
     return this.sizeByPressure;
   }
   public setOpacityDynamicsEnabled(enabled: boolean): void {
-    if (this.opacityByPressure !== enabled) this.releaseNativeOwnership();
     this.opacityByPressure = enabled;
+    this.setPropertyEnabled("opacity", enabled);
     if (this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const current = this.activeBrush.engineParameters.opacityDynamics;
       this.syncActivePresetEngineParams({

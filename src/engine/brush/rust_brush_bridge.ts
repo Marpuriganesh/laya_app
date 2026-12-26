@@ -25,6 +25,14 @@ export interface BrushConfigDto {
   texture_by_pressure?: boolean;
 }
 
+/** One Krita sensor curve the loaded preset holds. `points` is empty when the curve is linear. */
+export interface PresetCurveDto {
+  param: string;
+  calculationMode: string;
+  sensor: string;
+  points: [number, number][];
+}
+
 /** What the native engine holds after `rust_brush_load_preset`. `engineSupported: false` means nothing changed. */
 export interface BrushPresetLoadResult {
   engineSupported: boolean;
@@ -34,6 +42,7 @@ export interface BrushPresetLoadResult {
   flow: number;
   softness: number;
   spacing: number;
+  dynamicsCurves: PresetCurveDto[];
 }
 
 export interface ResourceItemDto {

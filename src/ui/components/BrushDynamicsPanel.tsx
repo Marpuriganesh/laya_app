@@ -81,6 +81,12 @@ interface ParameterMeta {
   defaultCurve: () => CurvePoint[];
 }
 
+/**
+ * Parameters a Krita (`.kpp`) brush shows. The native loader maps these Krita options. The other parameters
+ * (ratio, spacing, softness, scatter) are Procreate-style or not loaded from Krita yet: kept, but hidden.
+ */
+const KRITA_VISIBLE_PARAMETER_IDS: readonly DynamicsParameterId[] = ["size", "opacity", "flow", "angle"];
+
 const PARAMETERS: readonly ParameterMeta[] = [
   {
     id: "size",
@@ -192,7 +198,7 @@ function createDefaultDynamicsState(): Record<DynamicsParameterId, ParameterMult
     existingLegacyDyn: any
   ): ParameterMultiDynamicsState => {
     const existingMulti = multiDyn?.[paramId];
-    const isMasterEnabled = existingMulti ? true : (existingLegacyDyn ? existingLegacyDyn.isEnabled : isParamEnabledByDefault);
+    const isMasterEnabled = existingMulti ? (existingMulti.isEnabled ?? true) : (existingLegacyDyn ? existingLegacyDyn.isEnabled : isParamEnabledByDefault);
     const calcMode: CalculationMode = (existingMulti?.calculationMode as CalculationMode) ?? "multiply";
 
     const sensors: Record<SensorTypeId, SensorDynamicsState> = {
@@ -351,6 +357,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
       const updatedMultiDynamics = {
         ...existingMulti,
         [paramId]: {
+          isEnabled: paramState.enabled,
           calculationMode: paramState.calculationMode,
           sensors: multiSensorsMap,
         },
@@ -414,6 +421,10 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
     });
   };
 
+  const visibleParameters = globalDrawingEngine.hasNativeLoadedPreset?.()
+    ? PARAMETERS.filter((param) => KRITA_VISIBLE_PARAMETER_IDS.includes(param.id))
+    : PARAMETERS;
+
   const scrollSensors = (paramId: string, direction: "left" | "right") => {
     const el = scrollContainersRef.current[paramId];
     if (el) {
@@ -426,7 +437,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
 
   return (
     <div className={`flex flex-col gap-2.5 w-full max-w-full select-none ${className}`}>
-      {PARAMETERS.map((param) => {
+      {visibleParameters.map((param) => {
         const paramState = dynamicsState[param.id];
         const isExpanded = expandedParams.has(param.id);
         const isMasterEnabled = paramState.enabled;
