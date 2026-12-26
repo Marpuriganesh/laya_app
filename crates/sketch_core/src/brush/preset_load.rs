@@ -100,6 +100,8 @@ fn reset_preset_fields(base: &BrushConfig) -> BrushConfig {
         blend_mode: ColorBlendMode::Normal,
         texture: None,
         dynamics: BrushDynamicsConfig::default(),
+        // The Studio pressure curve belongs to the brush it was drawn for. It is cleared on every load.
+        pressure_lut: None,
         opacity: 1.0,
         flow: 1.0,
         ..base.clone()
@@ -914,7 +916,7 @@ mod tests {
         assert_eq!(config.blend_mode, ColorBlendMode::Normal);
         assert!(config.texture.is_none());
         assert!(!config.dynamics.size.is_active());
-        assert!(config.pressure_lut.is_some());
+        assert!(config.pressure_lut.is_none());
         assert_close(config.diameter, 12.0);
     }
 

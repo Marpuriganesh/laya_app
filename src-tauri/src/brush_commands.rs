@@ -94,6 +94,11 @@ pub extern "C" fn rust_overlay_begin_stroke(x: f32, y: f32, pressure: f32, times
     let _ = rust_overlay_begin_stroke_dirty(x, y, pressure, timestamp, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
 }
 
+/// The Studio pressure curve, applied once to raw input before the engine sees it. The engine does not apply it again.
+fn curve_mapped_pressure(config: &BrushConfig, pressure: f32) -> f32 {
+    config.pressure_lut.as_ref().map_or(pressure, |lut| sketch_core::stroke::apply_pressure_lut(lut, pressure))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_begin_stroke_dirty(
     x: f32,
@@ -126,7 +131,7 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
         session.stroke_start_timestamp = timestamp;
         // Fuzzy sensors draw from this seed, so each stroke gets its own pattern (brush/fuzzy.rs).
         session.engine.set_stroke_seed(timestamp.to_bits());
-        let event = StrokeEvent::with_tilt(x, y, pressure, 0.0, tilt_x, tilt_y);
+        let event = StrokeEvent::with_tilt(x, y, curve_mapped_pressure(&session.engine.config, pressure), 0.0, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {
             *telem_guard = Some(StrokeTelemetryDto {
@@ -195,7 +200,7 @@ pub extern "C" fn rust_overlay_paint_event_tilt_dirty(
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut().filter(|s| !s.paint_blocked) {
         let time_sec = sketch_core::stroke::stroke_event_time_seconds(timestamp, session.stroke_start_timestamp);
-        let event = StrokeEvent::with_tilt(x, y, pressure, time_sec, tilt_x, tilt_y);
+        let event = StrokeEvent::with_tilt(x, y, curve_mapped_pressure(&session.engine.config, pressure), time_sec, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let vel = session.engine.current_velocity;
         let dist = session.engine.total_distance;
@@ -394,7 +399,6 @@ unsafe extern "C" {
     pub fn trigger_native_overlay_repaint();
     pub fn set_ui_blocking_rects(rects: *const f32, count: u32);
     pub fn set_workspace_theme(is_dark: bool);
-    pub fn set_native_pressure_lut(lut: *const f32, count: i32);
     pub fn set_native_app_dock_icon(bytes: *const u8, length: u32);
 }
 
@@ -1119,14 +1123,6 @@ pub async fn rust_brush_set_pressure_lut(lut: Vec<f32>) -> Result<(), String> {
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    unsafe {
-        if lut.len() == 256 {
-            set_native_pressure_lut(lut.as_ptr(), 256);
-        } else {
-            set_native_pressure_lut(std::ptr::null(), 0);
-        }
-    }
     Ok(())
 }
 
@@ -1319,6 +1315,21 @@ mod tests {
         assert!(!stroke_paints());
         tauri::async_runtime::block_on(rust_brush_set_paint_blocked(false)).unwrap();
         assert!(stroke_paints());
+    }
+
+    #[test]
+    fn studio_pressure_curve_is_applied_once() {
+        // Halves every value. Applying it twice would give 0.25 at pressure 1.0.
+        let mut halved = [0.0f32; 256];
+        for (index, value) in halved.iter_mut().enumerate() {
+            *value = index as f32 / 255.0 * 0.5;
+        }
+        let mut config = BrushConfig::native_app_default();
+        assert_eq!(curve_mapped_pressure(&config, 1.0), 1.0);
+        config.pressure_lut = Some(Box::new(halved));
+        assert!((curve_mapped_pressure(&config, 1.0) - 0.5).abs() < 1e-6);
+        assert_eq!(curve_mapped_pressure(&config, 0.0), 0.0);
+        assert!((curve_mapped_pressure(&config, 7.0) - 0.5).abs() < 1e-6);
     }
 
     #[test]

@@ -108,6 +108,9 @@ export const BrushScratchpad: FC<BrushScratchpadProps> = ({
     if (globalPressureCurve && globalPressureCurve.length >= 2) {
       const pLut = generateCurveLookupTable256(globalPressureCurve);
       bridge.setPressureLut(pLut);
+    } else {
+      // No curve: an empty table clears the native LUT.
+      bridge.setPressureLut([]);
     }
 
     // 2. Sync dynamics (multi-sensor or legacy single sensor)

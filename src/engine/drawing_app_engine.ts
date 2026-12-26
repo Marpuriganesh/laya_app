@@ -1067,10 +1067,11 @@ export class DrawingAppEngine implements IDrawingEngine {
 
   private pressureLut: Float32Array | null = null;
 
+  /** Fewer than two points means no Studio curve: the native LUT is cleared with an empty array. */
   public setPressureCurve(points: readonly CurvePoint[]): void {
-    this.pressureLut = generateCurveLookupTable256(points);
-    globalRustBrushBridge.setPressureLut(this.pressureLut);
-    globalWasmBrushBridge.setPressureLut(this.pressureLut);
+    this.pressureLut = points.length >= 2 ? generateCurveLookupTable256(points) : null;
+    globalRustBrushBridge.setPressureLut(this.pressureLut ?? []);
+    if (this.pressureLut) globalWasmBrushBridge.setPressureLut(this.pressureLut);
   }
 
   public getPressureLut(): Float32Array | null {

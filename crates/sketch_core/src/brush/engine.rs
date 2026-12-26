@@ -466,15 +466,6 @@ impl PixelBrushEngine {
     }
 
     #[inline]
-    fn map_pressure(pressure: f32, config: &BrushConfig) -> f32 {
-        if let Some(ref lut) = config.pressure_lut {
-            crate::stroke::input::apply_pressure_lut(lut, pressure)
-        } else {
-            pressure
-        }
-    }
-
-    #[inline]
     fn compute_diameter_impl(
         event: &StrokeEvent,
         config: &BrushConfig,
@@ -488,7 +479,7 @@ impl PixelBrushEngine {
             let out = config.dynamics.size.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Size);
             (config.diameter * out).max(1.0)
         } else if config.size_by_pressure {
-            let mapped = Self::map_pressure(event.pressure, config);
+            let mapped = event.pressure;
             config.diameter * mapped.max(0.05)
         } else {
             config.diameter
@@ -636,7 +627,7 @@ impl PixelBrushEngine {
             // Krita: texture strength = strength x curve (kis_texture_option.cpp:311-312). The base
             // strength is in `texture_config.strength`, so only the curve and pressure multiply here.
             let pressure_strength = if config.texture_by_pressure {
-                Self::map_pressure(event.pressure, config)
+                event.pressure
             } else {
                 1.0
             };
@@ -662,7 +653,7 @@ impl PixelBrushEngine {
         if config.dynamics.opacity.is_active() {
             dab_alpha *= config.dynamics.opacity.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Opacity);
         } else if config.opacity_by_pressure {
-            dab_alpha *= Self::map_pressure(event.pressure, config);
+            dab_alpha *= event.pressure;
         }
 
         let mut flow_dynamic = 1.0_f32;

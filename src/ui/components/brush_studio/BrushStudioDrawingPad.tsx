@@ -114,6 +114,9 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
     if (draftPressureCurve && draftPressureCurve.length >= 2) {
       const pLut = generateCurveLookupTable256(draftPressureCurve);
       bridge.setPressureLut(pLut);
+    } else {
+      // No curve: an empty table clears the native LUT.
+      bridge.setPressureLut([]);
     }
 
     // 2. Sync multi-dynamics or legacy single dynamics

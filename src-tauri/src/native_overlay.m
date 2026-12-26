@@ -20,17 +20,6 @@ static BOOL g_is_dark_theme = YES;
 static CGImageRef g_cached_canvas_image = NULL;
 static BOOL g_canvas_image_needs_update = YES;
 
-static float g_pressure_lut[256];
-static BOOL g_has_pressure_lut = NO;
-
-void set_native_pressure_lut(const float *lut, int count) {
-    if (lut != NULL && count == 256) {
-        memcpy(g_pressure_lut, lut, sizeof(float) * 256);
-        g_has_pressure_lut = YES;
-    } else {
-        g_has_pressure_lut = NO;
-    }
-}
 
 @interface NativeBackgroundWorkspaceView : NSView
 - (void)handleMouseDown:(NSEvent *)event;
@@ -160,10 +149,6 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     if (!isTablet && pressure <= 0.001f) {
         pressure = 1.0f;
     }
-    if (g_has_pressure_lut) {
-        int idx = (int)fminf(255.0f, fmaxf(0.0f, roundf(pressure * 255.0f)));
-        pressure = g_pressure_lut[idx];
-    }
 
     g_last_pressure = pressure;
     g_is_drawing = YES;
@@ -196,10 +181,6 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     rust_record_pen_event(1, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
     if (!isTablet && pressure <= 0.001f) {
         pressure = 1.0f;
-    }
-    if (g_has_pressure_lut) {
-        int idx = (int)fminf(255.0f, fmaxf(0.0f, roundf(pressure * 255.0f)));
-        pressure = g_pressure_lut[idx];
     }
 
     g_last_pressure = pressure;
