@@ -148,6 +148,8 @@ function buildFallbackPreset(): BrushPreset {
       baseSizePx: 32,
       softness: 0.2,
       scatterAmplitude: 0,
+      scatterX: true,
+      scatterY: true,
       isAirbrushMode: false,
       sizeDynamics: null,
       opacityDynamics: null,

@@ -22,6 +22,12 @@ pub enum FuzzyStream {
     Ratio,
     Spacing,
     TextureStrength,
+    /// Scatter's sensor curve (fuzzy sensors only).
+    Scatter,
+    /// Scatter's horizontal random draw.
+    ScatterX,
+    /// Scatter's vertical random draw.
+    ScatterY,
 }
 
 impl FuzzyStream {
@@ -37,6 +43,9 @@ impl FuzzyStream {
             Self::Ratio => 7,
             Self::Spacing => 8,
             Self::TextureStrength => 9,
+            Self::Scatter => 10,
+            Self::ScatterX => 11,
+            Self::ScatterY => 12,
         }
     }
 }
@@ -92,7 +101,7 @@ impl FuzzyDab {
 mod tests {
     use super::*;
 
-    const ALL_STREAMS: [FuzzyStream; 9] = [
+    const ALL_STREAMS: [FuzzyStream; 12] = [
         FuzzyStream::Size,
         FuzzyStream::Opacity,
         FuzzyStream::Flow,
@@ -102,6 +111,9 @@ mod tests {
         FuzzyStream::Ratio,
         FuzzyStream::Spacing,
         FuzzyStream::TextureStrength,
+        FuzzyStream::Scatter,
+        FuzzyStream::ScatterX,
+        FuzzyStream::ScatterY,
     ];
 
     #[test]

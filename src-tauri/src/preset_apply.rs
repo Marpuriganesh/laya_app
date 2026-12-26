@@ -149,6 +149,12 @@ fn apply_values(settings: &mut KppSettings, before: &EngineParametersDto, after:
         scatter.strength = after.scatter_amplitude.max(0.0);
         scatter.checked = after.scatter_amplitude > 0.0;
     }
+    if before.scatter_x != after.scatter_x {
+        settings.scatter_axis_x = after.scatter_x;
+    }
+    if before.scatter_y != after.scatter_y {
+        settings.scatter_axis_y = after.scatter_y;
+    }
 }
 
 /// One dynamics option. Disabling only unchecks it, keeping its sensors. Enabling checks it,
@@ -344,6 +350,8 @@ mod tests {
             paintop_id: "paintbrush".into(),
             tip,
             airbrush: false,
+            scatter_axis_x: true,
+            scatter_axis_y: true,
             options: Vec::new(),
             texture: None,
             paint_op_action: None,
@@ -435,6 +443,8 @@ mod tests {
         check_single_edit("flow", |dto| dto.engine_parameters.base_flow = 0.5, "engineParameters.baseFlow", &["engineParameters.baseFlow"]);
         check_single_edit("scatter", |dto| dto.engine_parameters.scatter_amplitude = 0.25, "engineParameters.scatterAmplitude", &["engineParameters.scatterAmplitude"]);
         check_single_edit("airbrush", |dto| dto.engine_parameters.is_airbrush_mode = !dto.engine_parameters.is_airbrush_mode, "engineParameters.isAirbrushMode", &["engineParameters.isAirbrushMode"]);
+        check_single_edit("scatter x", |dto| dto.engine_parameters.scatter_x = !dto.engine_parameters.scatter_x, "engineParameters.scatterX", &["engineParameters.scatterX"]);
+        check_single_edit("scatter y", |dto| dto.engine_parameters.scatter_y = !dto.engine_parameters.scatter_y, "engineParameters.scatterY", &["engineParameters.scatterY"]);
     }
 
     #[test]

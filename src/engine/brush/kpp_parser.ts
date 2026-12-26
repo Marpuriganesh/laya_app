@@ -782,6 +782,8 @@ function buildPixelBrushParameters(
     baseSizePx,
     softness,
     scatterAmplitude: extractScatterAmplitude(parsedXml),
+    scatterX: true,
+    scatterY: true,
     isAirbrushMode: extractIsAirbrushMode(parsedXml),
     sizeDynamics: extractDynamicsMapping(parsedXml, "size"),
     opacityDynamics: extractDynamicsMapping(parsedXml, "opacity"),

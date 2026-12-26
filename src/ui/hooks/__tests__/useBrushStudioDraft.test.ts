@@ -38,6 +38,8 @@ function createTestPreset(id = "test-preset"): BrushPreset {
       baseSizePx: 24,
       softness: 0.15,
       scatterAmplitude: 0,
+      scatterX: true,
+      scatterY: true,
       isAirbrushMode: false,
       sizeDynamics: {
         sensorInput: "pressure",

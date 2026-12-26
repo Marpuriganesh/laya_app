@@ -123,7 +123,18 @@ mod tests {
 
     #[test]
     fn preview_pixels_equal_what_release_commits_for_the_tail() {
-        let (engine, stack) = stroke_with_pending_tail(ink_config(false));
+        assert_tail_preview_matches_commit(ink_config(false));
+    }
+
+    #[test]
+    fn preview_pixels_equal_what_release_commits_with_scatter() {
+        // Scatter moves dabs with a per-dab seed, so the preview must draw the same offsets as the commit.
+        let scattered = BrushConfig { scatter: crate::brush::scatter::ScatterConfig { enabled: true, ..Default::default() }, ..ink_config(false) };
+        assert_tail_preview_matches_commit(scattered);
+    }
+
+    fn assert_tail_preview_matches_commit(config: BrushConfig) {
+        let (engine, stack) = stroke_with_pending_tail(config);
         let preview = engine.preview_release_tail(&stack).expect("pending tail has dabs");
 
         let mut committed_stack = stack.clone();

@@ -18,6 +18,14 @@ pub(super) fn apply_changes(
     if new.airbrush != old.airbrush {
         set_flag(&mut editor, "PaintOpSettings/isAirbrushing", new.airbrush)?;
     }
+    for (name, before, after) in [
+        ("Scattering/AxisX", old.scatter_axis_x, new.scatter_axis_x),
+        ("Scattering/AxisY", old.scatter_axis_y, new.scatter_axis_y),
+    ] {
+        if before != after {
+            set_flag(&mut editor, name, after)?;
+        }
+    }
     if let Some(tip) = new.tip.as_ref().filter(|tip| old.tip.as_ref() != Some(*tip)) {
         write_tip(&mut editor, param_text(document, "brush_definition"), old.tip.as_ref(), tip)?;
     }

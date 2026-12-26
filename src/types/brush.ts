@@ -212,7 +212,9 @@ export interface PixelBrushParameters {
   readonly baseFlow: number;              // 0.0 to 1.0
   readonly baseSizePx: number;            // Nominal brush diameter in pixels
   readonly softness: number;              // Tip edge softness 0.0 to 1.0
-  readonly scatterAmplitude: number;      // Random displacement amplitude
+  readonly scatterAmplitude: number;      // Random displacement amplitude (Krita Scatter strength)
+  readonly scatterX: boolean;             // Krita Scatter axis X: offset along the stroke direction
+  readonly scatterY: boolean;             // Krita Scatter axis Y: offset across the stroke direction
   readonly isAirbrushMode: boolean;       // Continuous spray while pointer stationary
   readonly sizeDynamics: DynamicsMapping | null;
   readonly opacityDynamics: DynamicsMapping | null;

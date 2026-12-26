@@ -17,6 +17,7 @@ use super::dynamics::{
 use super::kpp::{CurveOption, KppSettings, OptionKind, SpacingPair, Texture, Tip, TipShape};
 use super::krita_mask::AutoMaskShape;
 use super::resource::{parse_gbr, parse_pat};
+use super::scatter::ScatterConfig;
 use super::tip::{BrushTipType, PredefinedTipData};
 use super::texture::{PatternData, TextureConfig};
 
@@ -95,6 +96,7 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     let (dynamics, dynamics_curves) = build_dynamics(settings, image_tip, &mut ignored);
     config.dynamics = dynamics;
     config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), &mut ignored);
+    config.scatter = build_scatter(settings, &mut ignored);
     note_unapplied(settings, &mut ignored);
     LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves, spacing_pair: SpacingPair::default() }
 }
@@ -498,11 +500,21 @@ fn note_unapplied(settings: &KppSettings, ignored: &mut Vec<String>) {
     if settings.airbrush {
         ignored.push("airbrush mode is not supported".to_string());
     }
-    // Krita scatter jitter is diameter * strength (KisScatterOption.cpp:34-40, KisCurveOption.cpp:78-86),
-    // so strength 0 means no scatter.
-    if let Some(scatter) = settings.option(OptionKind::Scatter).filter(|option| option.checked && option.strength > 0.0) {
-        ignored.push(format!("scatter {:.2} is not supported", scatter.strength));
+}
+
+/// Krita Scatter (KisScatterOption.cpp): the checkbox, strength, axes and sensor curves.
+/// The strength stays apart from the curve, because Scatter clamps to [0, 5] rather than [0, 1].
+fn build_scatter(settings: &KppSettings, ignored: &mut Vec<String>) -> ScatterConfig {
+    let mut scatter = ScatterConfig { axis_x: settings.scatter_axis_x, axis_y: settings.scatter_axis_y, ..Default::default() };
+    let Some(option) = settings.option(OptionKind::Scatter) else {
+        return scatter;
+    };
+    scatter.enabled = option.checked;
+    scatter.strength = finite_or(option.strength, 1.0).max(0.0);
+    if option.use_curve {
+        scatter.dynamics = build_property(option, "scatter", ignored);
     }
+    scatter
 }
 
 // ---------------------------------------------------------------------------
@@ -665,6 +677,8 @@ mod tests {
             paintop_id: paintop.into(),
             tip,
             airbrush: false,
+            scatter_axis_x: true,
+            scatter_axis_y: true,
             options: Vec::new(),
             texture: None,
             paint_op_action: None,
@@ -1111,15 +1125,36 @@ mod tests {
     }
 
     #[test]
-    fn scatter_and_non_base_strength_are_reported() {
+    fn checked_scatter_is_applied_and_not_reported() {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
         settings.options = vec![
             (OptionKind::Scatter, curve_option(true, false, 0.4, 0, Vec::new())),
             (OptionKind::Size, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())])),
         ];
         let loaded = load(&settings);
-        assert!(loaded.ignored.iter().any(|line| line.contains("scatter 0.40")), "{:?}", loaded.ignored);
+        assert!(!loaded.ignored.iter().any(|line| line.contains("scatter")), "{:?}", loaded.ignored);
+        assert!(loaded.config.scatter.enabled);
+        assert_close(loaded.config.scatter.strength, 0.4);
         assert!(!loaded.ignored.iter().any(|line| line.contains("size curve strength")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn unchecked_scatter_is_loaded_off_with_its_strength() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = vec![(OptionKind::Scatter, curve_option(false, false, 2.0, 0, Vec::new()))];
+        let scatter = load(&settings).config.scatter;
+        assert!(!scatter.enabled);
+        assert_close(scatter.strength, 2.0);
+    }
+
+    #[test]
+    fn scatter_axes_come_from_the_preset_and_curve_is_loaded() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.scatter_axis_x = false;
+        settings.options = vec![(OptionKind::Scatter, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![(0.0, 0.0), (1.0, 1.0)])]))];
+        let scatter = load(&settings).config.scatter;
+        assert!(!scatter.axis_x && scatter.axis_y);
+        assert!(scatter.dynamics.is_active());
     }
 
     #[test]

@@ -587,6 +587,11 @@ impl PixelBrushEngine {
         dab_log: &mut Option<Vec<DabRecord>>,
     ) -> Option<Rect> {
         let diameter = Self::compute_diameter_impl(&event, config, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy);
+        // Krita Scatter moves the dab centre before anything reads its position (KisBrushOp::paintAt).
+        // Spacing is decided earlier from the stroke path, so it is not changed here.
+        let scatter_input = crate::brush::scatter::ScatterInput { event: &event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy };
+        let (scatter_dx, scatter_dy) = crate::brush::scatter::dab_offset(&config.scatter, scatter_input, diameter);
+        let event = StrokeEvent { x: event.x + scatter_dx, y: event.y + scatter_dy, ..event };
         let radius = diameter * 0.5;
         let (half_width, half_height) = config.tip_type.half_extent(diameter);
         let dest_x = (event.x - half_width).floor() as i32;
@@ -877,6 +882,41 @@ mod tests {
         engine.disable_dab_log();
         assert!(engine.dab_log.is_none());
         assert!(engine.take_dab_log().is_empty());
+    }
+
+    /// Dab records of a straight 80 px stroke along y = 60, with the given Scatter settings.
+    fn scatter_stroke_dabs(scatter: crate::brush::scatter::ScatterConfig) -> Vec<DabRecord> {
+        let config = BrushConfig { diameter: 10.0, spacing: 0.2, size_by_pressure: false, scatter, ..BrushConfig::default() };
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(128, 128);
+        engine.set_stroke_seed(7);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(20.0, 60.0, 1.0, 0.0), &mut canvas);
+        engine.paint_to(StrokeEvent::new(100.0, 60.0, 1.0, 0.1), &mut canvas);
+        engine.take_dab_log()
+    }
+
+    #[test]
+    fn scatter_moves_dabs_and_leaves_spacing_alone() {
+        let plain = scatter_stroke_dabs(crate::brush::scatter::ScatterConfig::default());
+        let scattered = scatter_stroke_dabs(crate::brush::scatter::ScatterConfig { enabled: true, ..Default::default() });
+        assert_eq!(plain.len(), scattered.len(), "spacing follows the stroke path, not the moved dabs");
+        assert!(scattered.iter().any(|dab| (dab.y - 60.0).abs() > 0.5), "some dab moves off the path");
+    }
+
+    #[test]
+    fn scatter_with_zero_strength_matches_the_plain_stroke() {
+        let plain = scatter_stroke_dabs(crate::brush::scatter::ScatterConfig::default());
+        let zero = scatter_stroke_dabs(crate::brush::scatter::ScatterConfig { enabled: true, strength: 0.0, ..Default::default() });
+        let positions = |dabs: &[DabRecord]| dabs.iter().map(|dab| (dab.x, dab.y)).collect::<Vec<_>>();
+        assert_eq!(positions(&plain), positions(&zero));
+    }
+
+    #[test]
+    fn scatter_offsets_stay_within_diameter_times_strength() {
+        // Strength 1 and diameter 10: each axis moves at most 10 px (KisScatterOption.cpp:40-47).
+        let scattered = scatter_stroke_dabs(crate::brush::scatter::ScatterConfig { enabled: true, strength: 1.0, ..Default::default() });
+        assert!(scattered.iter().all(|dab| (dab.y - 60.0).abs() <= 10.0 + 1e-3), "{:?}", scattered.iter().map(|d| d.y).collect::<Vec<_>>());
     }
 
     #[test]

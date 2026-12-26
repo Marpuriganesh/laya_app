@@ -995,6 +995,7 @@ impl From<BrushConfigDto> for BrushConfig {
             dynamics: sketch_core::brush::BrushDynamicsConfig::default(),
             // The DTO has no painting mode. The write path keeps the preset's value, like dynamics.
             painting_mode: sketch_core::brush::PaintingMode::default(),
+            scatter: Default::default(),
         }
     }
 }
@@ -1025,6 +1026,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let existing_blend_mode = session.engine.config.blend_mode;
         let existing_dynamics = session.engine.config.dynamics.clone();
         let existing_painting_mode = session.engine.config.painting_mode;
+        let existing_scatter = session.engine.config.scatter.clone();
         let existing_auto_mask = session.engine.config.auto_mask;
         // The DTO's `spacing` is the coefficient when the loaded tip uses auto spacing; the flag comes from the preset.
         let existing_auto_spacing = session.engine.config.auto_spacing;
@@ -1043,6 +1045,8 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         new_config.texture_by_pressure = existing_texture_by_pressure;
         new_config.dynamics = existing_dynamics;
         new_config.painting_mode = existing_painting_mode;
+        // Scatter comes from the loaded preset, so a DTO-driven config update keeps it.
+        new_config.scatter = existing_scatter;
         new_config.auto_mask = existing_auto_mask;
         new_config.auto_spacing = existing_auto_spacing;
         new_config.size_by_pressure = size_by_pressure.unwrap_or(existing_size_by_pressure);

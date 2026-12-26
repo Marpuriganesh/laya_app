@@ -371,6 +371,7 @@ impl WasmBrushEngine {
             pull_string: existing_pull_string,
             dynamics: existing_dynamics,
             painting_mode: self.engine.config.painting_mode,
+            scatter: self.engine.config.scatter.clone(),
         };
     }
 

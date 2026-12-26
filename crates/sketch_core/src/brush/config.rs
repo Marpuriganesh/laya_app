@@ -53,6 +53,8 @@ pub struct BrushConfig {
     pub dynamics: crate::brush::dynamics::BrushDynamicsConfig,
     /// Buildup or Wash. Wash caps the stroke at `opacity` (see `brush::wash`).
     pub painting_mode: PaintingMode,
+    /// Krita Scatter: moves each dab off the stroke path (see `brush::scatter`).
+    pub scatter: crate::brush::scatter::ScatterConfig,
 }
 
 impl BrushConfig {
@@ -81,6 +83,7 @@ impl BrushConfig {
             pull_string: crate::stroke::PullStringConfig::default(),
             dynamics: crate::brush::dynamics::BrushDynamicsConfig::default(),
             painting_mode: PaintingMode::default(),
+            scatter: crate::brush::scatter::ScatterConfig::default(),
         }
     }
 }
@@ -109,6 +112,7 @@ impl Default for BrushConfig {
             pull_string: crate::stroke::PullStringConfig::default(),
             dynamics: crate::brush::dynamics::BrushDynamicsConfig::default(),
             painting_mode: PaintingMode::default(),
+            scatter: crate::brush::scatter::ScatterConfig::default(),
         }
     }
 }

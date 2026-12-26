@@ -26,6 +26,9 @@ pub struct KppSettings {
     /// Absent for engines that have no brush tip.
     pub tip: Option<Tip>,
     pub airbrush: bool,
+    /// Krita `Scattering/AxisX` and `Scattering/AxisY`. Krita reads both as on when they are absent.
+    pub scatter_axis_x: bool,
+    pub scatter_axis_y: bool,
     /// Curve options present in the file.
     pub options: Vec<(OptionKind, CurveOption)>,
     pub texture: Option<Texture>,

@@ -16,6 +16,8 @@ pub(super) fn read_settings(document: &Document) -> KppSettings {
         paintop_id: root.attribute("paintopid").unwrap_or_default().to_string(),
         tip: param_text(document, "brush_definition").and_then(|text| read_tip(&text)),
         airbrush: flag(document, "PaintOpSettings/isAirbrushing"),
+        scatter_axis_x: axis_flag(document, "Scattering/AxisX"),
+        scatter_axis_y: axis_flag(document, "Scattering/AxisY"),
         options,
         texture: read_texture(document),
         paint_op_action: param_text(document, "PaintOpAction").and_then(|text| text.parse::<i32>().ok()),
@@ -26,6 +28,11 @@ pub(super) fn read_settings(document: &Document) -> KppSettings {
 
 fn flag(document: &Document, name: &str) -> bool {
     param_text(document, name).is_some_and(|text| text == "true")
+}
+
+/// Krita `getBool(name, true)` (KisScatterOptionData.cpp:18-19): a missing axis flag is on.
+fn axis_flag(document: &Document, name: &str) -> bool {
+    param_text(document, name).is_none_or(|text| text == "true")
 }
 
 /// Parses a finite number; NaN, infinity and junk count as missing.

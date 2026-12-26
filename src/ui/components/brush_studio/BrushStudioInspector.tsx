@@ -942,6 +942,26 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
               onChange={(e) => onUpdateEngineParams({ scatterAmplitude: Number(e.target.value) })}
               className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
             />
+            <div className="flex items-center gap-4 text-xs text-zinc-600 dark:text-zinc-400">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={params?.scatterX ?? true}
+                  onChange={(e) => onUpdateEngineParams({ scatterX: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                X (along stroke)
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={params?.scatterY ?? true}
+                  onChange={(e) => onUpdateEngineParams({ scatterY: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                Y (across stroke)
+              </label>
+            </div>
           </div>
 
           {/* Count */}

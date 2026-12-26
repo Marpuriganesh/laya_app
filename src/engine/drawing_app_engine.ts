@@ -78,6 +78,8 @@ export function createDefaultStudioPenPreset(): BrushPreset {
     baseSizePx: 24,
     softness: 0.15,
     scatterAmplitude: 0.0,
+    scatterX: true,
+    scatterY: true,
     isAirbrushMode: false,
     sizeDynamics: {
       sensorInput: "pressure",
@@ -138,6 +140,8 @@ export function createDefaultTechnicalPencilPreset(): BrushPreset {
       baseSizePx: 8,
       softness: 0.30,
       scatterAmplitude: 0.0,
+      scatterX: true,
+      scatterY: true,
       isAirbrushMode: false,
       sizeDynamics: {
         sensorInput: "pressure",
@@ -197,6 +201,8 @@ export function createDefaultSoftAirbrushPreset(): BrushPreset {
       baseSizePx: 64,
       softness: 0.85,
       scatterAmplitude: 0.0,
+      scatterX: true,
+      scatterY: true,
       isAirbrushMode: true,
       sizeDynamics: null,
       opacityDynamics: {
@@ -249,6 +255,8 @@ export function createDefaultCalligraphyPenPreset(): BrushPreset {
       baseSizePx: 28,
       softness: 0.10,
       scatterAmplitude: 0.0,
+      scatterX: true,
+      scatterY: true,
       isAirbrushMode: false,
       sizeDynamics: {
         sensorInput: "pressure",

@@ -55,6 +55,10 @@ pub struct EngineParametersDto {
     pub base_opacity: f32,
     pub base_flow: f32,
     pub scatter_amplitude: f32,
+    /// Krita `Scattering/AxisX`: scatter along the stroke direction.
+    pub scatter_x: bool,
+    /// Krita `Scattering/AxisY`: scatter across the stroke direction.
+    pub scatter_y: bool,
     pub is_airbrush_mode: bool,
     pub size_dynamics: Option<DynamicsDto>,
     pub opacity_dynamics: Option<DynamicsDto>,
@@ -132,6 +136,8 @@ fn engine_parameters(settings: &KppSettings, tip: &ResolvedTip) -> EngineParamet
         base_opacity: strength_or_one(settings, OptionKind::Opacity),
         base_flow: strength_or_one(settings, OptionKind::Flow),
         scatter_amplitude: scatter_amplitude(settings),
+        scatter_x: settings.scatter_axis_x,
+        scatter_y: settings.scatter_axis_y,
         is_airbrush_mode: settings.airbrush,
         size_dynamics: dynamics(settings.option(OptionKind::Size)),
         opacity_dynamics: dynamics(settings.option(OptionKind::Opacity)),
@@ -312,6 +318,8 @@ mod tests {
             paintop_id: paintop.into(),
             tip,
             airbrush: false,
+            scatter_axis_x: true,
+            scatter_axis_y: true,
             options: Vec::new(),
             texture: None,
             paint_op_action: None,
@@ -509,6 +517,16 @@ mod tests {
         assert_eq!(params.opacity_dynamics, None);
         assert_eq!(params.flow_dynamics, Some(dynamics("tiltX", &[(0.5, 0.25)])));
         assert_eq!(params.angle_dynamics, Some(dynamics("random", &[(0.0, 0.0), (1.0, 1.0)])));
+    }
+
+    #[test]
+    fn scatter_axes_come_from_the_preset() {
+        let mut settings = auto_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 0.1, 0.0)));
+        let params = preset_dto("p.kpp", &settings, Vec::new(), None).engine_parameters;
+        assert!(params.scatter_x && params.scatter_y, "Krita reads absent axes as on");
+        settings.scatter_axis_y = false;
+        let params = preset_dto("p.kpp", &settings, Vec::new(), None).engine_parameters;
+        assert!(params.scatter_x && !params.scatter_y);
     }
 
     #[test]
