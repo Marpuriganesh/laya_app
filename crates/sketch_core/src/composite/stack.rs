@@ -404,6 +404,31 @@ impl CompositeStack {
         }
     }
 
+    /// Clears the active layer's pixels to transparent, only if the layer can be edited.
+    /// Refuses (returns false, changes nothing) when there is no active layer, or it is
+    /// locked, hidden, alpha-locked, or not a raster layer (vector/group content is not cleared here).
+    pub fn clear_active_layer_if_editable(&mut self) -> bool {
+        let cleared = match self.active_layer_mut() {
+            Some(layer) if Self::is_raster_editable(layer) => {
+                layer.clear([0, 0, 0, 0]);
+                true
+            }
+            _ => false,
+        };
+        if cleared {
+            self.composite_all();
+        }
+        cleared
+    }
+
+    /// True when a layer's raster pixels may be changed: raster kind, unlocked, visible, not alpha-locked.
+    fn is_raster_editable(layer: &Layer) -> bool {
+        layer.kind == crate::composite::LayerKind::Raster
+            && !layer.locked
+            && layer.visible
+            && !layer.alpha_locked
+    }
+
     /// Sets the solid paper canvas background color.
     pub fn set_background_color(&mut self, color: [u8; 4]) {
         self.background_color = color;
@@ -558,6 +583,52 @@ mod tests {
             stack.display_framebuffer.get_pixel(0, 0),
             Some([255, 255, 255, 255])
         );
+    }
+
+    #[test]
+    fn clear_active_layer_if_editable_clears_only_active_layer() {
+        let mut stack = CompositeStack::new(4, 4);
+        stack.add_layer("layer-2".into(), "Other".into()).unwrap();
+        stack.get_layer_mut("layer-1").unwrap().set_pixel(0, 0, [255, 0, 0, 255]);
+        stack.get_layer_mut("layer-2").unwrap().set_pixel(0, 0, [0, 255, 0, 255]);
+        stack.set_active_layer("layer-2");
+
+        assert!(stack.clear_active_layer_if_editable());
+
+        assert_eq!(stack.get_layer("layer-2").unwrap().buffer.get_pixel(0, 0), Some([0, 0, 0, 0]));
+        assert_eq!(stack.get_layer("layer-1").unwrap().buffer.get_pixel(0, 0), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn clear_active_layer_if_editable_refuses_locked_hidden_alpha_locked_and_vector() {
+        let mut stack = CompositeStack::new(4, 4);
+        stack.get_layer_mut("layer-1").unwrap().set_pixel(1, 1, [9, 9, 9, 255]);
+
+        stack.get_layer_mut("layer-1").unwrap().set_locked(true);
+        assert!(!stack.clear_active_layer_if_editable());
+        stack.get_layer_mut("layer-1").unwrap().set_locked(false);
+
+        stack.set_layer_visibility("layer-1", false);
+        assert!(!stack.clear_active_layer_if_editable());
+        stack.set_layer_visibility("layer-1", true);
+
+        stack.set_layer_alpha_lock("layer-1", true);
+        assert!(!stack.clear_active_layer_if_editable());
+        stack.set_layer_alpha_lock("layer-1", false);
+
+        stack.add_vector_layer("vec-1".into(), "Vector".into()).unwrap();
+        stack.set_active_layer("vec-1");
+        assert!(!stack.clear_active_layer_if_editable());
+
+        // Nothing was cleared on the refused raster layer.
+        assert_eq!(stack.get_layer("layer-1").unwrap().buffer.get_pixel(1, 1), Some([9, 9, 9, 255]));
+    }
+
+    #[test]
+    fn clear_active_layer_if_editable_refuses_missing_active_layer() {
+        let mut stack = CompositeStack::new(4, 4);
+        stack.active_layer_id = "does-not-exist".into();
+        assert!(!stack.clear_active_layer_if_editable());
     }
 
     #[test]

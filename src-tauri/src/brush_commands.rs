@@ -666,7 +666,8 @@ pub async fn rust_layer_reorder(ordered_ids: Vec<String>) -> Result<(), String> 
 pub async fn rust_layer_clear_active() -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
-        session.stack.clear_active_layer();
+        // Refused (no-op) for locked, hidden, alpha-locked, or non-raster active layers.
+        session.stack.clear_active_layer_if_editable();
         session.engine.end_stroke();
     }
     #[cfg(target_os = "macos")]

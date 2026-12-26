@@ -234,6 +234,25 @@ impl PixelBrushEngine {
         let current_dir = self.current_stroke_direction;
         let initial_dir = self.initial_stroke_direction;
 
+        // Moving Average release tail: the averaged path catches up to the lift-off point.
+        // It runs through pull string and trajectory like live input, so no snap is possible.
+        for tail_event in self.moving_average.finish_stroke(&self.config.moving_average) {
+            if let Some(stabilized_event) = self.pull_string.add_event(tail_event, &self.config.pull_string) {
+                self.trajectory.add_event(
+                    stabilized_event,
+                    |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir),
+                    |dab| {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, dab_log) {
+                            dirty_rect = match dirty_rect {
+                                None => Some(r),
+                                Some(d) => Some(d.expand_to_include(Some(&r))),
+                            };
+                        }
+                    },
+                );
+            }
+        }
+
         if let Some(final_event) = self.pull_string.finish_stroke(&self.config.pull_string) {
             self.trajectory.add_event(
                 final_event,
@@ -249,7 +268,6 @@ impl PixelBrushEngine {
             );
         }
 
-        self.moving_average.reset();
         self.pull_string.reset();
 
         // Finish remaining trajectory segment to the final smoothed event

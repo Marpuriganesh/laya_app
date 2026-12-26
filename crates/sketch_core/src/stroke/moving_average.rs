@@ -14,9 +14,9 @@ use crate::stroke::event::StrokeEvent;
 pub struct MovingAverageConfig {
     /// Whether dynamic moving average smoothing is active.
     pub enabled: bool,
-    /// How far back in time the average reaches, in milliseconds [0..500] (default: 100).
+    /// How far back in time the average reaches, in milliseconds [0..2000] (default: 100).
     pub window_ms: f32,
-    /// Velocity dynamic scaling multiplier [0.0..5.0] (default: 1.5).
+    /// Velocity dynamic scaling multiplier [0.0..20.0] (default: 1.5).
     /// At higher speeds, gives the average more authority over the raw point.
     pub velocity_multiplier: f32,
     /// Inertial weight factor [0.0..1.0] (default: 0.0).
@@ -32,6 +32,23 @@ impl Default for MovingAverageConfig {
             velocity_multiplier: 1.5,
             weight: 0.0,
         }
+    }
+}
+
+/// Catch-up feed rate on release: 120 Hz, a common pen report rate, so the release tail
+/// runs on the same time scale as real input.
+const CATCH_UP_STEP_SEC: f32 = 1.0 / 120.0;
+/// Upper bound on simulated catch-up samples. A 2000 ms window at 120 Hz needs 240 samples.
+const CATCH_UP_MAX_STEPS: usize = 1000;
+/// A simulated output this close to the raw lift point counts as converged (px).
+const CATCH_UP_EPSILON_PX: f32 = 0.05;
+
+/// Averaging window in seconds. Non-finite input means no window; the range is clamped to [0..2000] ms.
+fn window_seconds(config: &MovingAverageConfig) -> f32 {
+    if config.window_ms.is_finite() {
+        config.window_ms.clamp(0.0, 2000.0) * 0.001
+    } else {
+        0.0
     }
 }
 
@@ -133,11 +150,7 @@ impl MovingAverageStabilizer {
         self.last_time = next_event.time;
 
         // 2. Keep the samples inside the time window.
-        let window_sec = if config.window_ms.is_finite() {
-            config.window_ms.clamp(0.0, 500.0) * 0.001
-        } else {
-            0.0
-        };
+        let window_sec = window_seconds(config);
         self.history.push((next_event.x, next_event.y, next_event.time));
         self.prune_history(next_event.time - window_sec);
 
@@ -204,11 +217,42 @@ impl MovingAverageStabilizer {
         (sum_weight > 0.0).then(|| (sum_x / sum_weight, sum_y / sum_weight))
     }
 
-    /// Resets internal stabilizer tracking for a concluded stroke.
-    /// Does not inject an artificial jump to raw cursor coordinates, preventing snap-on-release artifacts.
-    pub fn finish_stroke(&mut self, _config: &MovingAverageConfig) -> Option<StrokeEvent> {
+    /// Concludes the stroke and returns the release tail that catches the averaged path up to
+    /// the last raw (lift-off) point. Without it the average stops short, since it lags the pen.
+    /// Returns an empty tail when smoothing is off or the stroke is idle.
+    pub fn finish_stroke(&mut self, config: &MovingAverageConfig) -> Vec<StrokeEvent> {
+        let catch_up = self.catch_up_to_last_raw(config);
         self.reset();
-        None
+        catch_up
+    }
+
+    /// Holds the pen at the last raw point and steps the averaged path forward in time.
+    /// The output is the average itself, with no velocity blend, so the tail continues from the
+    /// live output without a jump. The window fills with the held point, so the average converges
+    /// to the lift-off point. The last event is exactly the lift-off point.
+    fn catch_up_to_last_raw(&mut self, config: &MovingAverageConfig) -> Vec<StrokeEvent> {
+        let (Some(last_raw), true, true) = (self.last_raw_event, self.is_active, config.enabled) else {
+            return Vec::new();
+        };
+        let window_sec = window_seconds(config);
+        let mut events = Vec::new();
+        let mut time = last_raw.time;
+        for _ in 0..CATCH_UP_MAX_STEPS {
+            time += CATCH_UP_STEP_SEC;
+            self.history.push((last_raw.x, last_raw.y, time));
+            self.prune_history(time - window_sec);
+            let Some((avg_x, avg_y)) = self.average_path(time, window_sec) else {
+                break;
+            };
+            let remaining = ((avg_x - last_raw.x).powi(2) + (avg_y - last_raw.y).powi(2)).sqrt();
+            events.push(StrokeEvent::new(avg_x, avg_y, last_raw.pressure, time));
+            if remaining <= CATCH_UP_EPSILON_PX {
+                break;
+            }
+        }
+        time += CATCH_UP_STEP_SEC;
+        events.push(StrokeEvent::new(last_raw.x, last_raw.y, last_raw.pressure, time));
+        events
     }
 }
 
@@ -338,8 +382,10 @@ mod tests {
         stabilizer.add_event(StrokeEvent::new(100.0, 100.0, 0.7, 0.032), &config);
 
         let finish = stabilizer.finish_stroke(&config);
-        assert!(finish.is_none(), "Must not inject an artificial jump point on release");
+        let last = finish.last().expect("Release tail ends on the lift-off point");
+        assert_eq!((last.x, last.y), (100.0, 100.0));
         assert!(!stabilizer.is_active);
+        assert!(stabilizer.history.is_empty());
     }
 
     #[test]
@@ -403,6 +449,88 @@ mod tests {
         for window_ms in [0.0, -50.0, f32::NAN, f32::INFINITY] {
             assert!((smoothed_end(120.0, window_ms).x - raw_x).abs() < 0.001);
         }
-        assert_eq!(smoothed_end(120.0, 10_000.0), smoothed_end(120.0, 500.0));
+        assert_eq!(smoothed_end(120.0, 10_000.0), smoothed_end(120.0, 2000.0));
+        assert_ne!(smoothed_end(120.0, 1500.0), smoothed_end(120.0, 2000.0));
+    }
+
+    /// Live stroke output and release tail for a fast 800 px/s wavy stroke that lifts at t = 1 s.
+    struct Release {
+        live: Vec<StrokeEvent>,
+        tail: Vec<StrokeEvent>,
+        lift: StrokeEvent,
+    }
+
+    fn stroke_with_release(window_ms: f32, weight: f32) -> Release {
+        let config = MovingAverageConfig { enabled: true, window_ms, velocity_multiplier: 1.5, weight };
+        let at = |time: f32| StrokeEvent::new(800.0 * time, 30.0 * (time * 6.0).sin(), 1.0, time);
+        let mut stabilizer = MovingAverageStabilizer::new();
+        let mut live = vec![stabilizer.begin_stroke(at(0.0), &config)];
+        for i in 1..=120 {
+            live.extend(stabilizer.add_event(at(i as f32 / 120.0), &config));
+        }
+        let lift = at(1.0);
+        let tail = stabilizer.finish_stroke(&config);
+        Release { live, tail, lift }
+    }
+
+    fn distance(a: StrokeEvent, b: StrokeEvent) -> f32 {
+        ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn test_moving_average_release_reaches_lift_off_point() {
+        for window_ms in [100.0, 500.0, 2000.0] {
+            let release = stroke_with_release(window_ms, 0.0);
+            let live_end = *release.live.last().unwrap();
+            assert!(distance(live_end, release.lift) > 0.5, "window {window_ms} ms: stroke should lag before release");
+            let tail_end = *release.tail.last().unwrap();
+            assert_eq!((tail_end.x, tail_end.y), (release.lift.x, release.lift.y), "window {window_ms} ms must end on lift-off");
+        }
+    }
+
+    #[test]
+    fn test_moving_average_release_tail_continues_without_jump() {
+        for window_ms in [100.0, 500.0, 2000.0] {
+            let release = stroke_with_release(window_ms, 0.0);
+            let live_end = *release.live.last().unwrap();
+            let first_tail = release.tail[0];
+            // Consecutive samples: the tail starts where the live stroke ended, at the pen's speed
+            // (800 px/s is 6.7 px per 120 Hz step), and no later step is larger than that.
+            assert!(distance(live_end, first_tail) < 7.0, "window {window_ms} ms: first tail step {}", distance(live_end, first_tail));
+            let max_step = release.tail.windows(2).map(|pair| distance(pair[0], pair[1])).fold(0.0f32, f32::max);
+            assert!(max_step < 7.0, "window {window_ms} ms: tail spike {max_step}px");
+        }
+    }
+
+    #[test]
+    fn test_moving_average_release_tail_is_monotonic_along_path() {
+        let release = stroke_with_release(2000.0, 0.0);
+        for pair in release.tail.windows(2) {
+            assert!(pair[1].x >= pair[0].x - 0.01, "Tail must keep moving forward: {:?} -> {:?}", pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn test_moving_average_release_is_noop_when_disabled_or_idle() {
+        let mut stabilizer = MovingAverageStabilizer::new();
+        assert!(stabilizer.finish_stroke(&MovingAverageConfig::default()).is_empty());
+
+        let enabled = MovingAverageConfig { enabled: true, ..Default::default() };
+        stabilizer.begin_stroke(StrokeEvent::new(0.0, 0.0, 1.0, 0.0), &enabled);
+        stabilizer.add_event(StrokeEvent::new(30.0, 0.0, 1.0, 0.01), &enabled);
+        assert!(stabilizer.finish_stroke(&MovingAverageConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn test_moving_average_history_stays_bounded_at_max_window_and_high_rate() {
+        let config = MovingAverageConfig { enabled: true, window_ms: 2000.0, ..Default::default() };
+        let mut stabilizer = MovingAverageStabilizer::new();
+        stabilizer.begin_stroke(StrokeEvent::new(0.0, 0.0, 1.0, 0.0), &config);
+        for i in 1..=3000 {
+            let time = i as f32 / 1000.0;
+            stabilizer.add_event(StrokeEvent::new(time * 100.0, 0.0, 1.0, time), &config);
+        }
+        // 2000 ms at 1 kHz is about 2000 samples, plus one kept sample before the cutoff.
+        assert!(stabilizer.history.len() <= 2002, "history grew to {}", stabilizer.history.len());
     }
 }

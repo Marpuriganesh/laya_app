@@ -3,6 +3,7 @@ import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { useDetachedWindowSync } from "@/ui/hooks/useDetachedWindowSync";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 import { useSpringLoadedToolShortcuts } from "@/ui/hooks/useSpringLoadedToolShortcuts";
+import { useClearActiveLayerShortcut } from "@/ui/hooks/useClearActiveLayerShortcut";
 import { useNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
 import { detachPanelWindow, focusDetachedWindow } from "@/ui/window/window_manager";
 import { DETACHABLE_PANEL_CONFIGS, type DetachablePanelId } from "@/types/window";
@@ -69,6 +70,7 @@ function MainWindow() {
 
   useWindowKeyShortcuts({ enableMinimize: true, onToggleDebug: toggleDebugPanel });
   useSpringLoadedToolShortcuts();
+  useClearActiveLayerShortcut();
 
   useNativeUiRectsSync(activePopover);
 

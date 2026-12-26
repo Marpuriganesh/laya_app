@@ -10,9 +10,9 @@ use crate::stroke::event::StrokeEvent;
 pub struct PullStringConfig {
     /// Whether dynamic pull string smoothing is enabled.
     pub enabled: bool,
-    /// Maximum leash length in canvas pixels [10.0..250.0] (default: 60.0).
+    /// Maximum leash length in canvas pixels [10.0..480.0] (default: 60.0).
     pub max_string_length: f32,
-    /// Velocity dynamic scaling multiplier [0.0..10.0] (default: 3.0).
+    /// Velocity dynamic scaling multiplier [0.0..40.0] (default: 3.0).
     /// Target leash length = min(max_string_length, velocity * velocity_multiplier).
     pub velocity_multiplier: f32,
     /// Leash catch-up responsiveness rate [0.05..1.0] (default: 0.20).

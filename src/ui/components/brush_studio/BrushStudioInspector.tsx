@@ -528,7 +528,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
                 <input
                   type="range"
                   min={10}
-                  max={120}
+                  max={480}
                   value={pullString.maxStringLength}
                   onChange={(e) => onUpdateSmoothing({ pullString: { ...pullString, maxStringLength: Number(e.target.value) } })}
                   className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
@@ -611,7 +611,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
                 <input
                   type="range"
                   min={0}
-                  max={500}
+                  max={2000}
                   step={10}
                   value={movingAverage.windowMs}
                   onChange={(e) => onUpdateSmoothing({ movingAverage: { ...movingAverage, windowMs: Number(e.target.value) } })}

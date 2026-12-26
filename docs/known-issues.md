@@ -5,7 +5,7 @@ Minor items are fixed later. Compatibility gaps are being worked on. Krita compa
 | Issue | How to see it | Status |
 |---|---|---|
 | Technical Pencil with Moving Average + opacity leaves some dots | Draw a stroke with Technical Pencil, Moving Average and opacity below 100%. Reported by Ganesh. | Not reproduced. Dab spacing checked, uniform. |
-| Moving Average stroke stops short of lift-off (~27 px) | Run the loops in `crates/brush_lab` and compare the end of the stroke with the pen-up point. | Open, minor. |
+| ~~Moving Average stroke stops short of lift-off (~27 px)~~ | Fixed. On release the average is stepped forward with the pen held at the lift point, so the stroke ends on the pen position. Check with `crates/brush_lab/strokes/loops_120hz.json` (outputs in `test-brushes/_survey/stabilizer_release/`). Unit test: `release_reaches_lift_off_point`. | Fixed. |
 | Pressure curve applied twice when size or opacity by pressure is on | Enable size/opacity by pressure on a built-in or Brush Studio brush. The curve is applied in `native_overlay.m` and again in engine `map_pressure`. | Open, minor. |
 | Editing tip, curves or toggles in Brush Studio drops tilt/speed/distance sensors of a loaded `.kpp` | Load a `.kpp` with those sensors, change the tip or a curve in Brush Studio, then check the saved sensors. | Open, minor. |
 | `native_overlay.m` duplicates the LUT index formula | Compare the LUT index code in `native_overlay.m` with the Rust side. | Open, minor (cleanup). |

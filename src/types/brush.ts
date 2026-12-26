@@ -103,8 +103,8 @@ export type BrushTip = GeneratedBrushTip | PredefinedBrushTip;
  */
 export interface PullStringConfig {
   readonly enabled: boolean;
-  readonly maxStringLength: number;        // Maximum leash length in pixels [10..250] (default: 60)
-  readonly velocityMultiplier: number;     // Velocity scaling multiplier [0..10] (default: 3.0)
+  readonly maxStringLength: number;        // Maximum leash length in pixels [10..480] (default: 60)
+  readonly velocityMultiplier: number;     // Velocity scaling multiplier [0..40] (default: 3.0)
   readonly catchUpSpeed: number;           // Leash catch-up rate [0.05..1.0] (default: 0.20)
   readonly baseDeadzone: number;           // Base deadzone radius in pixels (default: 0)
   readonly connectToTipOnRelease: boolean; // Connect brush tip on release (default: false)
@@ -128,8 +128,8 @@ export const DEFAULT_PULL_STRING_CONFIG: PullStringConfig = {
  */
 export interface MovingAverageConfig {
   readonly enabled: boolean;
-  readonly windowMs: number;             // Averaging window in milliseconds [0..500] (default: 100)
-  readonly velocityMultiplier: number;    // Velocity scaling multiplier [0..5.0] (default: 1.5)
+  readonly windowMs: number;             // Averaging window in milliseconds [0..2000] (default: 100)
+  readonly velocityMultiplier: number;    // Velocity scaling multiplier [0..20.0] (default: 1.5)
   readonly weight?: number;               // Inertial weight factor [0..1] (default: 0.0)
 }
 
