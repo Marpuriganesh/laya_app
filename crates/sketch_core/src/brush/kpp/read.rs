@@ -63,9 +63,19 @@ fn read_tip(definition: &str) -> Option<Tip> {
     };
     Some(Tip {
         shape,
-        spacing: attribute(brush, "spacing", 0.1).max(0.0),
+        spacing: tip_spacing(brush),
         angle: attribute(brush, "angle", 0.0),
     })
+}
+
+/// Spacing as a fraction of the dab size. With `useAutoSpacing="1"` Krita ignores `spacing` and
+/// steps `autoSpacingCoeff` times the dab size instead (Krita's auto spacing). Without it, `spacing` is used.
+fn tip_spacing(brush: Node) -> f32 {
+    if brush.attribute("useAutoSpacing") == Some("1") {
+        attribute(brush, "autoSpacingCoeff", 1.0).max(0.0)
+    } else {
+        attribute(brush, "spacing", 0.1).max(0.0)
+    }
 }
 
 fn read_option(document: &Document, kind: OptionKind) -> Option<CurveOption> {

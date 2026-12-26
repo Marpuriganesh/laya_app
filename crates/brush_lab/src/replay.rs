@@ -18,7 +18,7 @@ use sketch_core::brush::{DynamicsCalculationMode, DynamicsCurve, SensorType};
 use sketch_core::stroke::{MovingAverageConfig, PullStringConfig};
 use sketch_core::{BrushConfig, CompositeStack, PixelBrushEngine};
 
-use crate::paint::{PaintOutcome, configure, paint_stroke_into};
+use crate::paint::{DabRow, PaintOutcome, configure, paint_stroke_into};
 use crate::recording::{RecordedSettings, RecordedStroke, Recording, parse_recording};
 use crate::report::write_render_png;
 use crate::stroke_file::{InputEvent, StrokeFile};
@@ -49,6 +49,8 @@ pub struct StrokeReport {
     pub dab_diameter_max: f32,
     pub dab_opacity_min: f32,
     pub dab_opacity_max: f32,
+    /// Every dab the engine stamped, in order, for diagnosing single spots.
+    pub dabs: Vec<DabRow>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -230,6 +232,7 @@ fn stroke_report(index: usize, preset: &str, stroke: &RecordedStroke, outcome: &
         dab_diameter_max: diameter_max,
         dab_opacity_min: opacity_min,
         dab_opacity_max: opacity_max,
+        dabs: outcome.dabs.clone(),
     }
 }
 

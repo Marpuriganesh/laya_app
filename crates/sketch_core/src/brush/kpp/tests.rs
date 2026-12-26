@@ -304,3 +304,29 @@ fn checkable_options_still_follow_their_flag() {
     let settings = KppDocument::parse(&kpp(b"zTXt", xml)).unwrap().settings().unwrap();
     assert!(!settings.option(OptionKind::Rotation).unwrap().checked);
 }
+
+/// Reads the tip spacing from a preset whose `brush_definition` has the given `<Brush>` attributes.
+fn tip_spacing_for(brush_attributes: &str) -> f32 {
+    let xml = format!(
+        "<Preset name=\"T\" paintopid=\"paintbrush\"><param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" {brush_attributes}><MaskGenerator diameter=\"3\" ratio=\"1\" hfade=\"1\" vfade=\"1\" spikes=\"2\"/></Brush>]]></param></Preset>"
+    );
+    KppDocument::parse(&kpp(b"zTXt", xml)).unwrap().settings().unwrap().tip.unwrap().spacing
+}
+
+#[test]
+fn auto_spacing_uses_coefficient_instead_of_spacing() {
+    assert_eq!(tip_spacing_for("useAutoSpacing=\"1\" autoSpacingCoeff=\"0.8\" spacing=\"0.1\""), 0.8);
+}
+
+#[test]
+fn manual_spacing_ignores_the_coefficient() {
+    assert_eq!(tip_spacing_for("useAutoSpacing=\"0\" autoSpacingCoeff=\"0.8\" spacing=\"0.15\""), 0.15);
+    assert_eq!(tip_spacing_for("spacing=\"0.15\""), 0.15);
+}
+
+#[test]
+fn auto_spacing_coefficient_zero_or_negative_is_clamped() {
+    assert_eq!(tip_spacing_for("useAutoSpacing=\"1\" autoSpacingCoeff=\"0\""), 0.0);
+    assert_eq!(tip_spacing_for("useAutoSpacing=\"1\" autoSpacingCoeff=\"-2\""), 0.0);
+    assert_eq!(tip_spacing_for("useAutoSpacing=\"1\""), 1.0);
+}
