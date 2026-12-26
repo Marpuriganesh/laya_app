@@ -1,6 +1,9 @@
 import { useState, type FormEvent, type FC } from "react";
 import { X, Check, FilePlus2, Monitor, Printer, Square, Film } from "lucide-react";
 import {
+  DEFAULT_ARTWORK_DPI,
+  DEFAULT_ARTWORK_HEIGHT,
+  DEFAULT_ARTWORK_WIDTH,
   type DocumentConfiguration,
   type ColorSpace,
   type BitDepth,
@@ -21,9 +24,9 @@ export const NewCanvasModal: FC<NewCanvasModalProps> = ({
 }) => {
   const [title, setTitle] = useState("Untitled Artwork");
   const [unit, setUnit] = useState<CanvasUnit>("pixels");
-  const [width, setWidth] = useState(2048);
-  const [height, setHeight] = useState(2048);
-  const [dpi, setDpi] = useState(144);
+  const [width, setWidth] = useState(DEFAULT_ARTWORK_WIDTH);
+  const [height, setHeight] = useState(DEFAULT_ARTWORK_HEIGHT);
+  const [dpi, setDpi] = useState(DEFAULT_ARTWORK_DPI);
   const [colorSpace, setColorSpace] = useState<ColorSpace>("srgb");
   const [bitDepth, setBitDepth] = useState<BitDepth>("8-bit");
   const [backgroundColor, setBackgroundColor] = useState("#ffffff");

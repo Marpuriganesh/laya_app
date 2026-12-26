@@ -7,6 +7,7 @@
 import type { BrushPreset, PixelBrushParameters, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
 import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG } from "@/types/brush";
 import type { IDrawingEngine } from "@/types/engine";
+import { DEFAULT_ARTWORK_HEIGHT, DEFAULT_ARTWORK_WIDTH } from "@/types/document";
 import type { BlendMode, IRasterTarget } from "@/types/raster";
 import type { StrokePoint } from "@/types/stroke";
 import { Canvas2dRasterTarget } from "./raster/canvas2d_raster_target";
@@ -350,7 +351,7 @@ export class DrawingAppEngine implements IDrawingEngine {
   /** Native loads run one at a time, in pick order, so the last pick is the last one installed. */
   private nativeLoadQueue: Promise<void> = Promise.resolve();
 
-  constructor(widthPx = 2048, heightPx = 2048) {
+  constructor(widthPx = DEFAULT_ARTWORK_WIDTH, heightPx = DEFAULT_ARTWORK_HEIGHT) {
     this.rasterTarget = new MemoryRasterBuffer(widthPx, heightPx);
     const defaults = createDefaultPresets();
     this.loadedPresets = [...defaults];
@@ -376,7 +377,7 @@ export class DrawingAppEngine implements IDrawingEngine {
   public unmount(): void {
     this.canvasElement = null;
     this.ctx = null;
-    this.rasterTarget = new MemoryRasterBuffer(2048, 2048);
+    this.rasterTarget = new MemoryRasterBuffer(DEFAULT_ARTWORK_WIDTH, DEFAULT_ARTWORK_HEIGHT);
   }
 
   // --- Brush Preset Management ---

@@ -5,6 +5,10 @@ use sketch_core::{
     TailPreview, TextureBlendMode, TextureConfig, TipRegistry,
 };
 use crate::{preset_store, resources};
+
+/// Default artwork size: A4 portrait at 300 DPI. Mirrors DEFAULT_ARTWORK_* in src/types/document.ts.
+const DEFAULT_ARTWORK_WIDTH: u32 = 2480;
+const DEFAULT_ARTWORK_HEIGHT: u32 = 3508;
 use sketch_core::brush::preset_files;
 use std::sync::Mutex;
 
@@ -28,7 +32,7 @@ impl Default for BrushEngineState {
     fn default() -> Self {
         Self {
             inner: Mutex::new(BrushSession {
-                stack: CompositeStack::with_background(1920, 1080, [255, 255, 255, 255], true),
+                stack: CompositeStack::with_background(DEFAULT_ARTWORK_WIDTH, DEFAULT_ARTWORK_HEIGHT, [255, 255, 255, 255], true),
                 engine: PixelBrushEngine::new(BrushConfig::native_app_default()),
                 tip_registry: TipRegistry::new(),
                 pattern_registry: PatternRegistry::new(),

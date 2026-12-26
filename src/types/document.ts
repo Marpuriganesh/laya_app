@@ -35,14 +35,19 @@ export const STANDARD_DOCUMENT_PRESETS: readonly DocumentPreset[] = [
   { name: "Square 4K", width: 4096, height: 4096, dpi: 300, category: "Square" },
 ];
 
-/** Creates a default document configuration (Square 2048x2048 @ 144 DPI) */
+/** Default artwork: A4 portrait at 300 DPI. Single source for TS; Rust mirrors it in brush_commands.rs. */
+export const DEFAULT_ARTWORK_WIDTH = 2480;
+export const DEFAULT_ARTWORK_HEIGHT = 3508;
+export const DEFAULT_ARTWORK_DPI = 300;
+
+/** Creates a default document configuration (A4 portrait @ 300 DPI) */
 export function createDefaultDocumentConfiguration(): DocumentConfiguration {
   return {
     id: "default-doc",
     title: "Untitled Artwork",
-    width: 2048,
-    height: 2048,
-    dpi: 144,
+    width: DEFAULT_ARTWORK_WIDTH,
+    height: DEFAULT_ARTWORK_HEIGHT,
+    dpi: DEFAULT_ARTWORK_DPI,
     colorSpace: "srgb",
     bitDepth: "8-bit",
     backgroundColor: "#ffffff",
