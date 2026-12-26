@@ -16,16 +16,17 @@ impl PatternData {
         Self { width, height, bytes }
     }
 
-    /// Constructs a pattern from RGBA8 interleaved bytes, calculating Rec. 601 luminance.
+    /// Constructs a pattern from RGBA8 interleaved bytes, as Krita's `KisTextureMaskInfo` does:
+    /// gray = (11R + 16G + 5B) / 32 (integer), then composited over white by alpha, so transparent
+    /// pixels read as 255 (no texture effect) instead of black (full erase under Subtract).
     pub fn from_rgba(width: u32, height: u32, rgba_bytes: &[u8]) -> Self {
         let pixel_count = (width * height) as usize;
         let mut bytes = Vec::with_capacity(pixel_count);
         for chunk in rgba_bytes.chunks_exact(4) {
-            let r = chunk[0] as f32;
-            let g = chunk[1] as f32;
-            let b = chunk[2] as f32;
-            let lum = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
-            bytes.push(lum);
+            let gray = (chunk[0] as u32 * 11 + chunk[1] as u32 * 16 + chunk[2] as u32 * 5) / 32;
+            let alpha = chunk[3] as f32 / 255.0;
+            let over_white = (gray as f32 / 255.0) * alpha + (1.0 - alpha);
+            bytes.push((over_white * 255.0).round().clamp(0.0, 255.0) as u8);
         }
         Self { width, height, bytes }
     }
@@ -214,5 +215,25 @@ mod tests {
         assert_eq!(dab[2], 255);
         // dab[3] with pattern[3]=0 gives 0
         assert_eq!(dab[3], 0);
+    }
+
+    #[test]
+    fn test_from_rgba_composites_transparent_over_white() {
+        // Krita Squares08 layout: transparent (0,0,0,0) and opaque black (0,0,0,255) pixels.
+        let pattern = PatternData::from_rgba(2, 1, &[0, 0, 0, 0, 0, 0, 0, 255]);
+        assert_eq!(pattern.bytes, vec![255, 0]);
+    }
+
+    #[test]
+    fn test_from_rgba_uses_krita_gray_weights_and_half_alpha() {
+        // Pure red full alpha: gray = 255 * 11 / 32 = 87. Black at half alpha: 255 * 0.5 = 128.
+        let pattern = PatternData::from_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 0, 128]);
+        assert_eq!(pattern.bytes, vec![87, 127]);
+    }
+
+    #[test]
+    fn test_from_rgba_empty_and_zero_size() {
+        assert!(PatternData::from_rgba(0, 0, &[]).bytes.is_empty());
+        assert!(PatternData::from_rgba(2, 1, &[]).bytes.is_empty());
     }
 }
