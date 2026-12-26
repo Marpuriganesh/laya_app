@@ -28,6 +28,7 @@ function wirePreset(presetId: string, smoothingConfig: StrokeSmoothingConfig | n
     tags: ["t"],
     smoothingConfig,
     warning: null,
+    engineSupported: true,
     engineParameters: ENGINE_PARAMETERS,
   };
 }
@@ -55,6 +56,13 @@ function toBrushPreset(smoothingConfig: StrokeSmoothingConfig | null, presetId =
 }
 
 describe("createTauriPresetRepository", () => {
+  it("maps engineSupported from the list output", async () => {
+    const unsupported = { ...wirePreset("smudge.kpp", null), engineSupported: false };
+    const invoke = fakeInvoke([wirePreset("ink.kpp", null), unsupported]);
+    const result = await createTauriPresetRepository(invoke).list();
+    expect(result.presets.map((preset) => preset.engineSupported)).toEqual([true, false]);
+  });
+
   it("maps list output: thumbnail bytes and null smoothing to default", async () => {
     const invoke = fakeInvoke([wirePreset("a.kpp", null)]);
     const result = await createTauriPresetRepository(invoke).list();

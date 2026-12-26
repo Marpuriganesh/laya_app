@@ -3,7 +3,7 @@
  * Displays categorized brush presets as rows with a brush tip thumbnail,
  * name and subtitle, a live S-curve stroke preview, and a settings button
  * that opens the Brush Studio for that brush.
- * Also supports importing Krita bundles and presets.
+ * Also supports importing Krita bundles and presets (through the Rust importer).
  */
 
 import { useState, useRef, useEffect, type FC, type ChangeEvent, type KeyboardEvent } from "react";
@@ -12,12 +12,15 @@ import {
   Settings2,
   Upload,
   RotateCcw,
+  X,
 } from "lucide-react";
 import { useStore } from "zustand";
-import { brushPresetStore, revertBrush } from "@/ui/stores/saved_brushes";
+import { brushPresetStore, importBrushFiles, revertBrush } from "@/ui/stores/saved_brushes";
+import { brushNoticeStore } from "@/ui/stores/brush_import";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { BrushStrokePreview } from "@/ui/components/BrushStrokePreview";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
+import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
 import { useTheme } from "@/ui/theme/ThemeProvider";
 import type { BrushPreset, BrushTip, GeneratedBrushTip } from "@/types/brush";
 
@@ -172,6 +175,24 @@ const BrushTipThumbnail: FC<{ tip: BrushTip }> = ({ tip }) => {
   );
 };
 
+/** A short bulleted list under a title. Shows the first few lines and a count for the rest. */
+const NoteList: FC<{ title: string; lines: readonly string[] }> = ({ title, lines }) => {
+  const shown = lines.slice(0, 5);
+  return (
+    <div className="min-w-0">
+      <p className="font-medium">{title}</p>
+      <ul className="list-disc pl-4">
+        {shown.map((line, index) => (
+          <li key={`${index}-${line}`} className="break-words min-w-0">
+            {line}
+          </li>
+        ))}
+        {lines.length > shown.length && <li>and {lines.length - shown.length} more</li>}
+      </ul>
+    </div>
+  );
+};
+
 export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
   onOpenSettings,
 }) => {
@@ -224,22 +245,23 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
   const handleFileImport = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
-
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const buffer = await file.arrayBuffer();
-
-      if (file.name.endsWith(".bundle")) {
-        await globalDrawingEngine.loadKritaBundle(buffer, file.name);
-      } else if (file.name.endsWith(".kpp")) {
-        await globalDrawingEngine.loadKritaPreset(buffer);
-      }
-    }
-
-    refreshPresets();
+    await importBrushFiles(Array.from(files));
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
+  };
+
+  const importWarnings = useStore(brushNoticeStore, (s) => s.importWarnings);
+  const loadNotice = useStore(brushNoticeStore, (s) => s.loadNotice);
+  const hasLoadNote = loadNotice !== null && (!loadNotice.engineSupported || loadNotice.ignored.length > 0);
+  const hasNotice = importWarnings.length > 0 || hasLoadNote;
+  useEffect(() => {
+    triggerNativeUiRectsSync();
+  }, [hasNotice]);
+
+  const dismissNotice = () => {
+    brushNoticeStore.getState().setImportWarnings([]);
+    brushNoticeStore.getState().setLoadNotice(null);
   };
 
   const filteredPresets = presets.filter((p) => {
@@ -314,6 +336,11 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
                         className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 shadow-xs"
                       />
                     )}
+                    {preset.engineSupported === false && (
+                      <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
+                        Coming soon
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 min-w-0 h-4 mt-0.5">
                     <span className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate min-w-0">
@@ -366,6 +393,42 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
         )}
       </div>
 
+      {/* Notes after a pick or an import: why a brush is coming soon, what was not applied, import warnings */}
+      {hasNotice && (
+        <div
+          data-native-ui="brush-notice"
+          role="status"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="mx-2.5 mb-2 max-w-full overflow-hidden rounded-lg border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-800/80 p-2 text-[11px] text-zinc-700 dark:text-zinc-200 shadow-xs"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <div className="flex flex-col gap-1 min-w-0 flex-1 max-h-40 overflow-y-auto">
+              {loadNotice !== null && !loadNotice.engineSupported && (
+                <p className="font-semibold text-amber-700 dark:text-amber-300">
+                  Coming soon: this brush&apos;s engine is not available yet. Painting stays off until you pick another brush or the eraser.
+                </p>
+              )}
+              {loadNotice !== null && loadNotice.ignored.length > 0 && (
+                <NoteList
+                  title={`Not applied from ${presets.find((p) => p.presetId === loadNotice.presetId)?.displayName ?? loadNotice.presetId}`}
+                  lines={loadNotice.ignored}
+                />
+              )}
+              {importWarnings.length > 0 && <NoteList title="Import warnings" lines={importWarnings} />}
+            </div>
+            <button
+              type="button"
+              onClick={dismissNotice}
+              title="Dismiss"
+              aria-label="Dismiss brush notes"
+              className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 dark:hover:text-zinc-200 dark:hover:bg-zinc-700/60 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Footer Bar: Import Action */}
       <div className="p-2.5 border-t border-zinc-200 dark:border-white/5 bg-zinc-50/50 dark:bg-zinc-900/40 shrink-0">
         <input
@@ -382,7 +445,7 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
           className="w-full py-2 px-3 rounded-lg flex items-center justify-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-800/60 border border-zinc-200 dark:border-white/5 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-98 transition-all cursor-pointer shadow-xs"
         >
           <Upload className="w-3.5 h-3.5 text-blue-500" />
-          <span>Import Brushes (.kpp, .bundle, .abr)</span>
+          <span>Import Brushes (.kpp, .bundle)</span>
         </button>
       </div>
     </div>

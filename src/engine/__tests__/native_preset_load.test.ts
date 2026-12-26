@@ -269,3 +269,43 @@ describe("disk preset loads through the native loader", () => {
     expect(lastConfigSent()).toMatchObject({ size_by_pressure: true });
   });
 });
+
+describe("unsupported engines block native painting until the eraser or a supported brush", () => {
+  /** The paint-block commands sent so far, in order. */
+  function paintBlocks(): boolean[] {
+    return callsTo("rust_brush_set_paint_blocked").map((args) => args.blocked as boolean);
+  }
+
+  function unsupportedPreset(presetId: string): BrushPreset {
+    return { ...diskPreset(presetId), engineSupported: false };
+  }
+
+  it("picking an unsupported brush blocks painting, and a supported brush lifts it", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(unsupportedPreset("smudge.kpp"));
+    await flush();
+    expect(paintBlocks()).toEqual([true]);
+
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    expect(paintBlocks()).toEqual([true, false]);
+  });
+
+  it("the eraser lifts the block, and the brush tool puts it back", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(unsupportedPreset("smudge.kpp"));
+    engine.setBlendMode("erase");
+    engine.setBlendMode("normal");
+    await flush();
+    expect(paintBlocks()).toEqual([true, false, true]);
+  });
+
+  it("slider changes while the eraser is active do not lift the block", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(unsupportedPreset("smudge.kpp"));
+    engine.setBlendMode("normal");
+    engine.setBrushSize(12);
+    await flush();
+    expect(paintBlocks()).toEqual([true, true]);
+  });
+});

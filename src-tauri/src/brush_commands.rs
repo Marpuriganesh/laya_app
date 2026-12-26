@@ -20,6 +20,8 @@ pub struct BrushSession {
     pub pattern_registry: PatternRegistry,
     /// NSEvent timestamp (seconds since boot) of the stroke's first event.
     pub stroke_start_timestamp: f64,
+    /// Set while the active brush uses an engine Laya cannot paint with. Native strokes are ignored.
+    pub paint_blocked: bool,
 }
 
 impl Default for BrushEngineState {
@@ -31,6 +33,7 @@ impl Default for BrushEngineState {
                 tip_registry: TipRegistry::new(),
                 pattern_registry: PatternRegistry::new(),
                 stroke_start_timestamp: 0.0,
+                paint_blocked: false,
             }),
         }
     }
@@ -70,12 +73,14 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
         (TipRegistry::new(), PatternRegistry::new())
     };
 
+    let paint_blocked = guard.as_ref().is_some_and(|s| s.paint_blocked);
     *guard = Some(BrushSession {
         stack: CompositeStack::with_background(width, height, [255, 255, 255, 255], true),
         engine: PixelBrushEngine::new(config),
         tip_registry: tips,
         pattern_registry: patterns,
         stroke_start_timestamp: 0.0,
+        paint_blocked,
     });
 }
 
@@ -112,7 +117,7 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
     out_h: *mut i32,
 ) -> bool {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
-    if let Some(session) = guard.as_mut() {
+    if let Some(session) = guard.as_mut().filter(|s| !s.paint_blocked) {
         session.stroke_start_timestamp = timestamp;
         let event = StrokeEvent::with_tilt(x, y, pressure, 0.0, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -181,7 +186,7 @@ pub extern "C" fn rust_overlay_paint_event_tilt_dirty(
     out_h: *mut i32,
 ) -> bool {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
-    if let Some(session) = guard.as_mut() {
+    if let Some(session) = guard.as_mut().filter(|s| !s.paint_blocked) {
         let time_sec = sketch_core::stroke::stroke_event_time_seconds(timestamp, session.stroke_start_timestamp);
         let event = StrokeEvent::with_tilt(x, y, pressure, time_sec, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -988,6 +993,16 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
     Ok(())
 }
 
+/// Blocks native painting while the active brush is unsupported. The TS engine sets it on every brush and tool change.
+#[tauri::command]
+pub async fn rust_brush_set_paint_blocked(blocked: bool) -> Result<(), String> {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    if let Some(session) = guard.as_mut() {
+        session.paint_blocked = blocked;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn rust_brush_set_blend_mode(mode: String) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
@@ -1232,6 +1247,25 @@ pub fn rust_brush_get_telemetry() -> Option<StrokeTelemetryDto> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stroke started now reports whether the native engine painted it. Uses the shared session, so only one test does this.
+    fn stroke_paints() -> bool {
+        let mut dirty = (0, 0, 0, 0);
+        rust_overlay_begin_stroke_dirty(10.0, 10.0, 1.0, 0.0, &mut dirty.0, &mut dirty.1, &mut dirty.2, &mut dirty.3);
+        let painted = rust_overlay_begin_stroke_dirty(12.0, 12.0, 1.0, 0.1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        rust_overlay_end_stroke();
+        painted
+    }
+
+    #[test]
+    fn paint_block_stops_native_strokes_until_it_is_cleared() {
+        rust_overlay_init(128, 128);
+        assert!(stroke_paints());
+        tauri::async_runtime::block_on(rust_brush_set_paint_blocked(true)).unwrap();
+        assert!(!stroke_paints());
+        tauri::async_runtime::block_on(rust_brush_set_paint_blocked(false)).unwrap();
+        assert!(stroke_paints());
+    }
 
     #[test]
     fn test_tip_after_clear_resets_only_predefined() {

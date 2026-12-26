@@ -36,6 +36,8 @@ interface PresetWire {
   tags: string[];
   smoothingConfig: StrokeSmoothingConfig | null;
   warning: string | null;
+  /** Read-only: the backend sets it on list and ignores it on writes. */
+  engineSupported?: boolean;
   engineParameters: BrushPreset["engineParameters"];
 }
 
@@ -71,6 +73,7 @@ function toBrushPreset(wire: PresetWire, nullSmoothingIds: Set<string>): BrushPr
     engineParameters: wire.engineParameters,
     smoothingConfig: wire.smoothingConfig ?? DEFAULT_STROKE_SMOOTHING_CONFIG,
     tags: wire.tags,
+    engineSupported: wire.engineSupported,
   };
 }
 

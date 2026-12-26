@@ -14,9 +14,6 @@ export interface IDrawingEngine {
   unmount(): void;
 
   // --- Brush Preset Management ---
-  loadKritaPreset(kppFileBuffer: ArrayBuffer): Promise<BrushPreset>;
-  loadKritaBundle(bundleFileBuffer: ArrayBuffer): Promise<readonly BrushPreset[]>;
-  loadAbrFile(abrFileBuffer: ArrayBuffer): Promise<readonly BrushPreset[]>;
   setActiveBrush(preset: BrushPreset): void;
   getActiveBrush(): BrushPreset | null;
   getLoadedPresets(): readonly BrushPreset[];

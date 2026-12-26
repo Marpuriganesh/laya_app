@@ -10,7 +10,7 @@ pub mod resources;
 pub mod settings;
 
 use brush_commands::{
-    rust_brush_clear, rust_brush_clear_dynamics, rust_brush_get_telemetry, rust_brush_load_preset, rust_brush_set_blend_mode, rust_brush_set_config,
+    rust_brush_clear, rust_brush_clear_dynamics, rust_brush_get_telemetry, rust_brush_load_preset, rust_brush_set_blend_mode, rust_brush_set_config, rust_brush_set_paint_blocked,
     rust_brush_set_dynamics_calculation_mode, rust_brush_set_dynamics_mapping, rust_brush_set_modal_open,
     rust_brush_set_moving_average_config, rust_brush_set_pan_active,
     rust_brush_set_pressure_lut, rust_brush_set_pull_string_config,
@@ -31,7 +31,7 @@ use brush_commands::{
 };
 use resources::{rust_resource_list, rust_resource_open_folder, rust_resource_read_file};
 use preset_commands::{
-    rust_preset_delete, rust_preset_import, rust_preset_list, rust_preset_overwrite, rust_preset_save_new,
+    rust_preset_delete, rust_preset_import, rust_preset_import_bytes, rust_preset_list, rust_preset_overwrite, rust_preset_save_new,
 };
 use settings::{rust_settings_load, rust_settings_save};
 
@@ -156,6 +156,7 @@ pub fn run() {
             close_window,
             rust_brush_set_config,
             rust_brush_set_blend_mode,
+            rust_brush_set_paint_blocked,
             rust_brush_set_pressure_lut,
             rust_brush_set_dynamics_mapping,
             rust_brush_set_dynamics_calculation_mode,
@@ -210,6 +211,7 @@ pub fn run() {
             rust_preset_save_new,
             rust_preset_delete,
             rust_preset_import,
+            rust_preset_import_bytes,
             // Settings Commands
             rust_settings_load,
             rust_settings_save,

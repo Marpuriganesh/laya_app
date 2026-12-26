@@ -121,6 +121,25 @@ pub fn import_file(source: &Path, targets: ImportTargets<'_>) -> Result<ImportRe
     }
 }
 
+/// Imports a file the webview sent as bytes (a picked file has no path there). The bytes go to a new
+/// folder in the system temp dir, are imported like a path, and that folder is removed again.
+/// `file_name` must be a plain name with a `.kpp` or `.bundle` extension, checked before anything is written.
+pub fn import_bytes(file_name: &str, bytes: &[u8], targets: ImportTargets<'_>) -> Result<ImportReport, ImportError> {
+    let is_plain = !file_name.is_empty() && !file_name.starts_with('.') && !file_name.contains(['/', '\\', '\0']);
+    if !is_plain || !(file_name.ends_with(PRESET_EXTENSION) || file_name.ends_with(BUNDLE_EXTENSION)) {
+        return Err(ImportError::UnsupportedFile(file_name.to_string()));
+    }
+    static STAGING_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let unique = STAGING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = std::env::temp_dir().join(format!("laya-import-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&staging)?;
+    let result = fs::write(staging.join(file_name), bytes)
+        .map_err(ImportError::from)
+        .and_then(|()| import_file(&staging.join(file_name), targets));
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
 /// Imports one preset file. Its tip and pattern are not in the file, so nothing else is copied.
 fn import_kpp(source: &Path, targets: ImportTargets<'_>) -> Result<ImportReport, ImportError> {
     let file_name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
@@ -164,8 +183,9 @@ fn import_bundle(source: &Path, targets: ImportTargets<'_>) -> Result<ImportRepo
     Ok(report)
 }
 
-/// The folder an entry belongs to and its bare file name. Entries outside the three
-/// folders, hidden names, empty names and names with NUL are ignored (`None`).
+/// The folder an entry belongs to and its bare file name. Only a file directly inside one of the three
+/// folders counts: subfolders, `..` parts, hidden names, empty names and names with NUL are ignored (`None`).
+/// Krita bundles keep their resources flat, so a resource in a subfolder is not imported.
 fn classify(entry_name: &str) -> Option<(ResourceKind, &str)> {
     let mut parts = entry_name.rsplit(['/', '\\']);
     let file_name = parts.next()?;
@@ -555,6 +575,29 @@ mod tests {
         assert_eq!(classify("brushes/a\0b.png"), None);
         assert_eq!(classify("chalk.gbr"), None);
         assert_eq!(classify("profiles/color.icc"), None);
+    }
+
+    #[test]
+    fn classify_keeps_names_with_spaces() {
+        assert_eq!(classify("brushes/My Tip.gbr"), Some((ResourceKind::Brush, "My Tip.gbr")));
+        assert_eq!(classify("paintoppresets/Soft Ink.kpp"), Some((ResourceKind::Preset, "Soft Ink.kpp")));
+    }
+
+    #[test]
+    fn import_bytes_stores_a_picked_preset_like_a_path_import() {
+        let folders = Folders::new("bytes_add");
+        let report = import_bytes("Picked.kpp", &sample(), folders.targets()).unwrap();
+        assert_eq!(names(&report.added), ["Picked.kpp"]);
+        assert_eq!(folders.file(PRESET_FOLDER, "Picked.kpp"), sample());
+    }
+
+    #[test]
+    fn import_bytes_rejects_bad_names_before_writing() {
+        let folders = Folders::new("bytes_bad_name");
+        for name in ["../Ink.kpp", "sub/Ink.kpp", ".Ink.kpp", "notes.txt", ""] {
+            assert!(matches!(import_bytes(name, &sample(), folders.targets()), Err(ImportError::UnsupportedFile(_))), "{name}");
+        }
+        assert!(folders.names_in(PRESET_FOLDER).is_empty());
     }
 
     #[test]

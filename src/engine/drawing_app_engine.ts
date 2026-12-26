@@ -11,8 +11,6 @@ import type { BlendMode, IRasterTarget } from "@/types/raster";
 import type { StrokePoint } from "@/types/stroke";
 import { Canvas2dRasterTarget } from "./raster/canvas2d_raster_target";
 import { MemoryRasterBuffer } from "./raster/memory_raster_buffer";
-import { parseKritaPreset } from "./brush/kpp_parser";
-import { parseKritaBundle } from "./brush/bundle_parser";
 import { globalRustBrushBridge, type BrushPresetLoadResult } from "./brush/rust_brush_bridge";
 import { globalWasmBrushBridge } from "./wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256, type CurvePoint } from "./math/dynamics_curve";
@@ -365,34 +363,11 @@ export class DrawingAppEngine implements IDrawingEngine {
 
   // --- Brush Preset Management ---
 
-  public async loadKritaPreset(kppFileBuffer: ArrayBuffer): Promise<BrushPreset> {
-    const rawPreset = await parseKritaPreset(kppFileBuffer);
-    const preset: BrushPreset = {
-      ...rawPreset,
-      tags: rawPreset.tags.includes("Imported") ? rawPreset.tags : [...rawPreset.tags, "Imported", "Krita"],
-    };
-    this.loadedPresets.push(preset);
-    this.setActiveBrush(preset);
-    return preset;
-  }
+  /** Receives the native loader's answer for each disk preset that was picked (`ignored`, `engineSupported`). */
+  private onNativeLoadListener: ((presetId: string, result: BrushPresetLoadResult) => void) | null = null;
 
-  public async loadKritaBundle(
-    bundleFileBuffer: ArrayBuffer,
-    bundleFileName?: string
-  ): Promise<readonly BrushPreset[]> {
-    const fallbackName = bundleFileName ? bundleFileName.replace(/\.bundle$/i, "") : "Krita Bundle";
-    const result = await parseKritaBundle(bundleFileBuffer, fallbackName);
-    for (const preset of result.presets) {
-      this.loadedPresets.push(preset);
-    }
-    if (result.presets.length > 0) {
-      this.setActiveBrush(result.presets[0]);
-    }
-    return result.presets;
-  }
-
-  public async loadAbrFile(_abrFileBuffer: ArrayBuffer): Promise<readonly BrushPreset[]> {
-    return [];
+  public setOnNativeLoadListener(listener: ((presetId: string, result: BrushPresetLoadResult) => void) | null): void {
+    this.onNativeLoadListener = listener;
   }
 
   private onPresetChangedListener: ((preset: BrushPreset) => void) | null = null;
@@ -466,6 +441,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.activatePresetNativeOwnership(targetPreset);
 
     this.syncBrushConfigToRust();
+    this.syncPaintBlock();
 
     if (this.onPresetChangedListener) {
       this.onPresetChangedListener(targetPreset);
@@ -501,6 +477,7 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (this.nativeLoadedPresetId === null) this.restoreTsBrushNative();
       return;
     }
+    if (result) this.onNativeLoadListener?.(presetId, result);
     if (!result?.engineSupported) {
       // Unsupported or failed: keep the TS brush path, as before this loader existed.
       this.nativeLoadedPresetId = null;
@@ -535,6 +512,16 @@ export class DrawingAppEngine implements IDrawingEngine {
     if (this.nativeLoadedPresetId === null) return;
     this.nativeLoadedPresetId = null;
     void globalRustBrushBridge.clearDynamics();
+  }
+
+  /**
+   * An unsupported brush blocks native painting. Only the eraser lifts the block: it is a supported tool,
+   * so the engine keeps the eraser usable. The block is not sent while this window mirrors another window.
+   */
+  private syncPaintBlock(): void {
+    if (globalRustBrushBridge.isMutedNow) return;
+    const blocked = this.activeBrush?.engineSupported === false && this.blendMode !== "erase";
+    void globalRustBrushBridge.setPaintBlocked(blocked);
   }
 
   /** Clears native dynamics and re-sends the active brush through the TS sync. */
@@ -871,6 +858,7 @@ export class DrawingAppEngine implements IDrawingEngine {
   public setBlendMode(mode: BlendMode): void {
     this.blendMode = mode;
     this.syncBrushConfigToRust();
+    this.syncPaintBlock();
   }
 
   public getBlendMode(): BlendMode {

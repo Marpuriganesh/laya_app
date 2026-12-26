@@ -6,7 +6,7 @@ import {
   type FC,
   type PointerEvent,
 } from "react";
-import { FolderDown, Plus, Minus, Maximize2 } from "lucide-react";
+import { Plus, Minus, Maximize2 } from "lucide-react";
 import type { DocumentConfiguration } from "@/types/document";
 import type { ActiveTool, CanvasTransform, SoftProofMode } from "@/types/ui";
 import { getCssFilterForSoftProof } from "@/engine/color/soft_proofing";
@@ -87,7 +87,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const [isPanning, setIsPanning] = useState(false);
   const [isSpaceDown, setIsSpaceDown] = useState(false);
   const panStartRef = useRef({ x: 0, y: 0 });
-  const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isScrubbingZoom, setIsScrubbingZoom] = useState(false);
   const scrubbyZoomStateRef = useRef<{
     startX: number;
@@ -879,57 +878,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     }
   };
 
-  // --- Drag & Drop (.bundle and .kpp import) ---
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.dataTransfer) {
-      e.dataTransfer.dropEffect = "copy";
-    }
-    setIsDraggingOver(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    setIsDraggingOver(false);
-  };
-
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDraggingOver(false);
-
-    const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) return;
-
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const lowerName = file.name.toLowerCase();
-      if (lowerName.endsWith(".bundle") || lowerName.endsWith(".zip")) {
-        try {
-          const buffer = await file.arrayBuffer();
-          const imported = await globalDrawingEngine.loadKritaBundle(buffer, file.name);
-          if (imported.length > 0) {
-            globalDrawingEngine.setActiveBrush(imported[0]);
-          }
-        } catch (err) {
-          console.error("Failed to load dropped bundle:", err);
-        }
-      } else if (lowerName.endsWith(".kpp") || lowerName.endsWith(".png")) {
-        try {
-          const buffer = await file.arrayBuffer();
-          const imported = await globalDrawingEngine.loadKritaPreset(buffer);
-          globalDrawingEngine.setActiveBrush(imported);
-        } catch (err) {
-          console.error("Failed to load dropped preset:", err);
-        }
-      }
-    }
-  };
-
   // Cursor styling based on active mode
   const getContainerCursorClass = () => {
     if (isScrubbingZoom) return "cursor-col-resize";
@@ -958,9 +906,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         if (e.button === 1) e.preventDefault();
       }}
       onDoubleClick={() => fitToScreen()}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
       className={`flex-1 w-full h-full relative overflow-hidden ${
         isMacNativeOverlay ? "bg-transparent" : "bg-zinc-200 dark:bg-[#1e1e22]"
       } select-none touch-none ${getContainerCursorClass()}`}
@@ -979,15 +924,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           </filter>
         </defs>
       </svg>
-      {/* Drag & Drop Visual Overlay Feedback */}
-      {isDraggingOver && (
-        <div className="absolute inset-0 bg-sky-950/70 backdrop-blur-xs z-50 flex flex-col items-center justify-center p-6 text-center border-2 border-dashed border-sky-400 rounded-lg pointer-events-none">
-          <FolderDown className="w-12 h-12 text-sky-400 mb-3 animate-bounce" />
-          <p className="text-base font-medium text-sky-100">Drop Krita .bundle or .kpp</p>
-          <p className="text-xs text-sky-300/80 mt-1">Instant load and activate brush preset</p>
-        </div>
-      )}
-
       {/* Pan & Zoom Container — direct DOM rAF transform for 120fps hardware feel */}
       <div
         ref={wrapperRef}

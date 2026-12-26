@@ -245,6 +245,16 @@ export class RustBrushBridge {
     }
   }
 
+  /** Blocks or unblocks native strokes. Set while the active brush's engine is unsupported. */
+  public async setPaintBlocked(blocked: boolean): Promise<void> {
+    if (!(await this.checkAvailability()) || !this.invokeFn) return;
+    try {
+      await this.invokeFn("rust_brush_set_paint_blocked", { blocked });
+    } catch (err) {
+      console.warn("Failed to set paint block in Rust:", err);
+    }
+  }
+
   public async setBrushBlendMode(mode: string): Promise<void> {
     if (!(await this.checkAvailability()) || !this.invokeFn) return;
     try {

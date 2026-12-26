@@ -262,4 +262,6 @@ export interface BrushPreset {
   readonly engineParameters: BrushEngineParameters;
   readonly smoothingConfig: StrokeSmoothingConfig;
   readonly tags: readonly string[];
+  /** False when the brush's engine cannot be painted with yet ("Coming soon"). Missing means supported. */
+  readonly engineSupported?: boolean;
 }

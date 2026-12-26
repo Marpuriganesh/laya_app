@@ -68,6 +68,15 @@ pub async fn rust_preset_import(app: tauri::AppHandle, path: String) -> Result<I
     preset_import::import_file(Path::new(&path), targets).map_err(|error| error.to_string())
 }
 
+/// Imports a `.kpp` or `.bundle` the webview read as bytes (picked files have no path there).
+#[tauri::command]
+pub async fn rust_preset_import_bytes(app: tauri::AppHandle, file_name: String, bytes: Vec<u8>) -> Result<ImportReport, String> {
+    let (presets, brushes) = preset_dirs(&app)?;
+    let patterns = resources::get_resources_root(&app).join("patterns");
+    let targets = ImportTargets { presets: &presets, brushes: &brushes, patterns: &patterns };
+    preset_import::import_bytes(&file_name, &bytes, targets).map_err(|error| error.to_string())
+}
+
 /// Width of the predefined tip image, or `None` for other tip shapes and unreadable files.
 pub(crate) fn predefined_tip_width(brushes_dir: &Path, shape: Option<&TipShape>) -> Option<u32> {
     let Some(TipShape::Predefined { filename, .. }) = shape else {

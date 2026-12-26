@@ -10,6 +10,12 @@ import { followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } 
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
 import { useBrushStore } from "@/ui/stores/brush_store";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
+import {
+  brushNoticeStore,
+  importBrushFiles as importFiles,
+  importBrushPaths as importPaths,
+  isBrushFileName,
+} from "@/ui/stores/brush_import";
 
 const STARTUP_PRESET_ID = "studio_pen.kpp";
 
@@ -24,9 +30,44 @@ function isDetachedWindow(): boolean {
   return new URLSearchParams(window.location.search).has("detached");
 }
 
+/** Lists the library from disk, selects `selectId` and makes it the engine's active brush. */
+async function reloadLibrary(selectId: string): Promise<void> {
+  await brushPresetStore.getState().load();
+  brushPresetStore.getState().select(selectId);
+  const { saved } = brushPresetStore.getState();
+  globalDrawingEngine.useSavedPresets(Object.values(saved), selectId);
+  useBrushStore.getState().bumpBrushSettingsRevision();
+}
+
+/** Imports picked brush files (bytes). The library reloads and selects the first imported brush. */
+export function importBrushFiles(files: readonly File[]): Promise<void> {
+  return importFiles(files, reloadLibrary);
+}
+
+/** Imports brush files by path. Dropped files come this way. */
+export function importBrushPaths(paths: readonly string[]): Promise<void> {
+  return importPaths(paths, reloadLibrary);
+}
+
+/** Dropped .kpp, .bundle or .abr files are imported. Other dropped files are ignored. Main window only. */
+async function listenForBrushDrops(): Promise<void> {
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  await getCurrentWebview().onDragDropEvent((event) => {
+    if (event.payload.type !== "drop") return;
+    const brushPaths = event.payload.paths.filter(isBrushFileName);
+    if (brushPaths.length > 0) void importBrushPaths(brushPaths);
+  });
+}
+
 async function loadIntoEngine(): Promise<void> {
   const { isTauri } = await import("@tauri-apps/api/core");
   if (!isTauri()) return;
+  globalDrawingEngine.setOnNativeLoadListener((presetId, result) => {
+    brushNoticeStore.getState().setLoadNotice({ presetId, engineSupported: result.engineSupported, ignored: result.ignored });
+  });
+  if (!isDetachedWindow()) {
+    listenForBrushDrops().catch((err) => console.warn("Brush drop listener unavailable:", err));
+  }
   try {
     await brushPresetStore.getState().load();
     brushPresetStore.getState().select(STARTUP_PRESET_ID);

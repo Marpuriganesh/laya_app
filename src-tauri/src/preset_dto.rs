@@ -38,6 +38,9 @@ pub struct PresetDto {
     /// `laya_smoothing` parsed as JSON; `null` when absent or not JSON.
     pub smoothing_config: Option<serde_json::Value>,
     pub warning: Option<String>,
+    /// False when the preset's engine cannot be painted with yet. The library shows it as coming soon.
+    #[serde(skip_deserializing)]
+    pub engine_supported: bool,
     pub engine_parameters: EngineParametersDto,
 }
 
@@ -108,6 +111,7 @@ pub fn preset_dto(id: &str, settings: &KppSettings, thumbnail: Vec<u8>, tip_widt
         tags: split_tags(settings.laya_tags.as_deref()),
         smoothing_config: settings.laya_smoothing.as_deref().and_then(|text| serde_json::from_str(text).ok()),
         warning: join_warnings(tip.warning.clone(), paintop_warning(&settings.paintop_id)),
+        engine_supported: settings.paintop_id == PAINTOP_PIXEL,
         engine_parameters: engine_parameters(settings, &tip),
     }
 }
