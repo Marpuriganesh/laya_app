@@ -175,24 +175,6 @@ const BrushTipThumbnail: FC<{ tip: BrushTip }> = ({ tip }) => {
   );
 };
 
-/** A short bulleted list under a title. Shows the first few lines and a count for the rest. */
-const NoteList: FC<{ title: string; lines: readonly string[] }> = ({ title, lines }) => {
-  const shown = lines.slice(0, 5);
-  return (
-    <div className="min-w-0">
-      <p className="font-medium">{title}</p>
-      <ul className="list-disc pl-4">
-        {shown.map((line, index) => (
-          <li key={`${index}-${line}`} className="break-words min-w-0">
-            {line}
-          </li>
-        ))}
-        {lines.length > shown.length && <li>and {lines.length - shown.length} more</li>}
-      </ul>
-    </div>
-  );
-};
-
 export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
   onOpenSettings,
 }) => {
@@ -251,16 +233,16 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
     }
   };
 
-  const importWarnings = useStore(brushNoticeStore, (s) => s.importWarnings);
+  const importError = useStore(brushNoticeStore, (s) => s.importError);
   const loadNotice = useStore(brushNoticeStore, (s) => s.loadNotice);
-  const hasLoadNote = loadNotice !== null && (!loadNotice.engineSupported || loadNotice.ignored.length > 0);
-  const hasNotice = importWarnings.length > 0 || hasLoadNote;
+  const hasComingSoon = loadNotice !== null && !loadNotice.engineSupported;
+  const hasNotice = importError !== null || hasComingSoon;
   useEffect(() => {
     triggerNativeUiRectsSync();
   }, [hasNotice]);
 
   const dismissNotice = () => {
-    brushNoticeStore.getState().setImportWarnings([]);
+    brushNoticeStore.getState().setImportError(null);
     brushNoticeStore.getState().setLoadNotice(null);
   };
 
@@ -393,7 +375,7 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
         )}
       </div>
 
-      {/* Notes after a pick or an import: why a brush is coming soon, what was not applied, import warnings */}
+      {/* Notes after a pick or an import: why a brush is coming soon, or why an import failed */}
       {hasNotice && (
         <div
           data-native-ui="brush-notice"
@@ -403,18 +385,12 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
         >
           <div className="flex items-start gap-2 min-w-0">
             <div className="flex flex-col gap-1 min-w-0 flex-1 max-h-40 overflow-y-auto">
-              {loadNotice !== null && !loadNotice.engineSupported && (
+              {hasComingSoon && (
                 <p className="font-semibold text-amber-700 dark:text-amber-300">
                   Coming soon: this brush&apos;s engine is not available yet. Painting stays off until you pick another brush or the eraser.
                 </p>
               )}
-              {loadNotice !== null && loadNotice.ignored.length > 0 && (
-                <NoteList
-                  title={`Not applied from ${presets.find((p) => p.presetId === loadNotice.presetId)?.displayName ?? loadNotice.presetId}`}
-                  lines={loadNotice.ignored}
-                />
-              )}
-              {importWarnings.length > 0 && <NoteList title="Import warnings" lines={importWarnings} />}
+              {importError !== null && <p className="font-medium text-red-700 dark:text-red-300 break-words min-w-0">{importError}</p>}
             </div>
             <button
               type="button"

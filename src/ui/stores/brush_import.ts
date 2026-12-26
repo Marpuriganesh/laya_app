@@ -1,7 +1,7 @@
 /**
  * Brush import flow. Picked files are sent as bytes, dropped files as paths. Both go to the Rust importer,
  * which copies them into the app folders (never overwriting). The library then reloads from disk and
- * selects the first imported brush. Warnings and the native loader's notes go to `brushNoticeStore`.
+ * selects the first imported brush. Failures with nothing imported go to `brushNoticeStore.importError`.
  */
 
 import { createStore } from "zustand/vanilla";
@@ -26,16 +26,17 @@ export interface BrushLoadNotice {
 }
 
 export interface BrushNoticeState {
-  importWarnings: string[];
+  /** Short error shown only when an import brought in nothing. Warnings are never shown in the UI. */
+  importError: string | null;
   loadNotice: BrushLoadNotice | null;
-  setImportWarnings(lines: string[]): void;
+  setImportError(message: string | null): void;
   setLoadNotice(notice: BrushLoadNotice | null): void;
 }
 
 export const brushNoticeStore = createStore<BrushNoticeState>()((set) => ({
-  importWarnings: [],
+  importError: null,
   loadNotice: null,
-  setImportWarnings: (lines) => set({ importWarnings: lines }),
+  setImportError: (message) => set({ importError: message }),
   setLoadNotice: (notice) => set({ loadNotice: notice }),
 }));
 
@@ -72,23 +73,33 @@ export function firstImportedPresetId(reports: readonly ImportReportWire[]): str
   return null;
 }
 
+/**
+ * The error to show, or null. Only a failed import with nothing imported is an error;
+ * report warnings and partial failures are not shown.
+ */
+export function importErrorFor(reports: readonly ImportReportWire[], failures: readonly string[]): string | null {
+  if (failures.length === 0) return null;
+  const somethingImported = reports.some((report) => report.added.length > 0 || report.skipped.length > 0);
+  if (somethingImported) return null;
+  const more = failures.length > 1 ? ` (+${failures.length - 1} more)` : "";
+  return `Import failed: ${failures[0]}${more}`;
+}
+
 async function importSources(
   sources: readonly ImportSource[],
   reloadLibrary: (selectId: string) => Promise<void>,
 ): Promise<void> {
-  const warnings: string[] = [];
+  const failures: string[] = [];
   const reports: ImportReportWire[] = [];
   for (const source of sources) {
     if (source.name.toLowerCase().endsWith(".abr")) {
-      warnings.push(`${source.name}: ${ABR_MESSAGE}`);
+      failures.push(`${source.name}: ${ABR_MESSAGE}`);
       continue;
     }
     try {
-      const report = await source.run();
-      reports.push(report);
-      warnings.push(...report.warnings.map((warning) => `${warning.source}: ${warning.message}`));
+      reports.push(await source.run());
     } catch (err) {
-      warnings.push(`${source.name}: ${String(err)}`);
+      failures.push(`${source.name}: ${String(err)}`);
     }
   }
   const selectId = firstImportedPresetId(reports);
@@ -96,10 +107,10 @@ async function importSources(
     try {
       await reloadLibrary(selectId);
     } catch (err) {
-      warnings.push(`Library could not reload: ${String(err)}`);
+      console.warn("Brush library could not reload:", err);
     }
   }
-  brushNoticeStore.getState().setImportWarnings(warnings);
+  brushNoticeStore.getState().setImportError(importErrorFor(reports, failures));
 }
 
 /** Imports files the webview picked. Their bytes are sent; the webview has no path for them. */
