@@ -43,6 +43,10 @@ export interface BrushPresetLoadResult {
   softness: number;
   spacing: number;
   dynamicsCurves: PresetCurveDto[];
+  /** Krita auto spacing flag; `spacing` is then the coefficient. Absent on older engine builds. */
+  autoSpacing?: boolean;
+  fixedSpacing?: number;
+  autoSpacingCoeff?: number;
 }
 
 export interface ResourceItemDto {
@@ -217,6 +221,16 @@ export class RustBrushBridge {
       });
     } catch (err) {
       console.warn("Failed to sync moving average config to Rust:", err);
+    }
+  }
+
+  /** Changes only the native spacing and its auto flag. Ownership of the loaded preset is kept. */
+  public async setSpacing(spacing: number, autoSpacing: boolean): Promise<void> {
+    if (!(await this.checkAvailability()) || !this.invokeFn) return;
+    try {
+      await this.invokeFn("rust_brush_set_spacing", { spacing, autoSpacing });
+    } catch (err) {
+      console.warn("Failed to set spacing in Rust:", err);
     }
   }
 

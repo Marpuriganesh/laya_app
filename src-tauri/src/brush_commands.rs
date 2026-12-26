@@ -10,6 +10,7 @@ use crate::{preset_store, resources};
 /// Default artwork size: A4 portrait at 300 DPI. Mirrors DEFAULT_ARTWORK_* in src/types/document.ts.
 const DEFAULT_ARTWORK_WIDTH: u32 = 2480;
 const DEFAULT_ARTWORK_HEIGHT: u32 = 3508;
+use sketch_core::brush::kpp::SpacingPair;
 use sketch_core::brush::preset_files;
 use std::sync::Mutex;
 
@@ -1246,6 +1247,12 @@ pub struct BrushPresetLoadDto {
     pub spacing: f32,
     /// The preset's Krita sensor curves, so the Studio shows what the engine holds.
     pub dynamics_curves: Vec<PresetCurveDto>,
+    /// Whether `spacing` is Krita's auto coefficient (`useAutoSpacing`).
+    pub auto_spacing: bool,
+    /// The fixed `spacing` the file stores, whether or not it is in use.
+    pub fixed_spacing: f32,
+    /// The `autoSpacingCoeff` the file stores, whether or not it is in use.
+    pub auto_spacing_coeff: f32,
 }
 
 /// One Krita sensor curve for the Studio. `param` is the engine parameter (`size`, `opacity`, ...), and
@@ -1307,7 +1314,7 @@ pub async fn rust_brush_load_preset(app: tauri::AppHandle, preset_id: String) ->
             Err(error) => eprintln!("brush recorder: preset not captured: {error}"),
         }
     }
-    let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored, &loaded.dynamics_curves);
+    let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored, &loaded.dynamics_curves, loaded.spacing_pair);
     if loaded.engine_supported {
         install_engine_config(loaded.config)?;
     }
@@ -1331,7 +1338,7 @@ fn install_engine_config(config: BrushConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<String>, curves: &[SensorCurve]) -> BrushPresetLoadDto {
+fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<String>, curves: &[SensorCurve], spacing_pair: SpacingPair) -> BrushPresetLoadDto {
     BrushPresetLoadDto {
         engine_supported,
         ignored,
@@ -1341,7 +1348,32 @@ fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<St
         softness: config.softness,
         spacing: config.spacing,
         dynamics_curves: studio_curves(curves),
+        auto_spacing: config.auto_spacing,
+        fixed_spacing: spacing_pair.fixed,
+        auto_spacing_coeff: spacing_pair.auto_coeff,
     }
+}
+
+/// Krita's range for both spacing values (`KisSpacingSelectionWidget`): 0.01 to 10.
+pub const KRITA_SPACING_RANGE: (f32, f32) = (0.01, 10.0);
+
+/// Sets the step the engine uses: `spacing`, or the auto coefficient when `auto_spacing` is on.
+/// Only these two fields change. A value that is not finite keeps the current spacing.
+fn apply_spacing(config: &mut BrushConfig, spacing: f32, auto_spacing: bool) {
+    if spacing.is_finite() {
+        config.spacing = spacing.clamp(KRITA_SPACING_RANGE.0, KRITA_SPACING_RANGE.1);
+    }
+    config.auto_spacing = auto_spacing;
+}
+
+/// Changes only the native spacing and the auto flag. Ownership and every other field stay as they are.
+#[tauri::command]
+pub async fn rust_brush_set_spacing(spacing: f32, auto_spacing: bool) -> Result<(), String> {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    if let Some(session) = guard.as_mut() {
+        apply_spacing(&mut session.engine.config, spacing, auto_spacing);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1407,8 +1439,34 @@ mod tests {
     #[test]
     fn test_load_result_dto_reports_engine_values() {
         let config = BrushConfig { diameter: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, ..BrushConfig::default() };
-        let dto = load_result_dto(&config, false, vec!["note".into()], &[]);
-        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, dynamics_curves: Vec::new() });
+        let pair = SpacingPair { fixed: 0.4, auto_coeff: 2.5 };
+        let dto = load_result_dto(&config, false, vec!["note".into()], &[], pair);
+        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, dynamics_curves: Vec::new(), auto_spacing: false, fixed_spacing: 0.4, auto_spacing_coeff: 2.5 });
+    }
+
+    #[test]
+    fn apply_spacing_changes_only_spacing_and_the_auto_flag() {
+        let mut config = BrushConfig { diameter: 9.0, spacing: 0.2, auto_spacing: false, ..BrushConfig::default() };
+        apply_spacing(&mut config, 1.5, true);
+        assert_eq!((config.spacing, config.auto_spacing, config.diameter), (1.5, true, 9.0));
+    }
+
+    #[test]
+    fn apply_spacing_clamps_zero_negative_and_huge_values() {
+        let mut config = BrushConfig::default();
+        apply_spacing(&mut config, 0.0, false);
+        assert_eq!(config.spacing, KRITA_SPACING_RANGE.0);
+        apply_spacing(&mut config, -3.0, false);
+        assert_eq!(config.spacing, KRITA_SPACING_RANGE.0);
+        apply_spacing(&mut config, 99.0, true);
+        assert_eq!(config.spacing, KRITA_SPACING_RANGE.1);
+    }
+
+    #[test]
+    fn apply_spacing_ignores_non_finite_values() {
+        let mut config = BrushConfig { spacing: 0.3, ..BrushConfig::default() };
+        apply_spacing(&mut config, f32::NAN, false);
+        assert_eq!(config.spacing, 0.3);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use super::dynamics::{
     BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, PropertyDynamicsConfig,
     SensorDynamicsMapping, SensorType,
 };
-use super::kpp::{CurveOption, KppSettings, OptionKind, Texture, Tip, TipShape};
+use super::kpp::{CurveOption, KppSettings, OptionKind, SpacingPair, Texture, Tip, TipShape};
 use super::krita_mask::AutoMaskShape;
 use super::resource::{parse_gbr, parse_pat};
 use super::tip::{BrushTipType, PredefinedTipData};
@@ -66,6 +66,8 @@ pub struct LoadedBrush {
     pub ignored: Vec<String>,
     /// The Krita sensor curves behind `config.dynamics`, as the file wrote them, for the Studio to show.
     pub dynamics_curves: Vec<SensorCurve>,
+    /// Both spacing values the tip stores. `config.spacing` is the one in use.
+    pub spacing_pair: SpacingPair,
 }
 
 /// One Krita sensor curve of a dynamics option. `param` is the engine parameter name (`size`, `opacity`, ...).
@@ -94,7 +96,7 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     config.dynamics = dynamics;
     config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), &mut ignored);
     note_unapplied(settings, &mut ignored);
-    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves }
+    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves, spacing_pair: SpacingPair::default() }
 }
 
 fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush {
@@ -104,6 +106,7 @@ fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush
         config: base.clone(),
         ignored: vec![format!("engine {} is not supported; kept the current brush", settings.paintop_id)],
         dynamics_curves: Vec::new(),
+        spacing_pair: SpacingPair::default(),
     }
 }
 

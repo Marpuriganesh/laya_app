@@ -512,6 +512,9 @@ export class DrawingAppEngine implements IDrawingEngine {
       baseFlow: result.flow,
       softness: result.softness,
       spacingFraction: result.spacing,
+      autoSpacing: result.autoSpacing ?? false,
+      fixedSpacingFraction: result.fixedSpacing ?? result.spacing,
+      autoSpacingCoeff: result.autoSpacingCoeff ?? result.spacing,
     });
     this.adoptNativeDynamics(result.dynamicsCurves);
     this.syncBrushConfigToRust();
@@ -653,6 +656,7 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (typeof updates.baseFlow === "number") this.brushFlow = updates.baseFlow;
       if (typeof updates.baseSizePx === "number") this.brushSize = updates.baseSizePx;
       if (typeof updates.baseOpacity === "number") this.brushOpacity = updates.baseOpacity;
+      if (this.nativeLoadedPresetId !== null) this.pushNativeSpacingIfChanged(currentParams, updatedParams);
       if (updates.sizeDynamics !== undefined) {
         this.sizeByPressure = updates.sizeDynamics ? updates.sizeDynamics.isEnabled : false;
       }
@@ -694,6 +698,15 @@ export class DrawingAppEngine implements IDrawingEngine {
 
       this.syncBrushConfigToRust();
     }
+  }
+
+  /** Sends a changed spacing or auto flag to the native engine. Dabs keep their ownership; nothing else is sent. */
+  private pushNativeSpacingIfChanged(before: PixelBrushParameters, after: PixelBrushParameters): void {
+    if (globalRustBrushBridge.isMutedNow) return;
+    const spacingChanged = before.spacingFraction !== after.spacingFraction;
+    const autoChanged = (before.autoSpacing ?? false) !== (after.autoSpacing ?? false);
+    if (!spacingChanged && !autoChanged) return;
+    void globalRustBrushBridge.setSpacing(after.spacingFraction, after.autoSpacing ?? false);
   }
 
   public getActiveBrush(): BrushPreset | null {
@@ -1037,7 +1050,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     return this.brushSoftness;
   }
   public setBrushSpacing(spacingFraction: number): void {
-    this.brushSpacing = Math.max(0.01, Math.min(2.0, spacingFraction));
+    this.brushSpacing = Math.max(0.01, Math.min(10.0, spacingFraction));
     this.syncActivePresetEngineParams({ spacingFraction: this.brushSpacing });
     this.syncBrushConfigToRust();
   }

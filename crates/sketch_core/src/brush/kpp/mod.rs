@@ -14,7 +14,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{CurveOption, KppSettings, OptionKind, Sensor, Texture, Tip, TipShape};
+pub use settings::{CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 
 /// Why a `.kpp` could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +57,14 @@ impl KppDocument {
     /// The preset XML. Bytes that are not UTF-8 appear as private-use characters.
     pub fn xml(&self) -> &str {
         &self.xml
+    }
+
+    /// Both spacing values of the tip, whichever one is in use.
+    pub fn spacing_pair(&self) -> SpacingPair {
+        match splice::parse_xml(&self.xml) {
+            Ok(document) => read::read_spacing_pair(&document),
+            Err(_) => SpacingPair::default(),
+        }
     }
 
     /// The settings this app understands.

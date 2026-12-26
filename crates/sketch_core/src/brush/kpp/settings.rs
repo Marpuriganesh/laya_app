@@ -1,5 +1,22 @@
 //! The part of a Krita preset that this app understands, in Krita's units.
 
+/// The two spacing values a tip keeps. Krita steps by `fixed` when `useAutoSpacing` is off, and by `auto_coeff`
+/// (times the dab size) when it is on. The one not in use is kept so the Studio can show it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpacingPair {
+    /// `spacing`: fraction of the dab size.
+    pub fixed: f32,
+    /// `autoSpacingCoeff`: multiplier of the dab size for Krita's auto spacing.
+    pub auto_coeff: f32,
+}
+
+/// Krita's own defaults for a tip that stores neither value.
+impl Default for SpacingPair {
+    fn default() -> Self {
+        Self { fixed: 0.1, auto_coeff: 1.0 }
+    }
+}
+
 /// Settings read from, and written to, a preset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KppSettings {

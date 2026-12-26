@@ -1,6 +1,6 @@
 //! Preset XML -> [`KppSettings`].
 
-use super::settings::{CurveOption, KppSettings, OptionKind, Sensor, Texture, Tip, TipShape};
+use super::settings::{CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 use super::splice::{param_text, parse_xml};
 use super::text::display;
 use roxmltree::{Document, Node};
@@ -73,6 +73,18 @@ fn read_tip(definition: &str) -> Option<Tip> {
         density: attribute(brush, "density", 1.0).clamp(0.0, 1.0),
         randomness: attribute(brush, "randomness", 0.0).clamp(0.0, 1.0),
     })
+}
+
+/// Reads `spacing` and `autoSpacingCoeff` from the tip definition. A missing value keeps Krita's default.
+pub(super) fn read_spacing_pair(document: &Document) -> SpacingPair {
+    let defaults = SpacingPair::default();
+    let Some(text) = param_text(document, "brush_definition") else { return defaults };
+    let Ok(definition) = parse_xml(&text) else { return defaults };
+    let brush = definition.root_element();
+    SpacingPair {
+        fixed: attribute(brush, "spacing", defaults.fixed).max(0.0),
+        auto_coeff: attribute(brush, "autoSpacingCoeff", defaults.auto_coeff).max(0.0),
+    }
 }
 
 /// Spacing as a fraction of the dab size. With `useAutoSpacing="1"` Krita ignores `spacing` and

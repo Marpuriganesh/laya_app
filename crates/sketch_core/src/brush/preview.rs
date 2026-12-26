@@ -114,7 +114,7 @@ mod tests {
     fn loaded_with_diameter(diameter: f32, engine_supported: bool) -> LoadedBrush {
         let mut config = BrushConfig::native_app_default();
         config.diameter = diameter;
-        LoadedBrush { paintop_id: "pixelbrush".into(), engine_supported, config, ignored: Vec::new(), dynamics_curves: Vec::new() }
+        LoadedBrush { paintop_id: "pixelbrush".into(), engine_supported, config, ignored: Vec::new(), dynamics_curves: Vec::new(), spacing_pair: Default::default() }
     }
 
     fn ink_pixel_count(pixels: &[u8]) -> usize {

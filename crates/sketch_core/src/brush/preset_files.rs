@@ -72,12 +72,15 @@ pub fn load_brush_from_files(
     base: &BrushConfig,
 ) -> Result<LoadedBrush, PresetFileError> {
     let bytes = fs::read(kpp_path)?;
-    let settings = KppDocument::parse(&bytes)?.settings()?;
+    let document = KppDocument::parse(&bytes)?;
+    let settings = document.settings()?;
     let assets = BrushAssets {
         tip: find_tip_asset(&settings, brushes_dir),
         pattern: find_pattern_asset(&settings, patterns_dir),
     };
-    Ok(load_brush(&settings, base, &assets))
+    let mut loaded = load_brush(&settings, base, &assets);
+    loaded.spacing_pair = document.spacing_pair();
+    Ok(loaded)
 }
 
 fn find_tip_asset(settings: &KppSettings, brushes_dir: &Path) -> Option<AssetFile> {

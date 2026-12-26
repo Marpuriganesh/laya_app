@@ -202,7 +202,12 @@ export interface MultiDynamicsConfig {
 export interface PixelBrushParameters {
   readonly engineId: "pixelbrush";
   readonly brushTip: BrushTip;
-  readonly spacingFraction: number;       // Dab spacing as fraction of diameter (e.g. 0.1 = 10%)
+  readonly spacingFraction: number;       // Dab spacing as fraction of diameter (e.g. 0.1 = 10%). With autoSpacing: the coefficient
+  /** Krita auto spacing (`useAutoSpacing`) of a .kpp tip: `spacingFraction` is then the auto coefficient. */
+  readonly autoSpacing?: boolean;
+  /** The fixed spacing and auto coefficient a .kpp stores. Only the one in use is `spacingFraction`. */
+  readonly fixedSpacingFraction?: number;
+  readonly autoSpacingCoeff?: number;
   readonly baseOpacity: number;           // 0.0 to 1.0
   readonly baseFlow: number;              // 0.0 to 1.0
   readonly baseSizePx: number;            // Nominal brush diameter in pixels

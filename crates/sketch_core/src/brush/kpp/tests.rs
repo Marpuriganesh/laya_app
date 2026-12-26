@@ -372,3 +372,24 @@ fn tip_from(brush: &str) -> Tip {
     let xml = format!("<Preset name=\"T\" paintopid=\"paintbrush\"><param name=\"brush_definition\" type=\"string\"><![CDATA[{brush}]]></param></Preset>");
     KppDocument::parse(&kpp(b"zTXt", &xml)).unwrap().settings().unwrap().tip.unwrap()
 }
+
+/// Reads both spacing values from a preset whose `brush_definition` has the given `<Brush>` attributes.
+fn spacing_pair_for(brush_attributes: &str) -> SpacingPair {
+    let xml = format!(
+        "<Preset name=\"T\" paintopid=\"paintbrush\"><param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" {brush_attributes}><MaskGenerator diameter=\"3\" ratio=\"1\" hfade=\"1\" vfade=\"1\" spikes=\"2\"/></Brush>]]></param></Preset>"
+    );
+    KppDocument::parse(&kpp(b"zTXt", xml)).unwrap().spacing_pair()
+}
+
+#[test]
+fn spacing_pair_keeps_both_values_whichever_is_in_use() {
+    assert_eq!(spacing_pair_for("useAutoSpacing=\"1\" autoSpacingCoeff=\"2.5\" spacing=\"0.3\""), SpacingPair { fixed: 0.3, auto_coeff: 2.5 });
+    assert_eq!(spacing_pair_for("useAutoSpacing=\"0\" autoSpacingCoeff=\"2.5\" spacing=\"0.3\""), SpacingPair { fixed: 0.3, auto_coeff: 2.5 });
+}
+
+#[test]
+fn spacing_pair_missing_or_negative_values_fall_back_or_clamp_to_zero() {
+    assert_eq!(spacing_pair_for("useAutoSpacing=\"1\""), SpacingPair::default());
+    assert_eq!(spacing_pair_for("spacing=\"-2\" autoSpacingCoeff=\"-1\"").fixed, 0.0);
+    assert_eq!(spacing_pair_for("spacing=\"-2\" autoSpacingCoeff=\"-1\"").auto_coeff, 0.0);
+}
