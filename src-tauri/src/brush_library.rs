@@ -201,6 +201,11 @@ pub fn set_stabilizer(state: &mut LibraryState, preset_id: &str, stabilizer: ser
     Ok(())
 }
 
+/// Forgets the stabilizer of `preset_id`, so the brush falls back to the one in its file.
+pub fn clear_stabilizer(state: &mut LibraryState, preset_id: &str) {
+    state.stabilizers.remove(preset_id);
+}
+
 /// Sets whether `preset_id` is starred.
 pub fn set_favourite(state: &mut LibraryState, preset_id: &str, favourite: bool) {
     if favourite {
@@ -259,6 +264,17 @@ pub async fn rust_brush_library_set_stabilizer(app: tauri::AppHandle, id: String
     preset_store::validate_id(&id).map_err(|error| error.to_string())?;
     let root = resources::get_resources_root(&app);
     update(&root, |state| set_stabilizer(state, &id, stabilizer)).map(dto)
+}
+
+#[tauri::command]
+pub async fn rust_brush_library_clear_stabilizer(app: tauri::AppHandle, id: String) -> Result<LibraryDto, String> {
+    preset_store::validate_id(&id).map_err(|error| error.to_string())?;
+    let root = resources::get_resources_root(&app);
+    update(&root, |state| {
+        clear_stabilizer(state, &id);
+        Ok(())
+    })
+    .map(dto)
 }
 
 #[tauri::command]
@@ -494,6 +510,17 @@ mod tests {
         assert!(set_stabilizer(&mut state, "Ink.kpp", serde_json::json!(null)).is_err());
         assert!(set_stabilizer(&mut state, "Ink.kpp", serde_json::json!(3)).is_err());
         assert_eq!(state.stabilizers["Ink.kpp"]["mode"], "none");
+    }
+
+    #[test]
+    fn clearing_a_stabilizer_forgets_only_that_brush() {
+        let mut state = LibraryState::default();
+        set_stabilizer(&mut state, "Ink.kpp", serde_json::json!({ "mode": "streamline" })).unwrap();
+        set_stabilizer(&mut state, "Pen.kpp", serde_json::json!({ "mode": "none" })).unwrap();
+        clear_stabilizer(&mut state, "Ink.kpp");
+        clear_stabilizer(&mut state, "Missing.kpp");
+        assert!(!state.stabilizers.contains_key("Ink.kpp"));
+        assert!(state.stabilizers.contains_key("Pen.kpp"));
     }
 
     #[test]

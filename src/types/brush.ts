@@ -272,3 +272,23 @@ export interface BrushPreset {
   /** False when the brush's engine cannot be painted with yet ("Coming soon"). Missing means supported. */
   readonly engineSupported?: boolean;
 }
+
+/**
+ * Makes the stabilizer flags agree with its selected mode: only that mode's `enabled` is true.
+ * The mode is the source of truth, because the UI and the engine both show one stabilizer at a time.
+ */
+export function normalizeStabilizerConfig(config: StrokeSmoothingConfig): StrokeSmoothingConfig {
+  return {
+    ...config,
+    movingAverage: {
+      ...DEFAULT_MOVING_AVERAGE_CONFIG,
+      ...config.movingAverage,
+      enabled: config.mode === "movingAverage",
+    },
+    pullString: {
+      ...DEFAULT_PULL_STRING_CONFIG,
+      ...config.pullString,
+      enabled: config.mode === "streamline",
+    },
+  };
+}

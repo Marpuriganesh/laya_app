@@ -5,7 +5,7 @@
  */
 
 import type { BrushPreset, MultiDynamicsConfig, PixelBrushParameters, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
-import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG } from "@/types/brush";
+import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG, normalizeStabilizerConfig } from "@/types/brush";
 import type { IDrawingEngine } from "@/types/engine";
 import { DEFAULT_ARTWORK_HEIGHT, DEFAULT_ARTWORK_WIDTH } from "@/types/document";
 import type { BlendMode, IRasterTarget } from "@/types/raster";
@@ -333,7 +333,7 @@ export class DrawingAppEngine implements IDrawingEngine {
   private pullStringConfig: PullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
   /** Stabilizer the user set, per brush id. Restored from the library file at startup, then kept in session. */
   private rememberedStabilizers = new Map<string, StrokeSmoothingConfig>();
-  private onStabilizerChangedListener: ((presetId: string, config: StrokeSmoothingConfig) => void) | null = null;
+  private onStabilizerChangedListener: ((presetId: string, config: StrokeSmoothingConfig | null) => void) | null = null;
 
   /** Disk preset whose tip, dynamics and texture the native loader owns. Null when the TS sync owns them. */
   private nativeLoadedPresetId: string | null = null;
@@ -589,14 +589,30 @@ export class DrawingAppEngine implements IDrawingEngine {
   }
 
   /** Receives every stabilizer the user sets, so it can be saved for that brush. */
-  public setOnStabilizerChangedListener(listener: ((presetId: string, config: StrokeSmoothingConfig) => void) | null): void {
+  public setOnStabilizerChangedListener(listener: ((presetId: string, config: StrokeSmoothingConfig | null) => void) | null): void {
     this.onStabilizerChangedListener = listener;
+  }
+
+  /**
+   * Sets the remembered stabilizer of one brush, or forgets it with `null` so the brush falls back to its file.
+   * The listener is told either way, so the library file follows.
+   */
+  public setRememberedStabilizer(presetId: string, config: StrokeSmoothingConfig | null): void {
+    if (config === null) {
+      if (!this.rememberedStabilizers.delete(presetId)) return;
+      this.onStabilizerChangedListener?.(presetId, null);
+    } else {
+      const normalized = normalizeStabilizerConfig(config);
+      this.rememberedStabilizers.set(presetId, normalized);
+      this.onStabilizerChangedListener?.(presetId, normalized);
+    }
+    if (this.activeBrush?.presetId === presetId) this.applyPresetSmoothing(this.activeBrush);
   }
 
   /** Loads the stabilizers saved for each brush. A stabilizer set in this session wins over the saved one. */
   public setRememberedStabilizers(record: Readonly<Record<string, StrokeSmoothingConfig>>): void {
     for (const [presetId, config] of Object.entries(record)) {
-      if (!this.rememberedStabilizers.has(presetId)) this.rememberedStabilizers.set(presetId, config);
+      if (!this.rememberedStabilizers.has(presetId)) this.rememberedStabilizers.set(presetId, normalizeStabilizerConfig(config));
     }
     if (this.activeBrush) this.applyPresetSmoothing(this.activeBrush);
   }
@@ -607,32 +623,21 @@ export class DrawingAppEngine implements IDrawingEngine {
    */
   private applyPresetSmoothing(preset: BrushPreset): void {
     const remembered = this.rememberedStabilizers.get(preset.presetId);
-    const saved = remembered ?? (hasUserSavedSmoothing(preset.smoothingConfig) ? preset.smoothingConfig : null);
-    if (saved === null) {
+    const savedRaw = remembered ?? (hasUserSavedSmoothing(preset.smoothingConfig) ? preset.smoothingConfig : null);
+    if (savedRaw === null) {
       this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
       this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
       return;
     }
 
-    if (saved.movingAverage) {
-      // Defaults first: presets saved before `windowMs` existed don't have it.
-      this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG, ...saved.movingAverage };
-    } else {
-      this.movingAverageConfig = {
-        enabled: saved.mode === "movingAverage",
-        windowMs: saved.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs,
-        velocityMultiplier: 1.5,
-      };
-    }
-
-    if (saved.pullString) {
-      this.pullStringConfig = { ...saved.pullString };
-    } else {
-      this.pullStringConfig = {
-        ...DEFAULT_PULL_STRING_CONFIG,
-        enabled: saved.mode === "streamline",
-      };
-    }
+    // Only the selected mode is enabled, so a stored entry with both flags on still runs one stabilizer.
+    const saved = normalizeStabilizerConfig(savedRaw);
+    this.movingAverageConfig = {
+      ...DEFAULT_MOVING_AVERAGE_CONFIG,
+      ...(savedRaw.movingAverage ?? { windowMs: savedRaw.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs }),
+      enabled: saved.movingAverage?.enabled ?? false,
+    };
+    this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG, ...saved.pullString, enabled: saved.pullString?.enabled ?? false };
   }
 
   public updateActivePreset(
@@ -1004,24 +1009,36 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.onStabilizerChangedListener?.(this.activeBrush.presetId, config);
   }
 
+  /** Turning moving average on turns pull string off: only one stabilizer runs at a time. */
   public setMovingAverageConfig(config: MovingAverageConfig): void {
     this.movingAverageConfig = config;
-    this.syncActivePresetSmoothing({ movingAverage: config });
+    if (config.enabled && this.pullStringConfig.enabled) {
+      this.pullStringConfig = { ...this.pullStringConfig, enabled: false };
+    }
+    this.syncActivePresetSmoothing({ movingAverage: config, pullString: this.pullStringConfig });
     this.rememberActiveStabilizer();
     globalWasmBrushBridge.setMovingAverageConfig(config);
     void globalRustBrushBridge.setMovingAverageConfig(config);
+    globalWasmBrushBridge.setPullStringConfig(this.pullStringConfig);
+    void globalRustBrushBridge.setPullStringConfig(this.pullStringConfig);
   }
 
   public getMovingAverageConfig(): MovingAverageConfig {
     return this.movingAverageConfig;
   }
 
+  /** Turning pull string on turns moving average off: only one stabilizer runs at a time. */
   public setPullStringConfig(config: PullStringConfig): void {
     this.pullStringConfig = config;
-    this.syncActivePresetSmoothing({ pullString: config });
+    if (config.enabled && this.movingAverageConfig.enabled) {
+      this.movingAverageConfig = { ...this.movingAverageConfig, enabled: false };
+    }
+    this.syncActivePresetSmoothing({ movingAverage: this.movingAverageConfig, pullString: config });
     this.rememberActiveStabilizer();
     globalWasmBrushBridge.setPullStringConfig(config);
     void globalRustBrushBridge.setPullStringConfig(config);
+    globalWasmBrushBridge.setMovingAverageConfig(this.movingAverageConfig);
+    void globalRustBrushBridge.setMovingAverageConfig(this.movingAverageConfig);
   }
 
   public getPullStringConfig(): PullStringConfig {

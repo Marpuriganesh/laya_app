@@ -92,7 +92,10 @@ async function loadIntoEngine(): Promise<void> {
     brushNoticeStore.getState().setLoadNotice({ presetId, engineSupported: result.engineSupported, ignored: result.ignored });
   });
   globalDrawingEngine.setOnStabilizerChangedListener((presetId, stabilizer) => {
-    brushLibraryStore.getState().setStabilizer(presetId, stabilizer).catch((err) => console.warn("Stabilizer not saved:", err));
+    const write = stabilizer === null
+      ? brushLibraryStore.getState().clearStabilizer(presetId)
+      : brushLibraryStore.getState().setStabilizer(presetId, stabilizer);
+    write.catch((err) => console.warn("Stabilizer not saved:", err));
   });
   if (!isDetachedWindow()) {
     listenForBrushDrops().catch((err) => console.warn("Brush drop listener unavailable:", err));

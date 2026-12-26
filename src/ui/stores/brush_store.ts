@@ -137,6 +137,14 @@ function saveCustomPresetsToDisk(presets: BrushPreset[]): void {
   }
 }
 
+/** The stabilizers as the engine holds them now. Falls back to the store's own copy outside a live engine. */
+function readBackStabilizers(): Pick<BrushSubsystemState, "movingAverageConfig" | "pullStringConfig"> {
+  return {
+    movingAverageConfig: globalDrawingEngine.getMovingAverageConfig?.() ?? DEFAULT_MOVING_AVERAGE_CONFIG,
+    pullStringConfig: globalDrawingEngine.getPullStringConfig?.() ?? DEFAULT_PULL_STRING_CONFIG,
+  };
+}
+
 export const useBrushStore = create<BrushSubsystemState>((set, get) => ({
   activePresetId: "default-studio-pen",
   brushSize: 32,
@@ -228,20 +236,17 @@ export const useBrushStore = create<BrushSubsystemState>((set, get) => ({
   bumpBrushSettingsRevision: () =>
     set((state) => ({ brushSettingsRevision: state.brushSettingsRevision + 1 })),
 
+  // The engine turns the other stabilizer off when one is enabled, so both are read back to show what runs.
   setMovingAverageConfig: (config: Partial<MovingAverageConfig>) => {
-    set((state) => {
-      const updated: MovingAverageConfig = { ...state.movingAverageConfig, ...config };
-      globalDrawingEngine.setMovingAverageConfig?.(updated);
-      return { movingAverageConfig: updated };
-    });
+    const updated: MovingAverageConfig = { ...get().movingAverageConfig, ...config };
+    globalDrawingEngine.setMovingAverageConfig?.(updated);
+    set(readBackStabilizers());
   },
 
   setPullStringConfig: (config: Partial<PullStringConfig>) => {
-    set((state) => {
-      const updated: PullStringConfig = { ...state.pullStringConfig, ...config };
-      globalDrawingEngine.setPullStringConfig?.(updated);
-      return { pullStringConfig: updated };
-    });
+    const updated: PullStringConfig = { ...get().pullStringConfig, ...config };
+    globalDrawingEngine.setPullStringConfig?.(updated);
+    set(readBackStabilizers());
   },
 
   setGlobalPressureCurve: (points: CurvePoint[]) => {

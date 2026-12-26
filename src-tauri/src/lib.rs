@@ -39,7 +39,7 @@ use preset_commands::{
 use settings::{rust_settings_load, rust_settings_save};
 use brush_library::{
     rust_brush_library_remove_bundle, rust_brush_library_set_collapsed, rust_brush_library_set_favourite, rust_brush_library_set_stabilizer,
-    rust_brush_library_state,
+    rust_brush_library_clear_stabilizer, rust_brush_library_state,
 };
 use brush_preview::rust_brush_preview;
 
@@ -230,6 +230,7 @@ pub fn run() {
             rust_brush_library_state,
             rust_brush_library_set_favourite,
             rust_brush_library_set_stabilizer,
+            rust_brush_library_clear_stabilizer,
             rust_brush_library_set_collapsed,
             rust_brush_library_remove_bundle,
             rust_brush_preview,

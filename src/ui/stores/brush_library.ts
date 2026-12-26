@@ -35,6 +35,7 @@ export interface BrushLibraryState extends BrushLibraryWire {
   setCollapsed(folderId: string, collapsed: boolean): Promise<void>;
   removeBundle(folderId: string): Promise<void>;
   setStabilizer(presetId: string, stabilizer: StrokeSmoothingConfig): Promise<void>;
+  clearStabilizer(presetId: string): Promise<void>;
   setError(message: string | null): void;
 }
 
@@ -92,6 +93,9 @@ export function createBrushLibraryStore(invoke: LibraryInvokeFn) {
     },
     async setStabilizer(presetId, stabilizer) {
       await run("rust_brush_library_set_stabilizer", { id: presetId, stabilizer });
+    },
+    async clearStabilizer(presetId) {
+      await run("rust_brush_library_clear_stabilizer", { id: presetId });
     },
     setError(message) {
       set({ error: message });

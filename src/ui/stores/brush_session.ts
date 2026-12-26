@@ -3,7 +3,7 @@
  * Every control already edits the engine's copy, so the store only has to follow it.
  */
 
-import type { BrushPreset } from "@/types/brush";
+import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
 import { selectFileVersion, type createBrushPresetStore } from "@/ui/stores/brush_preset_store";
 
 type PresetStore = ReturnType<typeof createBrushPresetStore>;
@@ -11,6 +11,7 @@ type PresetStore = ReturnType<typeof createBrushPresetStore>;
 export interface BrushEngine {
   getActiveBrush(): BrushPreset | null;
   replacePreset(preset: BrushPreset): void;
+  setRememberedStabilizer(presetId: string, config: StrokeSmoothingConfig | null): void;
 }
 
 /** Records the engine's active brush, so it counts as modified when it differs from its file. */
@@ -38,8 +39,11 @@ export function adoptLoadedBrush(store: PresetStore, engine: BrushEngine, preset
   if (brush && brush.presetId === presetId) store.getState().adoptLoaded(brush);
 }
 
+/** Reset: back to the file's brush, and its remembered stabilizer is forgotten (the file's applies again). */
 export function revertActiveBrush(store: PresetStore, engine: BrushEngine): void {
+  const activeId = store.getState().activePresetId;
   store.getState().reload();
+  if (activeId !== null) engine.setRememberedStabilizer(activeId, null);
   restoreSaved(store, engine);
 }
 
@@ -52,9 +56,14 @@ export async function saveNewActiveBrush(
   engine: BrushEngine & { useSavedPresets(saved: readonly BrushPreset[], activeId: string | null): void },
   name: string,
 ): Promise<string> {
+  const originalId = store.getState().activePresetId;
+  const tweakedStabilizer = engine.getActiveBrush()?.smoothingConfig ?? null;
   await store.getState().saveNew(name);
   const { activePresetId, saved } = store.getState();
   if (activePresetId === null) throw new Error("Saved brush has no id");
+  // The tweak moves to the new brush; the original goes back to its file's stabilizer.
+  if (originalId !== null) engine.setRememberedStabilizer(originalId, null);
+  if (tweakedStabilizer !== null) engine.setRememberedStabilizer(activePresetId, tweakedStabilizer);
   engine.useSavedPresets(Object.values(saved), activePresetId);
   return activePresetId;
 }

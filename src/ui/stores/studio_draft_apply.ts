@@ -3,7 +3,7 @@
  * Used by the studio's own "Done" and by the main window when a detached studio sends its draft.
  */
 
-import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
+import { normalizeStabilizerConfig, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
@@ -48,17 +48,15 @@ function applyEngineParams(draftPreset: BrushPreset, draftSmoothing: StrokeSmoot
 
 /** Pushes the draft's stroke smoothing and pressure curve into the engine and the stores. */
 function applySmoothingAndCurve(
-  draftSmoothing: StrokeSmoothingConfig,
+  draftSmoothingRaw: StrokeSmoothingConfig,
   draftPressureCurve: CurvePoint[]
 ): void {
-  if (draftSmoothing.movingAverage) {
-    globalDrawingEngine.setMovingAverageConfig?.(draftSmoothing.movingAverage);
-    useBrushStore.getState().setMovingAverageConfig(draftSmoothing.movingAverage);
-  }
-  if (draftSmoothing.pullString) {
-    globalDrawingEngine.setPullStringConfig?.(draftSmoothing.pullString);
-    useBrushStore.getState().setPullStringConfig(draftSmoothing.pullString);
-  }
+  // Only the draft's selected mode is enabled. Moving average goes first so pull string can then take over.
+  const draftSmoothing = normalizeStabilizerConfig(draftSmoothingRaw);
+  globalDrawingEngine.setMovingAverageConfig?.(draftSmoothing.movingAverage!);
+  useBrushStore.getState().setMovingAverageConfig(draftSmoothing.movingAverage!);
+  globalDrawingEngine.setPullStringConfig?.(draftSmoothing.pullString!);
+  useBrushStore.getState().setPullStringConfig(draftSmoothing.pullString!);
   if (draftPressureCurve.length >= 2) {
     globalDrawingEngine.setPressureCurve?.(draftPressureCurve);
     useBrushStore.getState().setGlobalPressureCurve(draftPressureCurve);

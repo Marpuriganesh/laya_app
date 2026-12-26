@@ -11,7 +11,7 @@ const brushB: BrushPreset = { ...studioPen, presetId: "b.kpp", smoothingConfig: 
 function engineRecording(saved: Record<string, StrokeSmoothingConfig>): DrawingAppEngine {
   const engine = new DrawingAppEngine(16, 16);
   engine.setOnStabilizerChangedListener((presetId, config) => {
-    saved[presetId] = config;
+    if (config !== null) saved[presetId] = config;
   });
   return engine;
 }
