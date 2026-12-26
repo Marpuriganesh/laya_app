@@ -22,6 +22,12 @@ const MAX_DIAMETER_FRACTION: f32 = 0.55;
 const MIN_DIAMETER: f32 = 1.0;
 /// Pressure at the two ends of the stroke. The middle reaches 1.0.
 const TAPER_MIN_PRESSURE: f32 = 0.15;
+/// Eraser backdrop: a solid band wide enough to show both edges left by the eraser's cut.
+/// Its diameter is the largest of: `BAND_MIN_FRACTION` of the height, `BAND_OVER_ERASER` times the eraser,
+/// then capped at `BAND_MAX_FRACTION` of the height.
+const BAND_MIN_FRACTION: f32 = 0.4;
+const BAND_OVER_ERASER: f32 = 2.0;
+const BAND_MAX_FRACTION: f32 = 0.8;
 
 /// RGBA8 pixels of the preview on a transparent background, `width * height * 4` bytes.
 /// Empty when either side is zero. Pixels without ink have alpha 0. An unsupported engine gives a blank strip.
@@ -31,10 +37,32 @@ pub fn render_preview(loaded: &LoadedBrush, width: u32, height: u32) -> Vec<u8> 
     }
     let mut stack = CompositeStack::with_background(width, height, [0, 0, 0, 0], false);
     if loaded.engine_supported {
-        let mut engine = PixelBrushEngine::new(fitted_config(&loaded.config, height));
-        paint_s_curve(&mut engine, &mut stack, width, height);
+        let fitted = fitted_config(&loaded.config, height);
+        // An eraser on a transparent canvas would erase nothing, so it first gets a solid band to cut into.
+        if fitted.is_erase {
+            paint_s_curve(&mut PixelBrushEngine::new(eraser_backdrop_config(&fitted, height)), &mut stack, width, height);
+        }
+        paint_s_curve(&mut PixelBrushEngine::new(fitted), &mut stack, width, height);
     }
     stack.get_display_pixels().to_vec()
+}
+
+/// A plain solid ink band for the eraser preview to cut through. Same shape of path, no dynamics or texture,
+/// so the cut edges are easy to see. Diameter follows the `BAND_*` constants.
+pub fn eraser_backdrop_config(eraser: &BrushConfig, height: u32) -> BrushConfig {
+    let h = height as f32;
+    let diameter = (h * BAND_MIN_FRACTION).max(eraser.diameter * BAND_OVER_ERASER).min(h * BAND_MAX_FRACTION);
+    BrushConfig {
+        diameter: diameter.max(MIN_DIAMETER),
+        is_erase: false,
+        blend_mode: crate::brush::ColorBlendMode::Normal,
+        color: BrushConfig::native_app_default().color,
+        texture: None,
+        texture_by_pressure: false,
+        pressure_lut: None,
+        dynamics: crate::brush::dynamics::BrushDynamicsConfig::default(),
+        ..BrushConfig::native_app_default()
+    }
 }
 
 /// The brush config with its diameter limited to `MAX_DIAMETER_FRACTION` of `height`, never below `MIN_DIAMETER`.
@@ -167,6 +195,31 @@ mod tests {
         assert!(start_x < end_x);
         let (_, quarter_y) = s_curve_point(0.25, 200, 50);
         assert!(quarter_y < 25.0, "the wave should rise above the centre line first");
+    }
+
+    #[test]
+    fn eraser_preview_cuts_through_a_visible_band() {
+        let mut eraser = loaded_with_diameter(6.0, true);
+        eraser.config.is_erase = true;
+        let erased = render_preview(&eraser, 120, 48);
+        let band = BrushConfig { is_erase: false, ..eraser.config.clone() };
+        let band_only = render_preview(&LoadedBrush { config: eraser_backdrop_config(&band, 48), ..eraser.clone() }, 120, 48);
+        assert!(ink_pixel_count(&erased) > 0, "eraser preview must leave ink on both sides of the cut");
+        assert!(ink_pixel_count(&erased) < ink_pixel_count(&band_only), "the cut must remove some of the band");
+    }
+
+    #[test]
+    fn eraser_backdrop_is_solid_and_wider_than_the_eraser() {
+        let eraser = BrushConfig { diameter: 10.0, is_erase: true, ..BrushConfig::native_app_default() };
+        let band = eraser_backdrop_config(&eraser, 40);
+        assert!(!band.is_erase);
+        assert_eq!(band.blend_mode, crate::brush::ColorBlendMode::Normal);
+        assert!(band.texture.is_none());
+        assert!((band.diameter - 20.0).abs() < 1e-4, "2x the eraser, above the 0.4 height minimum");
+        let huge = BrushConfig { diameter: 500.0, ..eraser.clone() };
+        assert!((eraser_backdrop_config(&huge, 40).diameter - 32.0).abs() < 1e-4, "capped at 0.8 of height");
+        let tiny = BrushConfig { diameter: 0.0, ..eraser.clone() };
+        assert!((eraser_backdrop_config(&tiny, 40).diameter - 16.0).abs() < 1e-4, "minimum 0.4 of height");
     }
 
     #[test]
