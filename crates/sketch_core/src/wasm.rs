@@ -346,7 +346,7 @@ impl WasmBrushEngine {
         let existing_texture_by_pressure = self.engine.config.texture_by_pressure;
         let existing_dynamics = self.engine.config.dynamics.clone();
 
-        self.engine.config = BrushConfig {
+        self.engine.config = BrushConfig { auto_spacing: false,
             diameter,
             spacing,
             softness,

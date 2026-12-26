@@ -61,6 +61,9 @@ pub struct PixelBrushEngine {
     pub alpha_locked: bool,
     pub active_vector_events: Vec<StrokeEvent>,
     pub current_velocity: f32,
+    /// Canvas pixels per window point under the current view. Velocity is measured in window points, so
+    /// the size and velocity sensors do not depend on zoom (Krita measures speed in view pixels).
+    pub canvas_px_per_point: f32,
     pub total_distance: f32,
     pub current_stroke_direction: f32,
     pub initial_stroke_direction: f32,
@@ -91,6 +94,7 @@ impl PixelBrushEngine {
             alpha_locked: false,
             active_vector_events: Vec::with_capacity(512),
             current_velocity: 0.0,
+            canvas_px_per_point: 1.0,
             total_distance: 0.0,
             current_stroke_direction: 0.0,
             initial_stroke_direction: 0.0,
@@ -102,6 +106,11 @@ impl PixelBrushEngine {
             stroke_seed: 0,
             dab_counter: Cell::new(0),
         }
+    }
+
+    /// Sets the zoom used for velocity: canvas pixels per window point. A non-finite or non-positive value means 1.0.
+    pub fn set_canvas_px_per_point(&mut self, canvas_px_per_point: f32) {
+        self.canvas_px_per_point = if canvas_px_per_point.is_finite() && canvas_px_per_point > 0.0 { canvas_px_per_point } else { 1.0 };
     }
 
     /// Sets the seed for fuzzy sensors. Call before `begin_stroke`; the seed applies to the next stroke.
@@ -191,7 +200,9 @@ impl PixelBrushEngine {
                     self.has_initial_direction = true;
                 }
             }
-            ((dist / dt).min(5000.0), dist)
+            // Velocity in window points per second: canvas distance divided by the zoom, so a fixed hand speed
+            // gives the same velocity at every zoom level.
+            ((dist / self.canvas_px_per_point / dt).min(5000.0), dist)
         } else {
             (0.0, 0.0)
         };
@@ -524,8 +535,16 @@ impl PixelBrushEngine {
         } else {
             config.spacing
         };
+        let step = if config.auto_spacing { Self::krita_auto_step(base_diameter, spacing_factor) } else { base_diameter * spacing_factor };
         // Krita `MIN_DISTANCE_SPACING`: spacing never drops below half a pixel.
-        (base_diameter * spacing_factor).max(MIN_DAB_SPACING_PX)
+        step.max(MIN_DAB_SPACING_PX)
+    }
+
+    /// Krita `calcAutoSpacing` (kis_paintop_utils.h): the step is `coeff * dab size` below 1 px, and
+    /// `coeff * sqrt(dab size)` from 1 px up. The square root keeps large dabs from getting sparse.
+    pub fn krita_auto_step(diameter: f32, coeff: f32) -> f32 {
+        let size = diameter.max(0.0);
+        coeff * if size < 1.0 { size } else { size.sqrt() }
     }
 
     /// Paints a single circular dab at the given event coordinates.
@@ -767,6 +786,29 @@ mod tests {
     }
 
     #[test]
+    fn krita_auto_step_is_linear_below_one_pixel_and_sqrt_above() {
+        // Krita: coeff * size below 1 px, coeff * sqrt(size) from 1 px up.
+        assert!((PixelBrushEngine::krita_auto_step(0.5, 0.8) - 0.4).abs() < 1e-6);
+        assert!((PixelBrushEngine::krita_auto_step(1.0, 0.8) - 0.8).abs() < 1e-6);
+        assert!((PixelBrushEngine::krita_auto_step(4.0, 0.8) - 1.6).abs() < 1e-6);
+        // Zero and negative sizes give a zero step, which the 0.5 px floor then raises.
+        assert_eq!(PixelBrushEngine::krita_auto_step(0.0, 0.8), 0.0);
+        assert_eq!(PixelBrushEngine::krita_auto_step(-3.0, 0.8), 0.0);
+        // A zero coefficient gives no step; the floor still applies in compute_step_distance_impl.
+        assert_eq!(PixelBrushEngine::krita_auto_step(4.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn auto_spacing_step_uses_krita_formula_and_keeps_the_floor() {
+        let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
+        let auto = BrushConfig { diameter: 4.0, spacing: 0.8, auto_spacing: true, size_by_pressure: false, ..BrushConfig::default() };
+        let step = PixelBrushEngine::compute_step_distance_impl(&event, &auto, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(1, 0));
+        assert!((step - 1.6).abs() < 1e-6, "0.8 * sqrt(4) = 1.6, not 0.8 * 4 = 3.2; got {step}");
+        let tiny = BrushConfig { diameter: 0.2, spacing: 0.1, auto_spacing: true, size_by_pressure: false, ..BrushConfig::default() };
+        assert_eq!(PixelBrushEngine::compute_step_distance_impl(&event, &tiny, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(1, 0)), 0.5);
+    }
+
+    #[test]
     fn test_native_stamp_uses_aspect_ratio_unrotated() {
         // Radius 10, aspect 0.25 → half-height 2.5 px. A probe 6 px up/down is outside, 6 px left/right is inside.
         assert_eq!(stamp_probe(0.25, 0.0, 0, 6), 255, "vertical probe should miss a flat tip");
@@ -855,6 +897,47 @@ mod tests {
         engine.paint_to(StrokeEvent::new(200.0, 32.0, 0.5, 0.5), &mut canvas);
         engine.finish_stroke(&mut canvas);
         engine.take_dab_log().iter().map(|dab| dab.diameter).collect()
+    }
+
+    /// Diameters of a stroke drawn at the same window-point speed. Canvas points are window points times `zoom`.
+    fn velocity_stroke_diameters(zoom: f32) -> Vec<f32> {
+        use crate::brush::dynamics::DynamicsCurve;
+        let mut config = dab_log_test_engine().config;
+        config.dynamics.set_sensor_mapping("size", SensorType::Velocity, true, 0.0, 1.0, DynamicsCurve::linear());
+        let mut engine = PixelBrushEngine::new(config);
+        engine.set_canvas_px_per_point(zoom);
+        let mut canvas = CanvasView::new(4096, 512);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(10.0 * zoom, 32.0 * zoom, 0.5, 0.0), &mut canvas);
+        engine.paint_to(StrokeEvent::new(200.0 * zoom, 32.0 * zoom, 0.5, 0.5), &mut canvas);
+        engine.finish_stroke(&mut canvas);
+        engine.take_dab_log().iter().map(|dab| dab.diameter).collect()
+    }
+
+    #[test]
+    fn velocity_sensor_does_not_change_with_zoom() {
+        // The same hand speed in window points must give the same dab sizes at every zoom.
+        let at_fit = velocity_stroke_diameters(1.0);
+        let zoomed_in = velocity_stroke_diameters(4.0);
+        // Dab spacing is in canvas pixels, so zoom 4 stamps more dabs over the same window distance.
+        // The segment has one velocity, so every dab after the first has the same diameter at each zoom.
+        assert!(at_fit.len() > 10 && zoomed_in.len() > at_fit.len(), "a 190 pt stroke stamps many dabs");
+        let fit_size = at_fit[at_fit.len() - 1];
+        let zoomed_size = zoomed_in[zoomed_in.len() - 1];
+        assert!((fit_size - zoomed_size).abs() < 1e-4, "diameter {fit_size} at zoom 1 vs {zoomed_size} at zoom 4");
+        assert!(zoomed_in[1..].iter().all(|d| (d - zoomed_size).abs() < 1e-4));
+    }
+
+    #[test]
+    fn canvas_px_per_point_falls_back_to_one_for_bad_values() {
+        let mut engine = dab_log_test_engine();
+        for bad in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            engine.set_canvas_px_per_point(3.0);
+            engine.set_canvas_px_per_point(bad);
+            assert_eq!(engine.canvas_px_per_point, 1.0, "input {bad}");
+        }
+        engine.set_canvas_px_per_point(0.25);
+        assert_eq!(engine.canvas_px_per_point, 0.25);
     }
 
     #[test]

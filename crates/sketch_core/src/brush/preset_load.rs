@@ -110,6 +110,7 @@ fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush
 /// Copies `base` and clears every field the preset describes, so nothing leaks from the previous brush.
 fn reset_preset_fields(base: &BrushConfig) -> BrushConfig {
     BrushConfig {
+        auto_spacing: false,
         size_by_pressure: false,
         opacity_by_pressure: false,
         texture_by_pressure: false,
@@ -145,6 +146,7 @@ fn apply_tip(tip: Option<&Tip>, asset: Option<&AssetFile>, config: &mut BrushCon
     let Some(tip) = tip else {
         return round_fallback(config, 0.0, FALLBACK_SPACING, "no brush tip; shown as round", ignored);
     };
+    config.auto_spacing = tip.auto_spacing;
     match &tip.shape {
         TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias, .. } => {
             apply_auto_tip(tip, (*diameter, *ratio, *hfade, *vfade), mask_id, *antialias, config, ignored)
@@ -863,6 +865,20 @@ mod tests {
             assert_close(loaded.config.diameter, FALLBACK_DIAMETER);
             assert!(loaded.ignored[0].contains(expected), "{name}: {:?}", loaded.ignored);
         }
+    }
+
+    #[test]
+    fn use_auto_spacing_comes_from_the_tip_and_is_reset_on_the_next_load() {
+        // `spacing` holds autoSpacingCoeff when useAutoSpacing is set; the engine must know to use the Krita step.
+        let mut auto = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.8, 0.0)));
+        auto.tip.as_mut().unwrap().auto_spacing = true;
+        let config = load(&auto).config;
+        assert!(config.auto_spacing);
+        assert_close(config.spacing, 0.8);
+        let fixed = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.2, 0.0)));
+        let stale = BrushConfig { auto_spacing: true, ..BrushConfig::default() };
+        let loaded = load_brush(&fixed, &stale, &BrushAssets::default()).config;
+        assert!(!loaded.auto_spacing, "a fixed-spacing preset loaded after an auto one must not keep the auto step");
     }
 
     #[test]

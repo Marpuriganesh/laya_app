@@ -71,6 +71,8 @@ static NATIVE_EVENT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let config = guard.as_ref().map(|s| s.engine.config.clone()).unwrap_or_else(BrushConfig::native_app_default);
+    // A new canvas keeps the zoom the artboard last reported, so velocity does not jump back to 1.0.
+    let canvas_px_per_point = guard.as_ref().map_or(1.0, |s| s.engine.canvas_px_per_point);
 
     let (tips, patterns) = if let Some(s) = guard.as_ref() {
         (s.tip_registry.clone(), s.pattern_registry.clone())
@@ -79,9 +81,11 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     };
 
     let paint_blocked = guard.as_ref().is_some_and(|s| s.paint_blocked);
+    let mut engine = PixelBrushEngine::new(config);
+    engine.set_canvas_px_per_point(canvas_px_per_point);
     *guard = Some(BrushSession {
         stack: CompositeStack::with_background(width, height, [255, 255, 255, 255], true),
-        engine: PixelBrushEngine::new(config),
+        engine,
         tip_registry: tips,
         pattern_registry: patterns,
         stroke_start_timestamp: 0.0,
@@ -428,6 +432,10 @@ pub async fn rust_set_ui_blocking_rects(rects: Vec<[f32; 4]>) -> Result<(), Stri
 #[tauri::command]
 pub async fn rust_update_artboard_rect(x: f32, y: f32, width: f32, height: f32) -> Result<(), String> {
     crate::brush_record::note_artboard(x, y, width, height);
+    // Zoom changes how many canvas pixels one window point covers. Velocity must follow it.
+    if let Some(session) = GLOBAL_SESSION.lock().unwrap().as_mut() {
+        session.engine.set_canvas_px_per_point(session.stack.width as f32 / width);
+    }
     #[cfg(target_os = "macos")]
     unsafe {
         update_canvas_artboard_rect(x, y, width, height);
@@ -964,6 +972,8 @@ impl From<BrushConfigDto> for BrushConfig {
         Self {
             diameter: dto.diameter,
             spacing: dto.spacing,
+            // The DTO has no auto flag. The write in `rust_brush_set_config` keeps the preset's value.
+            auto_spacing: false,
             softness: dto.softness,
             color: dto.color,
             opacity: dto.opacity,
@@ -1015,6 +1025,8 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let existing_dynamics = session.engine.config.dynamics.clone();
         let existing_painting_mode = session.engine.config.painting_mode;
         let existing_auto_mask = session.engine.config.auto_mask;
+        // The DTO's `spacing` is the coefficient when the loaded tip uses auto spacing; the flag comes from the preset.
+        let existing_auto_spacing = session.engine.config.auto_spacing;
         let preserve_blend_mode = config.blend_mode.is_none() && !config.is_erase;
         let existing_size_by_pressure = session.engine.config.size_by_pressure;
         let existing_opacity_by_pressure = session.engine.config.opacity_by_pressure;
@@ -1031,6 +1043,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         new_config.dynamics = existing_dynamics;
         new_config.painting_mode = existing_painting_mode;
         new_config.auto_mask = existing_auto_mask;
+        new_config.auto_spacing = existing_auto_spacing;
         new_config.size_by_pressure = size_by_pressure.unwrap_or(existing_size_by_pressure);
         new_config.opacity_by_pressure = opacity_by_pressure.unwrap_or(existing_opacity_by_pressure);
 

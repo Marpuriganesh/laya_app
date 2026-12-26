@@ -14,6 +14,9 @@ pub struct BrushConfig {
     pub diameter: f32,
     /// Distance between sequential dabs as a fraction of brush diameter (e.g. 0.15 = 15%).
     pub spacing: f32,
+    /// Krita `useAutoSpacing`: `spacing` is then `autoSpacingCoeff`, and the step uses the Krita auto formula
+    /// (see `PixelBrushEngine::krita_auto_step`) instead of `diameter * spacing`.
+    pub auto_spacing: bool,
     /// Softness factor [0.0..1.0]. 0.0 is a crisp hard circle, 1.0 is maximum radial fade.
     pub softness: f32,
     /// Stroke color as RGBA8 [R, G, B, A].
@@ -59,6 +62,7 @@ impl BrushConfig {
         Self {
             diameter: 32.0,
             spacing: 0.08,
+            auto_spacing: false,
             softness: 0.45,
             color: [24, 24, 27, 255],
             opacity: 1.0,
@@ -86,6 +90,7 @@ impl Default for BrushConfig {
         Self {
             diameter: 40.0,
             spacing: 0.15,
+            auto_spacing: false,
             softness: 0.5,
             color: [25, 45, 120, 255],
             opacity: 1.0,

@@ -196,6 +196,7 @@ fn replay_snapshot(folder: &Path, recording: &SnapshotRecording) -> Result<Repla
         let stroke_file = snapshot_stroke_file(recording, stroke, &config);
         let lut = config.pressure_lut.as_ref().map(|values| **values);
         let mut engine = PixelBrushEngine::new(configure(config, &stroke_file));
+        engine.set_canvas_px_per_point(stroke_canvas_px_per_point(recording, stroke));
         let mut outcome = PaintOutcome { width: recording.width, height: recording.height, pixels: Vec::new(), events: Vec::new(), dabs: Vec::new(), total_ms: 0.0 };
         paint_stroke_into(&mut engine, &mut stack, lut, &stroke_file, &mut outcome);
         let preset_file = recording.presets.iter().find(|preset| preset.id == preset_id).map(|preset| preset.file.clone()).unwrap_or_default();
@@ -204,6 +205,16 @@ fn replay_snapshot(folder: &Path, recording: &SnapshotRecording) -> Result<Repla
         check_mapping(recording, index, stroke, &mut mapping);
     }
     Ok(Replay { pixels: stack.get_display_pixels().to_vec(), strokes: reports, mapping })
+}
+
+/// The zoom the app had for a stroke: canvas pixels per window point, from the stroke's first recorded view.
+/// A stroke with no view, or a view with no width, uses 1.0, as the engine does by default.
+fn stroke_canvas_px_per_point(recording: &SnapshotRecording, stroke: &crate::recording::SnapshotStroke) -> f32 {
+    let view = stroke.events.first().and_then(|event| event.view).and_then(|position| recording.views.get(position));
+    match view {
+        Some(view) if view.artboard[2] > 0.0 => recording.width as f32 / view.artboard[2],
+        _ => 1.0,
+    }
 }
 
 /// Loads a preset from its snapshot folder `snapshot/<id>/`. Returns whether the engine supports it and its config.

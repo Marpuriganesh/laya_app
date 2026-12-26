@@ -290,8 +290,9 @@ struct FinishedDocument {
     json: Value,
     presets: Vec<PresetCopy>,
     width: u32,
-    height: u32,
     pixels: Vec<u8>,
+    /// Crop of `app.png` as `(x, y, w, h)` in canvas pixels. Also written to `strokes.json`.
+    crop: (u32, u32, u32, u32),
 }
 
 fn finish_document(mut recording: Recording) -> FinishedDocument {
@@ -307,6 +308,8 @@ fn finish_document(mut recording: Recording) -> FinishedDocument {
         .map(|(index, preset)| json!({"id": index, "name": preset.kpp_name, "file": format!("snapshot/{index}/preset.kpp")}))
         .collect();
     let views: Vec<Value> = recording.views.iter().map(|view| json!([view.artboard, view.backing_scale])).collect();
+    let crop = painted_bounds(&pixels, width, height).unwrap_or((0, 0, 1, 1));
+    let (x, y, w, h) = crop;
     let json = json!({
         "version": 2,
         "started_ms": recording.started_ms,
@@ -318,8 +321,10 @@ fn finish_document(mut recording: Recording) -> FinishedDocument {
         "configs": recording.configs,
         "strokes": recording.strokes,
         "notice": recording.notice,
+        "app_offset": [x, y],
+        "app_size": [w, h],
     });
-    FinishedDocument { json, presets: recording.presets, width, height, pixels }
+    FinishedDocument { json, presets: recording.presets, width, pixels, crop }
 }
 
 /// Writes each preset and its tip/pattern files to `snapshot/<n>/`, laid out as `load_brush_from_files` expects.
@@ -362,9 +367,8 @@ pub fn painted_bounds(pixels: &[u8], width: u32, height: u32) -> Option<(u32, u3
 /// Writes `app.png` cropped to the painted area. The crop offset and size go into `strokes.json` as
 /// `app_offset` and `app_size`. A blank canvas writes a 1x1 paper pixel at offset (0, 0).
 fn write_cropped_png(path: &Path, finished: &FinishedDocument) -> Result<(), String> {
-    let bounds = painted_bounds(&finished.pixels, finished.width, finished.height);
-    let (x, y, w, h) = bounds.unwrap_or((0, 0, 1, 1));
-    let cropped = crop_rgba(&finished.pixels, finished.width, (x, y, w, h));
+    let (_, _, w, h) = finished.crop;
+    let cropped = crop_rgba(&finished.pixels, finished.width, finished.crop);
     write_png(path, w, h, &cropped)
 }
 

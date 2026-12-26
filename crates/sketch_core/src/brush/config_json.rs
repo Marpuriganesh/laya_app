@@ -48,6 +48,7 @@ pub fn config_to_json(config: &BrushConfig) -> Value {
     json!({
         "diameter": config.diameter,
         "spacing": config.spacing,
+        "auto_spacing": config.auto_spacing,
         "softness": config.softness,
         "color": config.color,
         "opacity": config.opacity,
@@ -127,6 +128,10 @@ pub fn apply_config_json(config: &mut BrushConfig, json: &Value) -> Result<(), S
     let root = json.as_object().ok_or("config must be a JSON object")?;
     config.diameter = num(root, "diameter")?;
     config.spacing = num(root, "spacing")?;
+    // Takes recorded before this key existed have no `auto_spacing`. They keep the flag the loaded preset gave.
+    if let Some(auto_spacing) = root.get("auto_spacing").and_then(Value::as_bool) {
+        config.auto_spacing = auto_spacing;
+    }
     config.softness = num(root, "softness")?;
     config.color = color(root)?;
     config.opacity = num(root, "opacity")?;
