@@ -31,6 +31,7 @@ pub mod rect;
 pub mod resource;
 pub mod texture;
 pub mod tail_preview;
+pub mod tiled_canvas;
 pub mod tip;
 pub mod wash;
 
