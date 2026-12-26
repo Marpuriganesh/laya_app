@@ -83,7 +83,8 @@ fn read_option(document: &Document, kind: OptionKind) -> Option<CurveOption> {
         }
     }
     Some(CurveOption {
-        checked: flag(document, &format!("Pressure{prefix}")),
+        // Krita NotCheckable options (Opacity, Flow) are always on; the flag is ignored.
+        checked: !kind.is_checkable() || flag(document, &format!("Pressure{prefix}")),
         use_curve: flag(document, &format!("{prefix}UseCurve")),
         strength,
         mode: number(document, &format!("{prefix}curveMode"), 0.0).clamp(0.0, 4.0) as u8,

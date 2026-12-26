@@ -273,3 +273,34 @@ fn low_private_use_characters_are_saved_unchanged() {
     document.apply(&settings).unwrap();
     assert!(document.to_bytes().windows(4).any(|window| window == "\u{10FF00}".as_bytes()));
 }
+
+#[test]
+fn opacity_and_flow_are_always_checked_like_krita() {
+    // Krita: Opacity and Flow are NotCheckable (KisStandardOptionData.h), so `isChecked` is always true
+    // even when the file has no `PressureOpacity` / `PressureFlow` flag.
+    let xml = concat!(
+        "<Preset name=\"Ink\" paintopid=\"paintbrush\">",
+        "<param name=\"OpacityValue\" type=\"internal\">0.8</param>",
+        "<param name=\"OpacityUseCurve\" type=\"internal\">true</param>",
+        "<param name=\"FlowValue\" type=\"internal\">0.5</param>",
+        "<param name=\"FlowUseCurve\" type=\"internal\">true</param>",
+        "<param name=\"PressureFlow\" type=\"internal\">false</param>",
+        "</Preset>",
+    );
+    let settings = KppDocument::parse(&kpp(b"zTXt", xml)).unwrap().settings().unwrap();
+    assert!(settings.option(OptionKind::Opacity).unwrap().checked);
+    assert!(settings.option(OptionKind::Flow).unwrap().checked);
+}
+
+#[test]
+fn checkable_options_still_follow_their_flag() {
+    let xml = concat!(
+        "<Preset name=\"Ink\" paintopid=\"paintbrush\">",
+        "<param name=\"SizeValue\" type=\"internal\">1</param>",
+        "<param name=\"RotationValue\" type=\"internal\">1</param>",
+        "<param name=\"PressureRotation\" type=\"internal\">false</param>",
+        "</Preset>",
+    );
+    let settings = KppDocument::parse(&kpp(b"zTXt", xml)).unwrap().settings().unwrap();
+    assert!(!settings.option(OptionKind::Rotation).unwrap().checked);
+}

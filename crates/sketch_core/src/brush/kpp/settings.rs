@@ -72,6 +72,12 @@ impl OptionKind {
     ];
 
     /// Prefix of this option's parameter names, e.g. `SizeValue`.
+    /// Krita `Checkability::NotCheckable` (KisStandardOptionData.h): always on, no checkbox.
+    /// Only Opacity and Flow. Every other curve option has a checkbox.
+    pub fn is_checkable(self) -> bool {
+        !matches!(self, Self::Opacity | Self::Flow)
+    }
+
     pub fn prefix(self) -> &'static str {
         match self {
             Self::Size => "Size",

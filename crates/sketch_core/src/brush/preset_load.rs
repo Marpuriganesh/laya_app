@@ -335,7 +335,8 @@ fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
 fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<String>) -> BrushDynamicsConfig {
     let mut dynamics = BrushDynamicsConfig::default();
     for kind in CURVE_KINDS {
-        let Some(option) = settings.option(kind).filter(|option| option.checked && option.use_curve) else {
+        // Krita NotCheckable options (Opacity, Flow) apply their curve without a checkbox.
+        let Some(option) = settings.option(kind).filter(|option| (option.checked || !kind.is_checkable()) && option.use_curve) else {
             continue;
         };
         let name = option_label(kind);
