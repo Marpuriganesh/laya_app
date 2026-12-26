@@ -255,6 +255,43 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     }
 }
 
+- (void)drawTailPreviewInPaperPath:(NSBezierPath *)paperPath context:(CGContextRef)ctx {
+    int32_t rectX = 0;
+    int32_t rectY = 0;
+    int32_t rectW = 0;
+    int32_t rectH = 0;
+    const uint8_t *tailPixels = rust_overlay_get_tail_preview(&rectX, &rectY, &rectW, &rectH);
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+    if (!tailPixels || rectW <= 0 || rectH <= 0 || bufW <= 0 || bufH <= 0) {
+        return;
+    }
+
+    // Map the canvas rect to artboard space. The view is not flipped, and canvas row 0 is the artboard top edge.
+    float scaleX = g_artboard_rect.size.width / (float)bufW;
+    float scaleY = g_artboard_rect.size.height / (float)bufH;
+    NSRect tailRect = NSMakeRect(g_artboard_rect.origin.x + rectX * scaleX,
+                                 g_artboard_rect.origin.y + g_artboard_rect.size.height - (rectY + rectH) * scaleY,
+                                 rectW * scaleX,
+                                 rectH * scaleY);
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, tailPixels, (size_t)rectW * rectH * 4, NULL);
+    CGImageRef tailImage = CGImageCreate(rectW, rectH, 8, 32, rectW * 4, colorSpace,
+                                         kCGImageAlphaLast | kCGBitmapByteOrder32Big,
+                                         provider, NULL, NO, kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(colorSpace);
+    if (tailImage) {
+        CGContextSaveGState(ctx);
+        [paperPath addClip]; // Keep the preview inside the artboard, like the canvas image
+        CGContextDrawImage(ctx, tailRect, tailImage);
+        CGContextRestoreGState(ctx);
+        CGImageRelease(tailImage);
+    }
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (!ctx) return;
@@ -342,48 +379,10 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
         }
     }
 
-    // 3.5. Attach the last point to the brush tip with same pressure and size
+    // 3.5. Release-tail preview: Rust composites what releasing the pen now would commit, so the
+    // tail to the cursor keeps the brush's tip shape, flow, texture and erase mode.
     if (g_is_drawing && g_cursor_x >= 0 && g_cursor_y >= 0) {
-        float tipX = 0, tipY = 0;
-        if (rust_overlay_get_smoothed_tip(&tipX, &tipY)) {
-            NSPoint tipWin = [self windowPointFromCanvasPoint:NSMakePoint(tipX, tipY)];
-            NSPoint curWin = NSMakePoint(g_cursor_x, g_cursor_y);
-
-            float dx = curWin.x - tipWin.x;
-            float dy = curWin.y - tipWin.y;
-            if (dx * dx + dy * dy > 0.25f) {
-                CGContextSaveGState(ctx);
-                [paperPath addClip]; // Clip strokes to artboard paper boundary
-
-                float diameter = rust_overlay_get_diameter();
-                bool sizeDyn = rust_overlay_get_size_dynamics();
-                float scaleX = (bufferWidth > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufferWidth) : 1.0f;
-                float effectiveWidth = diameter * scaleX;
-                if (sizeDyn && g_last_pressure > 0.001f) {
-                    effectiveWidth *= fmaxf(0.08f, g_last_pressure);
-                }
-                effectiveWidth = fmaxf(effectiveWidth, 1.0f);
-
-                uint8_t rgba[4] = {24, 24, 27, 255};
-                rust_overlay_get_brush_color(rgba);
-                float r = rgba[0] / 255.0f;
-                float g = rgba[1] / 255.0f;
-                float b = rgba[2] / 255.0f;
-                float a = rgba[3] / 255.0f;
-
-                CGContextSetRGBStrokeColor(ctx, r, g, b, a);
-                CGContextSetLineWidth(ctx, effectiveWidth);
-                CGContextSetLineCap(ctx, kCGLineCapRound);
-                CGContextSetLineJoin(ctx, kCGLineJoinRound);
-
-                CGContextBeginPath(ctx);
-                CGContextMoveToPoint(ctx, tipWin.x, tipWin.y);
-                CGContextAddLineToPoint(ctx, curWin.x, curWin.y);
-                CGContextStrokePath(ctx);
-
-                CGContextRestoreGState(ctx);
-            }
-        }
+        [self drawTailPreviewInPaperPath:paperPath context:ctx];
     }
 
     // 4. Draw Live Brush Reticle under the pen nib

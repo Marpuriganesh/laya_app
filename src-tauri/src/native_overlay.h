@@ -22,6 +22,7 @@ const uint8_t* rust_overlay_get_pixels(int32_t* out_width, int32_t* out_height);
 float rust_overlay_get_diameter(void);
 bool rust_overlay_get_size_dynamics(void);
 bool rust_overlay_get_smoothed_tip(float* out_x, float* out_y);
+const uint8_t* rust_overlay_get_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 void rust_overlay_get_brush_color(uint8_t* out_rgba);
 
 // Exported by Objective-C (native_overlay.m)

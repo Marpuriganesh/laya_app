@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sketch_core::{
     parse_gbr, parse_pat, BrushConfig, BrushTipType, ColorBlendMode, CompositeStack,
     PatternData, PatternRegistry, PixelBrushEngine, PredefinedTipData, StrokeEvent,
-    TextureBlendMode, TextureConfig, TipRegistry,
+    TailPreview, TextureBlendMode, TextureConfig, TipRegistry,
 };
 use crate::{preset_store, resources};
 use sketch_core::brush::preset_files;
@@ -290,6 +290,41 @@ pub extern "C" fn rust_overlay_get_diameter() -> f32 {
 pub extern "C" fn rust_overlay_get_size_dynamics() -> bool {
     let guard = GLOBAL_SESSION.lock().unwrap();
     guard.as_ref().map(|s| s.engine.config.size_by_pressure).unwrap_or(true)
+}
+
+/// Release-tail preview of the live stroke, kept alive until the next call so the native side can read it.
+static LAST_TAIL_PREVIEW: Mutex<Option<TailPreview>> = Mutex::new(None);
+
+/// Writes the release-tail preview rect and returns its RGBA8 pixels, or null when there is nothing to draw.
+/// Null while paint is blocked, so no preview appears for a stroke that will not paint.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_overlay_get_tail_preview(
+    out_x: *mut i32,
+    out_y: *mut i32,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> *const u8 {
+    let preview = {
+        let guard = GLOBAL_SESSION.lock().unwrap();
+        match guard.as_ref().filter(|s| !s.paint_blocked) {
+            Some(session) => session.engine.preview_release_tail(&session.stack),
+            None => None,
+        }
+    };
+    let mut last = LAST_TAIL_PREVIEW.lock().unwrap();
+    *last = preview;
+    let Some(preview) = last.as_ref() else {
+        return std::ptr::null();
+    };
+    if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
+        unsafe {
+            *out_x = preview.rect.x;
+            *out_y = preview.rect.y;
+            *out_w = preview.rect.w;
+            *out_h = preview.rect.h;
+        }
+    }
+    preview.pixels.as_ptr()
 }
 
 #[unsafe(no_mangle)]

@@ -68,6 +68,9 @@ pub struct MovingAverageStabilizer {
     pub last_raw_event: Option<StrokeEvent>,
     /// Whether a stroke is currently active.
     pub is_active: bool,
+    /// Blend factor of the last live output [0..1]: 1 follows the average, low values follow the raw point.
+    /// The release tail reuses it so the stroke continues at the same blend as it ends.
+    pub last_responsiveness: f32,
 }
 
 impl MovingAverageStabilizer {
@@ -79,6 +82,7 @@ impl MovingAverageStabilizer {
             last_time: 0.0,
             last_raw_event: None,
             is_active: false,
+            last_responsiveness: 1.0,
         }
     }
 
@@ -89,6 +93,7 @@ impl MovingAverageStabilizer {
         self.last_time = 0.0;
         self.last_raw_event = None;
         self.is_active = false;
+        self.last_responsiveness = 1.0;
     }
 
     /// Initializes a new stroke with the seed event.
@@ -172,6 +177,7 @@ impl MovingAverageStabilizer {
             1.0
         };
 
+        self.last_responsiveness = responsiveness;
         let smoothed_x = next_event.x + (avg_x - next_event.x) * responsiveness;
         let smoothed_y = next_event.y + (avg_y - next_event.y) * responsiveness;
 
@@ -227,14 +233,16 @@ impl MovingAverageStabilizer {
     }
 
     /// Holds the pen at the last raw point and steps the averaged path forward in time.
-    /// The output is the average itself, with no velocity blend, so the tail continues from the
-    /// live output without a jump. The window fills with the held point, so the average converges
-    /// to the lift-off point. The last event is exactly the lift-off point.
+    /// Each output blends the average toward the held point with the last live blend factor, the same
+    /// formula the live stroke uses. A slow stroke therefore keeps its lag and does not jump at lift-off.
+    /// The window fills with the held point, so the average converges to the lift-off point, and the
+    /// last event is exactly the lift-off point.
     fn catch_up_to_last_raw(&mut self, config: &MovingAverageConfig) -> Vec<StrokeEvent> {
         let (Some(last_raw), true, true) = (self.last_raw_event, self.is_active, config.enabled) else {
             return Vec::new();
         };
         let window_sec = window_seconds(config);
+        let responsiveness = self.last_responsiveness;
         let mut events = Vec::new();
         let mut time = last_raw.time;
         for _ in 0..CATCH_UP_MAX_STEPS {
@@ -244,8 +252,10 @@ impl MovingAverageStabilizer {
             let Some((avg_x, avg_y)) = self.average_path(time, window_sec) else {
                 break;
             };
-            let remaining = ((avg_x - last_raw.x).powi(2) + (avg_y - last_raw.y).powi(2)).sqrt();
-            events.push(StrokeEvent::new(avg_x, avg_y, last_raw.pressure, time));
+            let smoothed_x = last_raw.x + (avg_x - last_raw.x) * responsiveness;
+            let smoothed_y = last_raw.y + (avg_y - last_raw.y) * responsiveness;
+            let remaining = ((smoothed_x - last_raw.x).powi(2) + (smoothed_y - last_raw.y).powi(2)).sqrt();
+            events.push(StrokeEvent::new(smoothed_x, smoothed_y, last_raw.pressure, time));
             if remaining <= CATCH_UP_EPSILON_PX {
                 break;
             }
@@ -508,6 +518,25 @@ mod tests {
         for pair in release.tail.windows(2) {
             assert!(pair[1].x >= pair[0].x - 0.01, "Tail must keep moving forward: {:?} -> {:?}", pair[0], pair[1]);
         }
+    }
+
+    #[test]
+    fn test_moving_average_release_slow_stroke_does_not_jump() {
+        // 40 px/s: the live blend sits at its slow-speed floor, so the output lags the average.
+        let config = MovingAverageConfig { enabled: true, window_ms: 500.0, velocity_multiplier: 1.5, weight: 0.0 };
+        let at = |time: f32| StrokeEvent::new(40.0 * time, 3.0 * (time * 6.0).sin(), 1.0, time);
+        let mut stabilizer = MovingAverageStabilizer::new();
+        let mut live = vec![stabilizer.begin_stroke(at(0.0), &config)];
+        for i in 1..=120 {
+            live.extend(stabilizer.add_event(at(i as f32 / 120.0), &config));
+        }
+        let tail = stabilizer.finish_stroke(&config);
+        let live_end = *live.last().unwrap();
+        let first_step = distance(live_end, tail[0]);
+        assert!(first_step < 0.2, "slow stroke jumped {first_step}px at lift-off");
+        assert!(distance(live_end, at(1.0)) > 0.5, "slow stroke should still lag the pen");
+        let last = *tail.last().unwrap();
+        assert_eq!((last.x, last.y), (at(1.0).x, at(1.0).y));
     }
 
     #[test]

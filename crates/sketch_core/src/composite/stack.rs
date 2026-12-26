@@ -478,77 +478,38 @@ impl CompositeStack {
 
             for x in x_start..x_end {
                 let pixel_offset = row_offset + (x as usize * 4);
-
-                let mut current_color = bg;
-                let mut current_base_alpha: u8 = 0;
-
-                for layer in &self.layers {
-                    if !layer.visible || layer.opacity <= 0.0001 {
-                        if !layer.is_clipped {
-                            current_base_alpha = 0;
-                        }
-                        continue;
-                    }
-
-                    let l_buf = &layer.buffer.buffer;
-                    let mut src_a = l_buf[pixel_offset + 3];
-
-                    // Modulate by layer mask channel if present and active
-                    if let Some(ref mask) = layer.mask {
-                        if mask.enabled {
-                            let mask_val = if mask.inverted {
-                                255 - mask.buffer.buffer[pixel_offset]
-                            } else {
-                                mask.buffer.buffer[pixel_offset]
-                            };
-                            src_a = ((src_a as u32 * mask_val as u32 + 127) / 255) as u8;
-                        }
-                    }
-
-                    if !layer.is_clipped {
-                        // Base layer: record effective alpha for subsequent clipped layers
-                        current_base_alpha = src_a;
-                    } else {
-                        // Clipped layer: masked to the base layer's alpha silhouette
-                        if current_base_alpha == 0 {
-                            continue;
-                        }
-                        src_a = ((src_a as u32 * current_base_alpha as u32 + 127) / 255) as u8;
-                    }
-
-                    if src_a == 0 {
-                        continue;
-                    }
-
-                    let src = [
-                        l_buf[pixel_offset],
-                        l_buf[pixel_offset + 1],
-                        l_buf[pixel_offset + 2],
-                        src_a,
-                    ];
-
-                    // Ultra-fast integer path for standard Normal layer composited over solid paper
-                    if layer.blend_mode == ColorBlendMode::Normal && layer.opacity >= 0.999 && current_color[3] == 255 {
-                        let sa = src_a as u32;
-                        if sa == 255 {
-                            current_color = [src[0], src[1], src[2], 255];
-                        } else {
-                            let inv_sa = 255 - sa;
-                            current_color[0] = ((src[0] as u32 * sa + current_color[0] as u32 * inv_sa + 127) / 255) as u8;
-                            current_color[1] = ((src[1] as u32 * sa + current_color[1] as u32 * inv_sa + 127) / 255) as u8;
-                            current_color[2] = ((src[2] as u32 * sa + current_color[2] as u32 * inv_sa + 127) / 255) as u8;
-                            current_color[3] = 255;
-                        }
-                    } else {
-                        current_color =
-                            composite_pixel(current_color, src, layer.opacity, layer.blend_mode);
-                    }
-                }
-
+                let color = composite_pixel_stack(self.layers.iter(), bg, pixel_offset);
                 self.display_framebuffer.buffer[pixel_offset..pixel_offset + 4]
-                    .copy_from_slice(&current_color);
+                    .copy_from_slice(&color);
             }
         }
+    }
+
+    /// Composites `rect` (clipped to the canvas) as if layer `layer_index` were replaced by `replacement`.
+    /// Returns row-major RGBA8 of the clipped rect. Nothing in the stack is modified.
+    pub fn composite_rect_with_layer(&self, rect: &Rect, layer_index: usize, replacement: &Layer) -> Vec<u8> {
+        let x_start = rect.x.max(0) as u32;
+        let y_start = rect.y.max(0) as u32;
+        let x_end = ((rect.x + rect.w).max(0) as u32).min(self.width);
+        let y_end = ((rect.y + rect.h).max(0) as u32).min(self.height);
+        if x_start >= x_end || y_start >= y_end {
+            return Vec::new();
+        }
+        let bg = if self.background_visible { self.background_color } else { [0, 0, 0, 0] };
+        let stride = self.display_framebuffer.stride;
+        let layers = self.layers.iter().enumerate().map(|(index, layer)| {
+            if index == layer_index { replacement } else { layer }
+        });
+        let layers: Vec<&Layer> = layers.collect();
+        let mut out = Vec::with_capacity(((x_end - x_start) * (y_end - y_start) * 4) as usize);
+        for y in y_start..y_end {
+            let row_offset = (y as usize) * stride;
+            for x in x_start..x_end {
+                let pixel_offset = row_offset + (x as usize * 4);
+                out.extend_from_slice(&composite_pixel_stack(layers.iter().copied(), bg, pixel_offset));
+            }
+        }
+        out
     }
 
     // ========================================================================
@@ -564,6 +525,76 @@ impl CompositeStack {
     pub fn get_display_framebuffer(&self) -> &CanvasView {
         &self.display_framebuffer
     }
+}
+
+/// Composites every visible layer, bottom to top, over `bg` at one pixel. Shared by the display
+/// composite and the release-tail preview so both produce identical pixels.
+fn composite_pixel_stack<'a>(layers: impl Iterator<Item = &'a Layer>, bg: [u8; 4], pixel_offset: usize) -> [u8; 4] {
+    let mut current_color = bg;
+    let mut current_base_alpha: u8 = 0;
+    for layer in layers {
+        if !layer.visible || layer.opacity <= 0.0001 {
+            if !layer.is_clipped {
+                current_base_alpha = 0;
+            }
+            continue;
+        }
+
+        let l_buf = &layer.buffer.buffer;
+        let mut src_a = l_buf[pixel_offset + 3];
+
+        // Modulate by layer mask channel if present and active
+        if let Some(ref mask) = layer.mask {
+            if mask.enabled {
+                let mask_val = if mask.inverted {
+                    255 - mask.buffer.buffer[pixel_offset]
+                } else {
+                    mask.buffer.buffer[pixel_offset]
+                };
+                src_a = ((src_a as u32 * mask_val as u32 + 127) / 255) as u8;
+            }
+        }
+
+        if !layer.is_clipped {
+            // Base layer: record effective alpha for subsequent clipped layers
+            current_base_alpha = src_a;
+        } else {
+            // Clipped layer: masked to the base layer's alpha silhouette
+            if current_base_alpha == 0 {
+                continue;
+            }
+            src_a = ((src_a as u32 * current_base_alpha as u32 + 127) / 255) as u8;
+        }
+
+        if src_a == 0 {
+            continue;
+        }
+
+        let src = [
+            l_buf[pixel_offset],
+            l_buf[pixel_offset + 1],
+            l_buf[pixel_offset + 2],
+            src_a,
+        ];
+
+        // Ultra-fast integer path for standard Normal layer composited over solid paper
+        if layer.blend_mode == ColorBlendMode::Normal && layer.opacity >= 0.999 && current_color[3] == 255 {
+            let sa = src_a as u32;
+            if sa == 255 {
+                current_color = [src[0], src[1], src[2], 255];
+            } else {
+                let inv_sa = 255 - sa;
+                current_color[0] = ((src[0] as u32 * sa + current_color[0] as u32 * inv_sa + 127) / 255) as u8;
+                current_color[1] = ((src[1] as u32 * sa + current_color[1] as u32 * inv_sa + 127) / 255) as u8;
+                current_color[2] = ((src[2] as u32 * sa + current_color[2] as u32 * inv_sa + 127) / 255) as u8;
+                current_color[3] = 255;
+            }
+        } else {
+            current_color =
+                composite_pixel(current_color, src, layer.opacity, layer.blend_mode);
+        }
+    }
+    current_color
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ import { MemoryRasterBuffer } from "./raster/memory_raster_buffer";
 import { globalRustBrushBridge, type BrushPresetLoadResult } from "./brush/rust_brush_bridge";
 import { globalWasmBrushBridge } from "./wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256, type CurvePoint } from "./math/dynamics_curve";
+import { deepEqual } from "./brush/preset_repository";
 
 /**
  * A disk preset is a `.kpp` file in the presets folder. Its id is the file name.
@@ -47,9 +48,23 @@ function sameParameterValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left, summarizeBinary) === JSON.stringify(right, summarizeBinary);
 }
 
-/** True when `updates` changes a field the native loader sets. An unchanged value keeps the native brush. */
+/**
+ * True when `updates` changes a field the native loader sets. An unchanged value keeps the native brush.
+ * A missing optional field and `null` are the same "no value": a deep clone writes `null` where the
+ * original has no key, and that must not look like an edit.
+ */
 function changesNativeLoadedField(current: PixelBrushParameters, updates: Partial<PixelBrushParameters>): boolean {
-  return NATIVE_LOADED_FIELDS.some((field) => field in updates && !sameParameterValue(current[field], updates[field]));
+  return NATIVE_LOADED_FIELDS.some(
+    (field) => field in updates && !sameParameterValue(current[field] ?? null, updates[field] ?? null)
+  );
+}
+
+/**
+ * True when a brush carries stabilizer settings different from the app default. A default value means
+ * "nothing saved": Krita imports and presets without saved smoothing both come back as the default.
+ */
+function hasUserSavedSmoothing(config: StrokeSmoothingConfig | null | undefined): config is StrokeSmoothingConfig {
+  return config !== null && config !== undefined && !deepEqual(config, DEFAULT_STROKE_SMOOTHING_CONFIG);
 }
 
 /**
@@ -530,31 +545,32 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.syncBrushConfigToRust();
   }
 
+  /**
+   * Picking a brush applies its stabilizer only when the brush carries smoothing the user saved. Krita imports
+   * and presets without saved smoothing hold the default, which must not overwrite the user's stabilizer.
+   */
   private applyPresetSmoothing(preset: BrushPreset): void {
-    // Per-brush smoothing configuration
-    if (preset.smoothingConfig) {
-      if (preset.smoothingConfig.movingAverage) {
-        // Defaults first: presets saved before `windowMs` existed don't have it.
-        this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG, ...preset.smoothingConfig.movingAverage };
-      } else {
-        this.movingAverageConfig = {
-          enabled: preset.smoothingConfig.mode === "movingAverage",
-          windowMs: preset.smoothingConfig.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs,
-          velocityMultiplier: 1.5,
-        };
-      }
+    if (!hasUserSavedSmoothing(preset.smoothingConfig)) return;
+    const saved = preset.smoothingConfig;
 
-      if (preset.smoothingConfig.pullString) {
-        this.pullStringConfig = { ...preset.smoothingConfig.pullString };
-      } else {
-        this.pullStringConfig = {
-          ...DEFAULT_PULL_STRING_CONFIG,
-          enabled: preset.smoothingConfig.mode === "streamline",
-        };
-      }
+    if (saved.movingAverage) {
+      // Defaults first: presets saved before `windowMs` existed don't have it.
+      this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG, ...saved.movingAverage };
     } else {
-      this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
-      this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
+      this.movingAverageConfig = {
+        enabled: saved.mode === "movingAverage",
+        windowMs: saved.movingAverageWindowMs ?? DEFAULT_MOVING_AVERAGE_CONFIG.windowMs,
+        velocityMultiplier: 1.5,
+      };
+    }
+
+    if (saved.pullString) {
+      this.pullStringConfig = { ...saved.pullString };
+    } else {
+      this.pullStringConfig = {
+        ...DEFAULT_PULL_STRING_CONFIG,
+        enabled: saved.mode === "streamline",
+      };
     }
   }
 

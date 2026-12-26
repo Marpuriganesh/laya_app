@@ -27,6 +27,7 @@ pub mod rasterizer;
 pub mod rect;
 pub mod resource;
 pub mod texture;
+pub mod tail_preview;
 pub mod tip;
 
 pub use blend::{
@@ -47,6 +48,7 @@ pub use dynamics::{
     SensorDynamicsMapping, SensorType,
 };
 pub use engine::{DabRecord, PixelBrushEngine};
+pub use tail_preview::TailPreview;
 pub use fuzzy::{FuzzyDab, FuzzyStream};
 pub use krita_pixel::KritaPixelSettings;
 pub use rasterizer::MaskRasterizer;
