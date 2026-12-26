@@ -267,6 +267,19 @@ function createDefaultDynamicsState(): Record<DynamicsParameterId, ParameterMult
   };
 }
 
+/**
+ * Fills every sensor the panel shows. A preset file lists only the sensors it uses, so a missing sensor
+ * becomes a blank one; a selected sensor the panel does not show falls back to the first one.
+ */
+function completeParamState(state: ParameterMultiDynamicsState): ParameterMultiDynamicsState {
+  const sensors = {} as Record<SensorTypeId, SensorDynamicsState>;
+  for (const sensor of SENSORS) {
+    sensors[sensor.id] = state.sensors?.[sensor.id] ?? createBlankSensorState(false);
+  }
+  const selectedSensor = sensors[state.selectedSensor] ? state.selectedSensor : SENSORS[0].id;
+  return { ...state, selectedSensor, sensors };
+}
+
 export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
   initialState,
   onChange,
@@ -275,7 +288,10 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
   const [dynamicsState, setDynamicsState] = useState<Record<DynamicsParameterId, ParameterMultiDynamicsState>>(() => {
     const base = createDefaultDynamicsState();
     if (initialState) {
-      return { ...base, ...initialState };
+      const completed = Object.fromEntries(
+        Object.entries(initialState).map(([paramId, paramState]) => [paramId, completeParamState(paramState)])
+      );
+      return { ...base, ...completed };
     }
     return base;
   });

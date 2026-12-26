@@ -29,6 +29,7 @@ import {
   createDefaultColdPressTextureConfig,
 } from "@/engine/brush/procedural_textures";
 import { BrushDynamicsPanel } from "@/ui/components/BrushDynamicsPanel";
+import { ErrorBoundary } from "@/ui/components/ErrorBoundary";
 import { CurveEditor } from "@/ui/components/CurveEditor";
 import { BrushStrokePreview } from "@/ui/components/BrushStrokePreview";
 import { parseGbr } from "@/engine/brush/gbr_parser";
@@ -1367,6 +1368,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
         </div>
 
         <div className="w-full max-w-full overflow-hidden">
+          <ErrorBoundary fallbackTitle="Brush Dynamics Studio failed to render">
           <BrushDynamicsPanel
             initialState={Object.keys(initialDynState).length > 0 ? initialDynState : undefined}
             onChange={(state) => {
@@ -1390,6 +1392,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
               onUpdateEngineParams({ multiDynamics: multiMap });
             }}
           />
+          </ErrorBoundary>
         </div>
       </div>
     );

@@ -1653,3 +1653,40 @@ mod copy_rect_tests {
         assert_eq!(small, vec![7u8; 4], "dst untouched on failure");
     }
 }
+
+#[cfg(test)]
+mod bundle_dynamics_fixture {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    /// Regenerates `src/engine/__tests__/fixtures/bundle_dynamics_curves.json`: the real `dynamicsCurves` DTO of
+    /// every bundled preset, read (never written) from the local app library. Ignored: needs that library.
+    /// Run: `cargo test --manifest-path src-tauri/Cargo.toml regenerate_bundle_dynamics_fixture -- --ignored`
+    #[test]
+    #[ignore]
+    fn regenerate_bundle_dynamics_fixture() {
+        let root = Path::new(&std::env::var("HOME").expect("HOME is set")).join("Library/Application Support/com.laya.app/resources");
+        let presets_dir = root.join("presets");
+        let brushes_dir = root.join("brushes");
+        let patterns_dir = root.join("patterns");
+        let base = BrushConfig::default();
+        let mut fixture: BTreeMap<String, Vec<PresetCurveDto>> = BTreeMap::new();
+        for entry in std::fs::read_dir(&presets_dir).expect("presets dir exists") {
+            let name = entry.expect("readable entry").file_name().to_string_lossy().to_string();
+            if !name.ends_with(".kpp") {
+                continue;
+            }
+            match preset_files::load_brush_from_files(&presets_dir.join(&name), &brushes_dir, &patterns_dir, &base) {
+                Ok(loaded) => {
+                    fixture.insert(name, studio_curves(&loaded.dynamics_curves));
+                }
+                Err(error) => eprintln!("skipped {name}: {error}"),
+            }
+        }
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/engine/__tests__/fixtures/bundle_dynamics_curves.json");
+        std::fs::create_dir_all(out.parent().expect("has parent")).expect("fixtures dir");
+        std::fs::write(&out, serde_json::to_string_pretty(&fixture).expect("serializes")).expect("fixture written");
+        eprintln!("wrote {} presets to {}", fixture.len(), out.display());
+    }
+}

@@ -1,0 +1,2414 @@
+{
+  "Calligraphy Pen save test.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.1
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "a)_Eraser_Circle.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "a)_Eraser_Small.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "a)_Eraser_Soft.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.190955,
+          0.110553
+        ],
+        [
+          0.769853,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Airbrush_Soft.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Basic-1.kpp": [],
+  "b)_Basic-2_Opacity.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Basic-3_Flow.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Basic-4_Flow_Opacity.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Basic-5_Size_Opacity.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Basic-5_Size_default.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "b)_Basic-6_Details.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "c) SK2-01 2B Details.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "add",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.22613
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.00502513,
+          0.025126
+        ],
+        [
+          0.700241,
+          0.391959
+        ],
+        [
+          1.0,
+          0.798994
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.773869
+        ],
+        [
+          0.696078,
+          0.924623
+        ],
+        [
+          1.0,
+          0.859298
+        ]
+      ]
+    }
+  ],
+  "c) SK2-02 2B Pencil.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "add",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.22613
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.307863,
+          0.321608
+        ],
+        [
+          0.609715,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.105528
+        ],
+        [
+          0.730392,
+          0.346733
+        ],
+        [
+          1.0,
+          0.798994
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.773869
+        ],
+        [
+          0.696078,
+          0.924623
+        ],
+        [
+          1.0,
+          0.859298
+        ]
+      ]
+    }
+  ],
+  "c) SK2-03 2B Shader.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.341709,
+          0.648241
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.306533,
+          0.819095
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.573677,
+          0.190954
+        ],
+        [
+          0.723618,
+          0.351758
+        ],
+        [
+          1.0,
+          0.894472
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.467337
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.758794
+        ],
+        [
+          0.572864,
+          0.78392
+        ],
+        [
+          1.0,
+          0.854271
+        ]
+      ]
+    }
+  ],
+  "c) SK2-04 2B Powder Shader.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.17588,
+          0.648241
+        ],
+        [
+          0.386935,
+          0.844221
+        ],
+        [
+          0.58794,
+          0.909548
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.573677,
+          0.190954
+        ],
+        [
+          0.723618,
+          0.351758
+        ],
+        [
+          1.0,
+          0.894472
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.472362
+        ]
+      ]
+    }
+  ],
+  "c) SK2-05 Sketch Grainy.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "max",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.211056,
+          0.190955
+        ],
+        [
+          0.547739,
+          0.904523
+        ],
+        [
+          0.723619,
+          0.989951
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.562814,
+          0.934673
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.396985
+        ],
+        [
+          0.221105,
+          0.266331
+        ],
+        [
+          0.829146,
+          0.949748
+        ],
+        [
+          1.0,
+          0.974874
+        ]
+      ]
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.457286
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.804019
+        ],
+        [
+          0.567839,
+          0.713568
+        ],
+        [
+          1.0,
+          0.859296
+        ]
+      ]
+    }
+  ],
+  "c) SK2-06 Sketch Grainy Shader.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.376884,
+          0.0954774
+        ],
+        [
+          0.577889,
+          0.296482
+        ],
+        [
+          1.0,
+          0.407035
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.914572
+        ],
+        [
+          0.557789,
+          0.492462
+        ],
+        [
+          1.0,
+          0.366834
+        ]
+      ]
+    },
+    {
+      "param": "ratio",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.231156,
+          0.889448
+        ],
+        [
+          0.457287,
+          0.507537
+        ],
+        [
+          1.0,
+          0.301508
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "add",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0954774
+        ],
+        [
+          0.241206,
+          0.331658
+        ],
+        [
+          0.834171,
+          0.814071
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "c) SK2-07 Ghost Lines.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.161764,
+          0.819096
+        ],
+        [
+          0.44497,
+          0.24623
+        ]
+      ]
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.422111,
+          0.125628
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.809045
+        ],
+        [
+          0.696078,
+          0.924623
+        ],
+        [
+          1.0,
+          0.859298
+        ]
+      ]
+    }
+  ],
+  "c) SK2-08 FlatGrad.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.4
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.261306,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.427136,
+          0.281407
+        ],
+        [
+          0.713568,
+          0.899497
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.537688,
+          0.778894
+        ],
+        [
+          0.768844,
+          0.261307
+        ]
+      ]
+    }
+  ],
+  "c) SK2-09 Electric Eraser.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.41206,
+          0.170854
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "tilt_azimuth",
+      "points": []
+    }
+  ],
+  "c) SK2-10 Squared Eraser.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.41206,
+          0.170854
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "c) SK2-11 Stump 01 Grain.kpp": [],
+  "c) SK2-12 Stump 02 Fibers.kpp": [],
+  "c) SK2-13 Sharpen ColPen.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0196078,
+          0.0100504
+        ],
+        [
+          0.472362,
+          0.145729
+        ],
+        [
+          0.712632,
+          0.527638
+        ],
+        [
+          0.83996,
+          0.829146
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.452261,
+          0.552764
+        ],
+        [
+          1.0,
+          0.38191
+        ]
+      ]
+    },
+    {
+      "param": "ratio",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.497487,
+          0.98995
+        ],
+        [
+          0.713568,
+          0.40201
+        ],
+        [
+          1.0,
+          0.100503
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.592965
+        ],
+        [
+          0.683245,
+          0.603015
+        ],
+        [
+          0.879397,
+          0.683417
+        ],
+        [
+          1.0,
+          0.753769
+        ]
+      ]
+    }
+  ],
+  "c) SK2-14 Flat ColPen.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "add",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.432161,
+          0.201005
+        ],
+        [
+          1.0,
+          0.713568
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.426471,
+          0.864322
+        ],
+        [
+          0.612745,
+          0.572864
+        ],
+        [
+          1.0,
+          0.326633
+        ]
+      ]
+    },
+    {
+      "param": "ratio",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.286432,
+          0.899497
+        ],
+        [
+          1.0,
+          0.261307
+        ]
+      ]
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.175879
+        ],
+        [
+          0.497487,
+          0.452261
+        ],
+        [
+          1.0,
+          0.592965
+        ]
+      ]
+    }
+  ],
+  "c) SK2-15 Waxy ColPen.kpp": [],
+  "c) SK2-16 AutoBlend ColPen.kpp": [],
+  "c)_Pencil-1_Hard.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "c)_Pencil-2.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "c)_Pencil-3_Large_4B.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.487437
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "tilt_azimuth",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "c)_Pencil-4_Soft.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.145729,
+          0.0351759
+        ],
+        [
+          0.683417,
+          0.859296
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "c)_Pencil-5_Tilted.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "tilt_elevation",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "tilt_azimuth",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "c)_Pencil-6_Quick_Shade.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "calligraphy_pen.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.1
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "d)_Ink-1_Precision.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "velocity",
+      "points": []
+    }
+  ],
+  "d)_Ink-2_Fineliner.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "velocity",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.753769
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "d)_Ink-3_Gpen.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "d)_Ink-4_Pen_Rough.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "d)_Ink-7_Brush_Rough.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "add",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "d)_Ink-8_Sumi-e.kpp": [],
+  "d__Ink-3_Gpen with stabilization.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "e)_Marker_Chisel_Smooth.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "tilt_elevation",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "tilt_azimuth",
+      "points": []
+    },
+    {
+      "param": "ratio",
+      "calculationMode": "multiply",
+      "sensor": "tilt_elevation",
+      "points": []
+    }
+  ],
+  "e)_Marker_Details.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "e)_Marker_Dry.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "tilt_azimuth",
+      "points": []
+    }
+  ],
+  "f)_Bristles-1_Details.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "f)_Bristles-2_Flat_Rough.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "f)_Bristles-3_Large_Smooth.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.25,
+          0.1
+        ],
+        [
+          0.75,
+          0.9
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "f)_Bristles-4_Glaze.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "f)_Bristles-5_Flat.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "f)_Charcoal_Rock_Soft.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "f)_Dry_Roller.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "g)_Dry_Bristles.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "g)_Dry_Bristles_Eroded.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "g)_Dry_Brushing.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "g)_Dry_Textured_Creases.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "h)_Chalk_Details.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "h)_Chalk_Grainy.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.25,
+          0.1
+        ],
+        [
+          0.75,
+          0.9
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "spacing",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "h)_Chalk_Soft.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "h)_Charcoal_Pencil_Medium.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "h)_Charcoal_Pencil_Thin.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "h)_Charcoal_pencil_large.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "i)_Wet_Bristles.kpp": [],
+  "i)_Wet_Bristles_Rough.kpp": [],
+  "i)_Wet_Circle.kpp": [],
+  "i)_Wet_Knife.kpp": [],
+  "i)_Wet_Paint.kpp": [],
+  "i)_Wet_Paint_Details.kpp": [],
+  "i)_Wet_Smear.kpp": [],
+  "i)_Wet_Textured_Soft.kpp": [],
+  "j)_Watercolor_Fringe.kpp": [],
+  "j)_Watercolor_Texture.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "j)_Waterpaint_Hard_Edges.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "j)_Waterpaint_Soft_Edges.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.98995
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "k)_Blender_Basic.kpp": [],
+  "k)_Blender_Blur.kpp": [],
+  "k)_Blender_Knife_Edge.kpp": [],
+  "k)_Blender_Pixelize.kpp": [],
+  "k)_Blender_Rake.kpp": [],
+  "k)_Blender_Smear.kpp": [],
+  "k)_Blender_Textured_Soft.kpp": [],
+  "l)_Adjust_Color.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "l)_Adjust_Dodge.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "l)_Adjust_Lighten.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "l)_Adjust_Multiply.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "l)_Adjust_Overlay_Burn.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "soft_airbrush.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.1
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "studio_pen.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.15
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "t)_Shapes_Fill.kpp": [],
+  "t)_Shapes_Mecha.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "t)_Shapes_Rounded.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "t)_Shapes_Spikes.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "t)_Shapes_Square.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.0452261
+        ],
+        [
+          0.311557,
+          0.226131
+        ],
+        [
+          0.79397,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "technical_pencil.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.3
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.2
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "u)_Pixel_Art.kpp": [],
+  "u)_Pixel_Art_Dithering.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "u)_Pixel_Art_Fill.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "v)_Clone_Tool.kpp": [],
+  "v)_Distort_Grow.kpp": [],
+  "v)_Distort_Move.kpp": [],
+  "v)_Distort_Shrink.kpp": [],
+  "v)_Experimental_Webs.kpp": [],
+  "v)_Sketching-1_Chrome_Thin.kpp": [],
+  "v)_Sketching-2_Chrome_Large.kpp": [],
+  "v)_Sketching-3_Leaky.kpp": [],
+  "v)_Texture_Impressionism.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    }
+  ],
+  "v)_Texture_Pointillism.kpp": [],
+  "w)_Texture_Normal_Map.kpp": [],
+  "x)_Filter_Blur.kpp": [],
+  "x)_Filter_Sharpen.kpp": [],
+  "y)_Screentone_Moire.kpp": [],
+  "y)_Screentone_Pressure.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Screentones_Regular.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Big.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Crackles.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Hair.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Large_Splat.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Noise.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Random_Particles.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.58952
+        ],
+        [
+          0.271948,
+          0.624454
+        ],
+        [
+          0.614333,
+          0.90393
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Reptile.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Snow_Pile.kpp": [],
+  "y)_Texture_Spines.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Splat.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Spray.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "y)_Texture_Starfield.kpp": [],
+  "y)_Texture_Wood_Fiber.kpp": [
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "rotation",
+      "calculationMode": "multiply",
+      "sensor": "stroke_direction",
+      "points": []
+    },
+    {
+      "param": "texture strength",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Bokeh.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "flow",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Floor.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Grass.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Grass_Patch.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Hearts.kpp": [],
+  "z)_Stamp_Herbals.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Leaves.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Mountains_Distant.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Shoujo_Bubbles.kpp": [],
+  "z)_Stamp_Sparkles.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": [
+        [
+          0.0,
+          0.213679
+        ],
+        [
+          0.380598,
+          0.623459
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "z)_Stamp_Stylised_Tree.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Vegetal.kpp": [
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ],
+  "z)_Stamp_Water.kpp": [
+    {
+      "param": "size",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    },
+    {
+      "param": "opacity",
+      "calculationMode": "multiply",
+      "sensor": "pressure",
+      "points": []
+    }
+  ]
+}
