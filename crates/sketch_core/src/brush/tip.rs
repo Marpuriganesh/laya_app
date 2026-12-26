@@ -22,6 +22,22 @@ pub enum BrushTipType {
     },
 }
 
+impl BrushTipType {
+    /// Half the dab box in pixels, `(half_width, half_height)`, for a dab of `diameter` at full size.
+    /// Auto tips are a square box of `diameter`. Image tips are `diameter * scale` wide and
+    /// `diameter * scale * h / w` tall, so the image centre sits on the stroke point on both axes.
+    pub fn half_extent(&self, diameter: f32) -> (f32, f32) {
+        match self {
+            Self::Auto { .. } => (diameter * 0.5, diameter * 0.5),
+            Self::Predefined { tip_data, scale, .. } => {
+                let half_width = diameter * scale * 0.5;
+                let height_ratio = tip_data.height as f32 / tip_data.width.max(1) as f32;
+                (half_width, half_width * height_ratio)
+            }
+        }
+    }
+}
+
 impl Default for BrushTipType {
     fn default() -> Self {
         Self::Auto {
@@ -178,17 +194,18 @@ impl BrushTipRasterizer {
         sub_y: f32,
         out_mask: &mut Vec<u8>,
     ) -> (usize, usize) {
-        let size = target_diameter.ceil() as usize + 2;
-        let total_pixels = size * size;
+        let src_w = tip.width as f32;
+        let src_h = tip.height as f32;
+        // Krita sizes an image tip by its width: width = size, height = size * h / w.
+        // Uniform scale, so a tall tip is not squeezed into a square (KisPredefinedBrushModel, scale = size / width).
+        let scale = target_diameter / src_w.max(1.0);
+        let size_x = target_diameter.ceil() as usize + 2;
+        let size_y = (src_h * scale).ceil() as usize + 2;
+        let total_pixels = size_x * size_y;
         if out_mask.len() < total_pixels {
             out_mask.resize(total_pixels, 0);
         }
 
-        let src_w = tip.width as f32;
-        let src_h = tip.height as f32;
-        let max_dim = src_w.max(src_h).max(1.0);
-
-        let scale = target_diameter / max_dim;
         let inv_scale = 1.0 / scale.max(0.001);
         let src_cx = src_w * 0.5;
         let src_cy = src_h * 0.5;
@@ -202,13 +219,13 @@ impl BrushTipRasterizer {
             let step_x = inv_scale;
             let start_dx = 0.5 - sub_x;
 
-            for y in 0..size {
+            for y in 0..size_y {
                 let dy = (y as f32 + 0.5) - sub_y;
                 let yr = dy * inv_scale + src_cy;
-                let row = y * size;
+                let row = y * size_x;
 
                 if yr < 0.0 || yr >= src_h - 1.0 {
-                    out_mask[row..row + size].fill(0);
+                    out_mask[row..row + size_x].fill(0);
                     continue;
                 }
 
@@ -221,7 +238,7 @@ impl BrushTipRasterizer {
 
                 let mut xr = start_dx * inv_scale + src_cx;
 
-                for x in 0..size {
+                for x in 0..size_x {
                     if xr < 0.0 || xr >= src_w - 1.0 {
                         out_mask[row + x] = 0;
                     } else {
@@ -251,14 +268,14 @@ impl BrushTipRasterizer {
             let step_yr = sin_a * inv_scale;
             let start_dx = 0.5 - sub_x;
 
-            for y in 0..size {
+            for y in 0..size_y {
                 let dy = (y as f32 + 0.5) - sub_y;
-                let row = y * size;
+                let row = y * size_x;
 
                 let mut xr = (start_dx * cos_a - dy * sin_a) * inv_scale + src_cx;
                 let mut yr = (start_dx * sin_a + dy * cos_a) * inv_scale + src_cy;
 
-                for x in 0..size {
+                for x in 0..size_x {
                     if xr < 0.0 || xr >= src_w - 1.0 || yr < 0.0 || yr >= src_h - 1.0 {
                         out_mask[row + x] = 0;
                     } else {
@@ -289,7 +306,7 @@ impl BrushTipRasterizer {
             }
         }
 
-        (size, size)
+        (size_x, size_y)
     }
 }
 
@@ -368,5 +385,67 @@ mod tests {
         assert_eq!(tip.mask[1], 255);
         assert_eq!(tip.mask[2], 0);
         assert_eq!(tip.mask[3], 128);
+    }
+}
+
+#[cfg(test)]
+mod image_tip_size_tests {
+    use super::*;
+
+    /// A solid white mask of the given tip size, so every sampled pixel is inked.
+    fn solid_tip(width: u32, height: u32) -> PredefinedTipData {
+        PredefinedTipData { width, height, mask: vec![255; (width * height) as usize], color_data: None }
+    }
+
+    /// Number of inked pixels along the middle row (x-extent) and middle column (y-extent) of a dab box.
+    fn inked_extent(mask: &[u8], box_w: usize, box_h: usize) -> (usize, usize) {
+        let row = box_h / 2;
+        let col = box_w / 2;
+        let width = (0..box_w).filter(|&x| mask[row * box_w + x] > 127).count();
+        let height = (0..box_h).filter(|&y| mask[y * box_w + col] > 127).count();
+        (width, height)
+    }
+
+    #[test]
+    fn tall_image_tip_is_as_wide_as_the_size_and_scales_height_by_aspect() {
+        // 20 px wide, 40 px tall. Krita: width = size, height = size * 40 / 20 = 2 x size.
+        let tip = solid_tip(20, 40);
+        let mut mask = Vec::new();
+        let (box_w, box_h) = BrushTipRasterizer::new().render_predefined_tip(&tip, 10.0, 0.0, 5.0, 10.0, &mut mask);
+        let (width, height) = inked_extent(&mask, box_w, box_h);
+        assert!((9..=11).contains(&width), "width {width} should be the size 10");
+        assert!((19..=21).contains(&height), "height {height} should be 20");
+    }
+
+    #[test]
+    fn wide_image_tip_is_as_wide_as_the_size() {
+        let tip = solid_tip(40, 20);
+        let mut mask = Vec::new();
+        let (box_w, box_h) = BrushTipRasterizer::new().render_predefined_tip(&tip, 10.0, 0.0, 5.0, 2.5, &mut mask);
+        let (width, height) = inked_extent(&mask, box_w, box_h);
+        assert!((9..=11).contains(&width), "width {width} should be the size 10");
+        assert!((4..=6).contains(&height), "height {height} should be 5");
+    }
+
+    #[test]
+    fn half_extent_of_auto_tip_is_a_square_of_the_diameter() {
+        let auto = BrushTipType::Auto { aspect_ratio: 0.5, angle_radians: 0.0 };
+        assert_eq!(auto.half_extent(10.0), (5.0, 5.0));
+    }
+
+    #[test]
+    fn half_extent_of_image_tip_follows_width_and_aspect() {
+        let predefined = BrushTipType::Predefined { tip_data: Arc::new(solid_tip(20, 40)), scale: 1.0, angle_radians: 0.0 };
+        assert_eq!(predefined.half_extent(10.0), (5.0, 10.0));
+    }
+
+    #[test]
+    fn zero_or_negative_size_image_tip_does_not_panic() {
+        let tip = solid_tip(3, 3);
+        let mut mask = Vec::new();
+        for target in [0.0_f32, -4.0] {
+            let (box_w, box_h) = BrushTipRasterizer::new().render_predefined_tip(&tip, target, 0.0, 0.0, 0.0, &mut mask);
+            assert!(box_w >= 2 && box_h >= 2);
+        }
     }
 }

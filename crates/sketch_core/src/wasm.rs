@@ -369,6 +369,7 @@ impl WasmBrushEngine {
             moving_average: existing_moving_average,
             pull_string: existing_pull_string,
             dynamics: existing_dynamics,
+            painting_mode: self.engine.config.painting_mode,
         };
     }
 

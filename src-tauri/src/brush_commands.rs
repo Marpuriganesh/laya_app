@@ -970,6 +970,8 @@ impl From<BrushConfigDto> for BrushConfig {
             moving_average: sketch_core::stroke::MovingAverageConfig::default(),
             pull_string: sketch_core::stroke::PullStringConfig::default(),
             dynamics: sketch_core::brush::BrushDynamicsConfig::default(),
+            // The DTO has no painting mode. The write path keeps the preset's value, like dynamics.
+            painting_mode: sketch_core::brush::PaintingMode::default(),
         }
     }
 }
@@ -999,6 +1001,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let existing_tip_type = session.engine.config.tip_type.clone();
         let existing_blend_mode = session.engine.config.blend_mode;
         let existing_dynamics = session.engine.config.dynamics.clone();
+        let existing_painting_mode = session.engine.config.painting_mode;
         let preserve_blend_mode = config.blend_mode.is_none() && !config.is_erase;
         let existing_size_by_pressure = session.engine.config.size_by_pressure;
         let existing_opacity_by_pressure = session.engine.config.opacity_by_pressure;
@@ -1013,6 +1016,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         new_config.texture = existing_texture;
         new_config.texture_by_pressure = existing_texture_by_pressure;
         new_config.dynamics = existing_dynamics;
+        new_config.painting_mode = existing_painting_mode;
         new_config.size_by_pressure = size_by_pressure.unwrap_or(existing_size_by_pressure);
         new_config.opacity_by_pressure = opacity_by_pressure.unwrap_or(existing_opacity_by_pressure);
 

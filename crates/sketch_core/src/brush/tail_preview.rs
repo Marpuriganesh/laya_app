@@ -109,6 +109,19 @@ mod tests {
     }
 
     #[test]
+    fn preview_pixels_equal_what_release_commits_in_wash_mode() {
+        let config = BrushConfig { painting_mode: crate::brush::PaintingMode::Wash, opacity: 0.6, flow: 0.5, ..ink_config(false) };
+        let (engine, stack) = stroke_with_pending_tail(config);
+        let preview = engine.preview_release_tail(&stack).expect("pending tail has dabs");
+
+        let mut committed_stack = stack.clone();
+        let mut committing_engine = engine.clone();
+        committing_engine.finish_stroke_on_stack(&mut committed_stack).expect("release stamps the tail");
+        let committed_pixels = committed_stack.composite_rect_with_layer(&preview.rect, 0, &committed_stack.layers[0]);
+        assert_eq!(preview.pixels, committed_pixels, "wash preview must match the committed display pixels");
+    }
+
+    #[test]
     fn preview_pixels_equal_what_release_commits_for_the_tail() {
         let (engine, stack) = stroke_with_pending_tail(ink_config(false));
         let preview = engine.preview_release_tail(&stack).expect("pending tail has dabs");

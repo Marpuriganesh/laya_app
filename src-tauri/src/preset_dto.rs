@@ -314,6 +314,7 @@ mod tests {
             airbrush: false,
             options: Vec::new(),
             texture: None,
+            paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
         }

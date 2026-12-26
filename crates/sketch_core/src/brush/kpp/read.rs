@@ -18,6 +18,7 @@ pub(super) fn read_settings(document: &Document) -> KppSettings {
         airbrush: flag(document, "PaintOpSettings/isAirbrushing"),
         options,
         texture: read_texture(document),
+        paint_op_action: param_text(document, "PaintOpAction").and_then(|text| text.parse::<i32>().ok()),
         laya_smoothing: param_text(document, "laya_smoothing").map(|text| display(&text)),
         laya_tags: param_text(document, "laya_tags").map(|text| display(&text)),
     }

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use super::blend::{ColorBlendMode, TextureBlendMode};
-use super::config::BrushConfig;
+use super::config::{BrushConfig, PaintingMode};
 use super::dynamics::{
     BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, PropertyDynamicsConfig,
     SensorDynamicsMapping, SensorType,
@@ -74,6 +74,7 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     apply_tip(settings.tip.as_ref(), assets.tip.as_ref(), &mut config, &mut ignored);
     config.opacity = strength_or_one(settings, OptionKind::Opacity);
     config.flow = strength_or_one(settings, OptionKind::Flow);
+    config.painting_mode = painting_mode(settings);
     let image_tip = matches!(config.tip_type, BrushTipType::Predefined { .. });
     config.dynamics = build_dynamics(settings, image_tip, &mut ignored);
     config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), &mut ignored);
@@ -102,6 +103,15 @@ fn reset_preset_fields(base: &BrushConfig) -> BrushConfig {
         opacity: 1.0,
         flow: 1.0,
         ..base.clone()
+    }
+}
+
+/// Krita `KisPaintingModeOptionData::read`: only the value 1 is build-up; any other stored value is wash.
+/// A preset with no `PaintOpAction` is build-up, as Krita treats it (`paintIncremental`, kis_brush_based_paintop_settings.cpp:72).
+fn painting_mode(settings: &KppSettings) -> PaintingMode {
+    match settings.paint_op_action {
+        None | Some(1) => PaintingMode::Buildup,
+        Some(_) => PaintingMode::Wash,
     }
 }
 
@@ -596,9 +606,22 @@ mod tests {
             airbrush: false,
             options: Vec::new(),
             texture: None,
+            paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
         }
+    }
+
+    #[test]
+    fn painting_mode_follows_krita_paint_op_action() {
+        let mut settings = plain_settings("paintbrush", None);
+        assert_eq!(painting_mode(&settings), PaintingMode::Buildup, "no stored action is build-up, as Krita reads it");
+        settings.paint_op_action = Some(1);
+        assert_eq!(painting_mode(&settings), PaintingMode::Buildup);
+        settings.paint_op_action = Some(2);
+        assert_eq!(painting_mode(&settings), PaintingMode::Wash);
+        settings.paint_op_action = Some(0);
+        assert_eq!(painting_mode(&settings), PaintingMode::Wash, "Krita treats every value other than 1 as wash");
     }
 
     fn auto_tip(diameter: f32, ratio: f32, hfade: f32, vfade: f32, spacing: f32, angle: f32) -> Tip {

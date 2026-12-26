@@ -5,6 +5,8 @@ use crate::brush::config::BrushConfig;
 use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::brush::rasterizer::MaskRasterizer;
 use crate::brush::rect::Rect;
+use crate::brush::wash::WashStroke;
+use crate::brush::PaintingMode;
 use crate::composite::{CompositeStack, EditTarget};
 use crate::stroke::event::StrokeEvent;
 use crate::stroke::moving_average::MovingAverageStabilizer;
@@ -60,6 +62,8 @@ pub struct PixelBrushEngine {
     pub has_initial_direction: bool,
     prev_raw_event: Option<StrokeEvent>,
     scratch_mask: Vec<u8>,
+    /// Coverage and pre-stroke pixels for `PaintingMode::Wash`. Cleared at each stroke start.
+    pub wash: WashStroke,
     /// Per-dab observer log. `None` (the default) records nothing and allocates nothing.
     pub dab_log: Option<Vec<DabRecord>>,
     /// Seed for Krita fuzzy sensors. Set it with `set_stroke_seed` before `begin_stroke`. Same seed, same stroke.
@@ -88,6 +92,7 @@ impl PixelBrushEngine {
             has_initial_direction: false,
             prev_raw_event: None,
             scratch_mask: Vec::with_capacity(4096),
+            wash: WashStroke::default(),
             dab_log: None,
             stroke_seed: 0,
             dab_counter: Cell::new(0),
@@ -140,7 +145,9 @@ impl PixelBrushEngine {
         let config = &self.config;
         let tip_rasterizer = &self.tip_rasterizer;
         let blitter = &self.blitter;
+        self.wash.clear();
         let scratch = &mut self.scratch_mask;
+        let wash = &mut self.wash;
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
         let stroke_seed = self.stroke_seed;
@@ -159,7 +166,7 @@ impl PixelBrushEngine {
         let seed_event = self.pull_string.begin_stroke(event_after_avg, &self.config.pull_string);
 
         self.trajectory.begin_stroke(seed_event, |dab| {
-            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log);
+            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log);
         });
 
         dirty
@@ -200,6 +207,7 @@ impl PixelBrushEngine {
                 let tip_rasterizer = &self.tip_rasterizer;
                 let blitter = &self.blitter;
                 let scratch = &mut self.scratch_mask;
+                let wash = &mut self.wash;
                 let alpha_locked = self.alpha_locked;
                 let dab_log = &mut self.dab_log;
                 let stroke_seed = self.stroke_seed;
@@ -209,7 +217,7 @@ impl PixelBrushEngine {
                     stabilized_event,
                     |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction, Self::peek_fuzzy(stroke_seed, dab_counter)),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -256,6 +264,7 @@ impl PixelBrushEngine {
         let tip_rasterizer = &self.tip_rasterizer;
         let blitter = &self.blitter;
         let scratch = &mut self.scratch_mask;
+        let wash = &mut self.wash;
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
         let stroke_seed = self.stroke_seed;
@@ -275,7 +284,7 @@ impl PixelBrushEngine {
                     stabilized_event,
                     |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -291,7 +300,7 @@ impl PixelBrushEngine {
                 final_event,
                 |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                 |dab| {
-                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
+                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                         dirty_rect = match dirty_rect {
                             None => Some(r),
                             Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -307,7 +316,7 @@ impl PixelBrushEngine {
         self.trajectory.finish_stroke(
             |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -532,6 +541,7 @@ impl PixelBrushEngine {
             &self.tip_rasterizer,
             &self.blitter,
             &mut self.scratch_mask,
+            &mut self.wash,
             canvas,
             self.current_velocity,
             self.total_distance,
@@ -550,6 +560,7 @@ impl PixelBrushEngine {
         tip_rasterizer: &crate::brush::tip::BrushTipRasterizer,
         blitter: &CanvasBlitter,
         scratch_mask: &mut Vec<u8>,
+        wash: &mut WashStroke,
         canvas: &mut CanvasView,
         velocity_px_sec: f32,
         distance_px: f32,
@@ -561,8 +572,9 @@ impl PixelBrushEngine {
     ) -> Option<Rect> {
         let diameter = Self::compute_diameter_impl(&event, config, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy);
         let radius = diameter * 0.5;
-        let dest_x = (event.x - radius).floor() as i32;
-        let dest_y = (event.y - radius).floor() as i32;
+        let (half_width, half_height) = config.tip_type.half_extent(diameter);
+        let dest_x = (event.x - half_width).floor() as i32;
+        let dest_y = (event.y - half_height).floor() as i32;
         let sub_x = event.x - dest_x as f32;
         let sub_y = event.y - dest_y as f32;
 
@@ -644,18 +656,22 @@ impl PixelBrushEngine {
             );
         }
 
-        let mut flow_opacity = config.flow * config.opacity;
+        // Per-dab alpha: flow times the opacity, flow and pressure dynamics. The master opacity is not
+        // in here. Buildup multiplies it in per dab; Wash applies it once to the whole stroke.
+        let mut dab_alpha = config.flow;
         if config.dynamics.opacity.is_active() {
-            flow_opacity *= config.dynamics.opacity.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Opacity);
+            dab_alpha *= config.dynamics.opacity.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Opacity);
         } else if config.opacity_by_pressure {
-            flow_opacity *= Self::map_pressure(event.pressure, config);
+            dab_alpha *= Self::map_pressure(event.pressure, config);
         }
 
         let mut flow_dynamic = 1.0_f32;
         if config.dynamics.flow.is_active() {
             flow_dynamic = config.dynamics.flow.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Flow);
-            flow_opacity *= flow_dynamic;
+            dab_alpha *= flow_dynamic;
         }
+        let is_wash = config.painting_mode == PaintingMode::Wash;
+        let flow_opacity = if is_wash { dab_alpha } else { dab_alpha * config.opacity };
 
         let mut final_dest_x = dest_x;
         let mut final_dest_y = dest_y;
@@ -694,6 +710,9 @@ impl PixelBrushEngine {
             config.blend_mode
         };
 
+        if is_wash {
+            return wash.blit_dab(canvas, scratch_mask, dab_w, dab_h, final_dest_x, final_dest_y, config.color, dab_alpha, config.opacity, mode, alpha_locked);
+        }
         blitter.blit_dab_locked(
             canvas,
             scratch_mask,

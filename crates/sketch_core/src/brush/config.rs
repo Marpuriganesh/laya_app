@@ -1,3 +1,12 @@
+/// How a stroke's dabs combine (Krita `PaintOpAction`, KisPaintingModeOptionData.cpp:15-16).
+/// `Buildup` composites every dab onto the layer. `Wash` caps the whole stroke at the stroke opacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaintingMode {
+    #[default]
+    Buildup,
+    Wash,
+}
+
 /// Configuration parameters defining brush tip geometry, dynamics, and blending.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrushConfig {
@@ -37,6 +46,8 @@ pub struct BrushConfig {
     pub pull_string: crate::stroke::PullStringConfig,
     /// Multi-sensor brush dynamics (pressure, tilt, velocity, jitter, distance).
     pub dynamics: crate::brush::dynamics::BrushDynamicsConfig,
+    /// Buildup or Wash. Wash caps the stroke at `opacity` (see `brush::wash`).
+    pub painting_mode: PaintingMode,
 }
 
 impl BrushConfig {
@@ -62,6 +73,7 @@ impl BrushConfig {
             moving_average: crate::stroke::MovingAverageConfig::default(),
             pull_string: crate::stroke::PullStringConfig::default(),
             dynamics: crate::brush::dynamics::BrushDynamicsConfig::default(),
+            painting_mode: PaintingMode::default(),
         }
     }
 }
@@ -87,6 +99,7 @@ impl Default for BrushConfig {
             moving_average: crate::stroke::MovingAverageConfig::default(),
             pull_string: crate::stroke::PullStringConfig::default(),
             dynamics: crate::brush::dynamics::BrushDynamicsConfig::default(),
+            painting_mode: PaintingMode::default(),
         }
     }
 }

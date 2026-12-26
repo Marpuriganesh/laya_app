@@ -12,6 +12,8 @@ pub struct KppSettings {
     /// Curve options present in the file.
     pub options: Vec<(OptionKind, CurveOption)>,
     pub texture: Option<Texture>,
+    /// Raw `PaintOpAction`: 1 = build-up, 2 = wash. Absent when the preset does not store it.
+    pub paint_op_action: Option<i32>,
     /// Smoothing as JSON. Laya-only; Krita has no per-brush equivalent.
     pub laya_smoothing: Option<String>,
     /// Comma-separated tags. Laya-only.

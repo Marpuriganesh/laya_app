@@ -30,6 +30,7 @@ pub mod resource;
 pub mod texture;
 pub mod tail_preview;
 pub mod tip;
+pub mod wash;
 
 pub use blend::{
     blend_channel_add, blend_channel_color_burn, blend_channel_color_dodge, blend_channel_darken,
@@ -43,7 +44,7 @@ pub use blend::{
 };
 pub use blitter::CanvasBlitter;
 pub use canvas::CanvasView;
-pub use config::BrushConfig;
+pub use config::{BrushConfig, PaintingMode};
 pub use dynamics::{
     BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, DynamicsParts, PropertyDynamicsConfig,
     SensorDynamicsMapping, SensorType,
