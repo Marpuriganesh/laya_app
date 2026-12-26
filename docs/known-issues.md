@@ -13,6 +13,8 @@ Minor items are fixed later. Compatibility gaps are being worked on. Krita compa
 | Wash mode not ported | Turn on wash mode and compare with Krita. | Open, being worked. |
 | Spacing minimum/axes and softness sensor differ from Krita | Compare spacing and softness sensor settings with Krita. See `docs/krita-parity.md`. | Open, being worked. |
 | Rotation, fuzzy, scatter, airbrush partial or missing | Set these options and compare with Krita. | Open, being worked. |
-| Texture mode numbering and rotation curve unit unverified | Compare texture mode and rotation curve values with Krita. | Unverified. |
+| Texture modes 2, 3, 6-15 unsupported; DARKEN and OVERLAY formulas not verified | Use a texture with a Krita mode 2, 3 or 6-15 and compare with Krita. Numbering is verified (`KisTextureOptionData.h:29-45`). | Partly fixed. |
+| Rotation curve unit verified only at strength 1 with one sensor | Compare a rotation curve at strength below 1 and with two sensors against Krita. | Partly fixed. |
+| Undo (parked: needs proper planning) | Undo is not designed yet. Do not start it without a plan. | Parked. |
 | Non-square image tips sized differently from Krita | Use a non-square image tip and compare the dab size with Krita. | Open, being worked. |
 | Never image-compared with Krita | Headless Krita scripting failed. HOME override is not honoured by Krita on macOS, so do not run Krita against the real profile. | Not done. |

@@ -305,19 +305,16 @@ fn texture_strength(option: Option<&CurveOption>, ignored: &mut Vec<String>) -> 
     unit(option.strength, 1.0)
 }
 
-/// Krita texturing mode numbers 0..=8 map to the engine modes in the same order.
-/// Krita's own numbering is not verified; anything else is reported as unsupported.
+/// Krita `KisTextureOptionData::TexturingMode` (KisTextureOptionData.h:29-45) to engine modes.
+/// Only modes the engine has are mapped: 0 MULTIPLY, 1 SUBTRACT, 4 DARKEN, 5 OVERLAY.
+/// The rest (2 LIGHTNESS, 3 GRADIENT, 6..15 dodge, burn, hard mix, height) are reported as unsupported.
+/// Formula parity with Krita's DARKEN and OVERLAY is not verified.
 fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
     match mode {
         0 => Some(TextureBlendMode::Multiply),
         1 => Some(TextureBlendMode::Subtract),
-        2 => Some(TextureBlendMode::Add),
-        3 => Some(TextureBlendMode::Screen),
-        4 => Some(TextureBlendMode::Overlay),
-        5 => Some(TextureBlendMode::Divide),
-        6 => Some(TextureBlendMode::Darken),
-        7 => Some(TextureBlendMode::Lighten),
-        8 => Some(TextureBlendMode::Parallel),
+        4 => Some(TextureBlendMode::Darken),
+        5 => Some(TextureBlendMode::Overlay),
         _ => None,
     }
 }
@@ -337,17 +334,64 @@ fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<Str
         };
         let name = option_label(kind);
         if kind == OptionKind::Ratio && image_tip {
-            ignored.push("ratio curve is not applied: image tips have no aspect ratio".to_string());
+            // Krita scales image tips by ratio too (kis_qimage_pyramid.cpp:136, kis_dab_shape.h:37).
+            // Not applied here yet: stretching image tips is not implemented.
+            ignored.push("ratio curve is not applied on image tips yet (Krita applies it)".to_string());
             continue;
-        }
-        if !matches!(kind, OptionKind::Opacity | OptionKind::Flow) && (option.strength - 1.0).abs() > 1e-6 {
-            ignored.push(format!("{name} curve strength {:.2} is not applied", option.strength));
         }
         if let Some(property) = property_mut(&mut dynamics, kind) {
             *property = build_property(option, name, ignored);
+            apply_curve_strength(kind, option.strength, property, name, ignored);
         }
     }
     dynamics
+}
+
+/// Folds a curve's strength into its mappings, as Krita does. Krita multiplies the combined sensor
+/// output by the strength (KisCurveOption.cpp:70, 78-86, 156), so the mapping max is the strength.
+/// Opacity and flow keep their strength as the base value, so it is skipped for them.
+fn apply_curve_strength(kind: OptionKind, strength: f32, property: &mut PropertyDynamicsConfig, name: &str, ignored: &mut Vec<String>) {
+    if matches!(kind, OptionKind::Opacity | OptionKind::Flow) || (strength - 1.0).abs() < 1e-6 {
+        return;
+    }
+    if kind == OptionKind::Rotation {
+        apply_rotation_strength(strength, property, name, ignored);
+    } else {
+        scale_mappings(strength, property);
+    }
+}
+
+/// Multiply mode scales only the first mapping: Krita multiplies the sensor product by the
+/// strength once, so scaling every mapping would give strength^n. Add, max and min commute with a
+/// positive scale, so every mapping is scaled there.
+fn scale_mappings(strength: f32, property: &mut PropertyDynamicsConfig) {
+    match property.calculation_mode {
+        DynamicsCalculationMode::Multiply => {
+            if let Some(first) = property.mappings.first_mut() {
+                first.max_output = strength;
+            }
+        }
+        _ => {
+            for mapping in &mut property.mappings {
+                mapping.max_output = strength;
+            }
+        }
+    }
+}
+
+/// Krita rotation (KisCurveOption.cpp:61-75, KisRotationOption.cpp:34-52): with one sensor output `c` in [0,1] and
+/// base angle 0, the angle in half turns is `1 - s * (1 - 2c)`, so in turns it is
+/// `(1 - s) / 2 + s * c`. A mapping with min `(1 - s) / 2` and max `(1 + s) / 2` gives that exactly.
+/// Several sensors combine before this mapping in Krita, which the engine cannot express for s != 1.
+fn apply_rotation_strength(strength: f32, property: &mut PropertyDynamicsConfig, name: &str, ignored: &mut Vec<String>) {
+    match property.mappings.as_mut_slice() {
+        [] => {}
+        [only] => {
+            only.min_output = (1.0 - strength) / 2.0;
+            only.max_output = (1.0 + strength) / 2.0;
+        }
+        _ => ignored.push(format!("{name} curve strength {strength:.2} is not applied with more than one sensor")),
+    }
 }
 
 fn build_property(option: &CurveOption, name: &str, ignored: &mut Vec<String>) -> PropertyDynamicsConfig {
@@ -429,7 +473,9 @@ fn note_unapplied(settings: &KppSettings, ignored: &mut Vec<String>) {
     if settings.airbrush {
         ignored.push("airbrush mode is not supported".to_string());
     }
-    if let Some(scatter) = settings.option(OptionKind::Scatter).filter(|option| option.checked) {
+    // Krita scatter jitter is diameter * strength (KisScatterOption.cpp:34-40, KisCurveOption.cpp:78-86),
+    // so strength 0 means no scatter.
+    if let Some(scatter) = settings.option(OptionKind::Scatter).filter(|option| option.checked && option.strength > 0.0) {
         ignored.push(format!("scatter {:.2} is not supported", scatter.strength));
     }
 }
@@ -966,6 +1012,101 @@ mod tests {
         ];
         let loaded = load(&settings);
         assert!(loaded.ignored.iter().any(|line| line.contains("scatter 0.40")), "{:?}", loaded.ignored);
-        assert!(loaded.ignored.iter().any(|line| line.contains("size curve strength 0.50")), "{:?}", loaded.ignored);
+        assert!(!loaded.ignored.iter().any(|line| line.contains("size curve strength")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn checked_scatter_with_zero_strength_is_not_reported() {
+        // Krita scatter jitter is diameter * strength, so 0 scatters nothing (KisScatterOption.cpp:34-40).
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = vec![(OptionKind::Scatter, curve_option(true, false, 0.0, 0, Vec::new()))];
+        let loaded = load(&settings);
+        assert!(!loaded.ignored.iter().any(|line| line.contains("scatter")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn size_curve_strength_scales_the_single_mapping() {
+        let mut ignored = Vec::new();
+        let settings = settings_with(vec![(OptionKind::Size, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())]))]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let mapping = &dynamics.size.mappings[0];
+        assert_close(mapping.min_output, 0.0);
+        assert_close(mapping.max_output, 0.5);
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn multiply_strength_is_applied_once_across_sensors() {
+        // Krita: strength * (p1 * p2). The first mapping carries the strength, the second stays 1.
+        let mut ignored = Vec::new();
+        let sensors = vec![sensor("pressure", Vec::new()), sensor("speed", Vec::new())];
+        let settings = settings_with(vec![(OptionKind::Size, curve_option(true, true, 0.5, 0, sensors))]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        assert_close(dynamics.size.mappings[0].max_output, 0.5);
+        assert_close(dynamics.size.mappings[1].max_output, 1.0);
+    }
+
+    #[test]
+    fn rotation_strength_maps_sensor_to_half_turn_span() {
+        // Krita: angle in half turns = 1 - s * (1 - 2c). In turns that is (1 - s) / 2 + s * c.
+        // Engine angle = mapping output * TAU, so min and max must be (1 - s) / 2 and (1 + s) / 2.
+        let mut ignored = Vec::new();
+        let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 0.19, 0, vec![sensor("pressure", Vec::new())]))]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        let mapping = &dynamics.angle.mappings[0];
+        assert_close(mapping.min_output, 0.405);
+        assert_close(mapping.max_output, 0.595);
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn rotation_unit_at_full_strength_is_one_turn_per_sensor_range() {
+        // At strength 1 Krita gives angle = 2c half turns = c turns, so the mapping stays [0, 1].
+        let mut ignored = Vec::new();
+        let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("pressure", Vec::new())]))]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        assert_close(dynamics.angle.mappings[0].min_output, 0.0);
+        assert_close(dynamics.angle.mappings[0].max_output, 1.0);
+    }
+
+    #[test]
+    fn rotation_strength_with_two_sensors_is_reported() {
+        let mut ignored = Vec::new();
+        let sensors = vec![sensor("pressure", Vec::new()), sensor("speed", Vec::new())];
+        let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 0.5, 0, sensors))]);
+        build_dynamics(&settings, false, &mut ignored);
+        assert!(ignored.iter().any(|line| line.contains("rotation curve strength 0.50")), "{ignored:?}");
+    }
+
+    #[test]
+    fn opacity_curve_strength_is_not_folded_again() {
+        let mut ignored = Vec::new();
+        let settings = settings_with(vec![(OptionKind::Opacity, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())]))]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        assert_close(dynamics.opacity.mappings[0].max_output, 1.0);
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn texture_modes_use_krita_numbers() {
+        // KisTextureOptionData.h:29-45 gives MULTIPLY 0, SUBTRACT 1, DARKEN 4, OVERLAY 5.
+        assert_eq!(texture_blend_mode(0), Some(TextureBlendMode::Multiply));
+        assert_eq!(texture_blend_mode(1), Some(TextureBlendMode::Subtract));
+        assert_eq!(texture_blend_mode(4), Some(TextureBlendMode::Darken));
+        assert_eq!(texture_blend_mode(5), Some(TextureBlendMode::Overlay));
+    }
+
+    #[test]
+    fn texture_modes_without_an_engine_equivalent_are_unsupported() {
+        // 2 LIGHTNESS, 3 GRADIENT, 6..=15 are Krita modes the engine does not have. 16 is out of range.
+        for mode in [2u8, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 255] {
+            assert_eq!(texture_blend_mode(mode), None, "mode {mode}");
+        }
+    }
+
+    fn settings_with(options: Vec<(OptionKind, CurveOption)>) -> KppSettings {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = options;
+        settings
     }
 }

@@ -23,29 +23,29 @@ Survey only: no source code changed. Generated from the local bundles in `test-b
 | 23 | Size: fuzzy sensor not supported | c) SK2-05; c) SK2-13; inkP 01 | Ink_Pro, Krita_4, Sketch_V2, inkT, j) WaterC | hard (same as rotation) | `brush/preset_load.rs` `engine_sensor` |
 | 16 | Scatter option not implemented | c)_Pencil-1_Hard; c)_Pencil-2; inkP 01 | Ink_Pro, Krita_4, inkT, j) Spread | hard (jitter + random seed) | `brush/engine.rs` dab placement; `preset_load.rs` `note_unapplied` |
 | 10 | Airbrush mode not implemented | c) SK2-09; c) SK2-10; inkT 02 | Krita_4, Sketch_V2, inkT, j) WaterC x3 | medium (rate-based dab emission) | `brush/engine.rs`; flag read in `brush/kpp/read.rs` |
-| 8 | Texture blend mode number not mapped (10, 13, 15) | inkP 17; inkP 18; inkP 20 | Ink_Pro, inkT | cheap if Krita numbering is confirmed | `brush/preset_load.rs` `texture_blend_mode` |
+| 8 | Texture blend mode not supported: Krita 2, 3, 6-15 (lightness, gradient, dodge/burn, hard mix, height). Krita 0, 1, 4, 5 now mapped (numbering verified, KisTextureOptionData.h:29-45) | inkP 17; inkP 18; inkP 20 | Ink_Pro, inkT | hard for the rest (no engine mode); 2 and 3 are lightness/gradient maps | `brush/preset_load.rs` `texture_blend_mode` |
 | 5 | Pattern file missing from bundles (not an engine gap) | f)_Dry_Roller; g)_Dry_Brushing | Krita_4 | n/a (asset not in the bundles) | none |
 | 4 | Tip `.svg` not supported (shown as round) | inkT 14; inkT 15; inkT 16 | Krita_4, inkT | hard (no SVG rasteriser) | `brush/preset_files.rs` tip loading |
 | 3 | Rotation: fuzzystroke sensor not supported | c) SK2-03; c) SK2-06; c) SK2-07 | Sketch_V2 | hard (same as fuzzy) | `brush/preset_load.rs` `engine_sensor` |
-| 3 | Ratio curve on image tip (reported as no effect, see below) | c) SK2-08; inkP 17; inkT 02 | Ink_Pro, Sketch_V2, inkT | medium (verify Krita first) | `brush/preset_load.rs` `build_dynamics` |
+| 3 | Ratio curve on image tip: Krita applies it (`kis_qimage_pyramid.cpp:136`, `kis_dab_shape.h:37`); engine still does not | c) SK2-08; inkP 17; inkT 02 | Ink_Pro, Sketch_V2, inkT | medium (stretch image tip by ratio) | `brush/preset_load.rs` `build_dynamics` |
 | 2 | Ratio: fuzzy sensor not supported | inkP 11 Gaps; t)_Shapes_Square | Ink_Pro, Krita_4 | hard | `brush/preset_load.rs` `engine_sensor` |
 | 2 | Tip file missing from bundles (not an engine gap) | inkP 23; inkT 04 | Ink_Pro, inkT | n/a | none |
 | 2 | Spacing: fuzzy sensor not supported | inkT 05; y)_Texture_Spray | Krita_4, inkT | hard | `brush/preset_load.rs` `engine_sensor` |
 | 1 | Size: pressurein sensor not supported | c) SK2-05 | Sketch_V2 | medium (define pressure-in mapping) | `brush/preset_load.rs` `engine_sensor` |
-| 1 | Ratio curve strength 0.52 not applied | c) SK2-14 | Sketch_V2 | cheap (fold strength into curve) | `brush/preset_load.rs` `build_dynamics` |
+| 0 | Ratio curve strength 0.52 (now folded into the mapping, as Krita does) | c) SK2-14 | Sketch_V2 | done | `brush/preset_load.rs` `apply_curve_strength` |
 | 1 | Size combine mode 4 (difference) not supported | inkP 18 | Ink_Pro | medium | `brush/preset_load.rs` `combine_mode` |
 | 1 | Softness: time sensor not supported | j)_Waterpaint_Hard_Edges | Krita_4 | medium (needs elapsed-time input) | `brush/preset_load.rs` `engine_sensor` |
-| 1 | Rotation curve strength 0.19 not applied | j)_Waterpaint_Soft_Edges | Krita_4 | cheap | `brush/preset_load.rs` `build_dynamics` |
+| 0 | Rotation curve strength 0.19 (now applied, verified in `KisRotationOption.cpp`; reported only with 2+ sensors) | j)_Waterpaint_Soft_Edges | Krita_4 | done | `brush/preset_load.rs` `apply_rotation_strength` |
 
 ## False or doubtful warnings
 
-- **Confirmed false: `inkP 03 Dip Pen Small`** reports "scatter 0.00 is not supported". In the XML, `PressureScatter=true` but `ScatterValue=0`, so there is no scatter to apply. Cause: `note_unapplied` in `preset_load.rs` lists any checked scatter option, whatever its strength. Fix: skip strength 0 (or not-applied scatter that is zero).
+- **Fixed: `inkP 03 Dip Pen Small`** reported "scatter 0.00 is not supported". Krita scatter jitter is diameter × strength (`KisScatterOption.cpp:34-40`), so 0 scatters nothing. `note_unapplied` now skips strength 0. Unit test: `checked_scatter_with_zero_strength_is_not_reported`.
 - **Checked and real (not false):** the 7 texture-strength cases with an empty `Texture/Strength/Sensor` (e.g. inkP 01, c)_Pencil-5). `UseSameCurve=true` means Krita uses `commonCurve`, so the warning is correct.
-- **Unverified, possibly false:** "ratio curve is not applied: image tips have no aspect ratio" (3 brushes). I have not confirmed in Krita that ratio has no effect on image tips. Check against the Krita source before trusting it.
+- **Wrong reason, now corrected:** "ratio curve is not applied: image tips have no aspect ratio" (3 brushes). Krita does apply ratio to image tips (`kis_qimage_pyramid.cpp:136` uses `scaleY = scale × ratio`, `kis_dab_shape.h:37`). The engine still does not apply it, so the warning now says that. Fix is medium (image tip stretching), not done.
 
 ## Krita source
 
-Found (find only): `/Users/ganeshmarpuri/development/krita-brush-engine-extraction/.krita-ref` (CMake tree). Not yet used to verify any claim above. `/Users/ganeshmarpuri/krita` holds brush files, not source.
+Read-only tree: `/Users/ganeshmarpuri/development/krita-brush-engine-extraction/.krita-ref`. Used for the corrections above: `KisCurveOption.cpp`, `KisRotationOption.cpp`, `KisScatterOption.cpp`, `KisTextureOptionData.h`, `kis_qimage_pyramid.cpp`. `/Users/ganeshmarpuri/krita` holds brush files, not source.
 
 ## Reproduce
 
