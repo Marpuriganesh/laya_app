@@ -14,3 +14,4 @@ wasm-bindgen = "0.2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 flate2 = "1"
 roxmltree = "0.20"
+png = "0.18"

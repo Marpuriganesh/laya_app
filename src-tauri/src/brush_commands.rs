@@ -4,6 +4,8 @@ use sketch_core::{
     PatternData, PatternRegistry, PixelBrushEngine, PredefinedTipData, StrokeEvent,
     TextureBlendMode, TextureConfig, TipRegistry,
 };
+use crate::{preset_store, resources};
+use sketch_core::brush::preset_files;
 use std::sync::Mutex;
 
 /// Shared application state managing the active Rust composite canvas stack and brush engine.
@@ -16,7 +18,8 @@ pub struct BrushSession {
     pub engine: PixelBrushEngine,
     pub tip_registry: TipRegistry,
     pub pattern_registry: PatternRegistry,
-    pub stroke_start_time: std::time::Instant,
+    /// NSEvent timestamp (seconds since boot) of the stroke's first event.
+    pub stroke_start_timestamp: f64,
 }
 
 impl Default for BrushEngineState {
@@ -24,29 +27,10 @@ impl Default for BrushEngineState {
         Self {
             inner: Mutex::new(BrushSession {
                 stack: CompositeStack::with_background(1920, 1080, [255, 255, 255, 255], true),
-                engine: PixelBrushEngine::new(BrushConfig {
-                    diameter: 32.0,
-                    spacing: 0.08,
-                    softness: 0.45,
-                    color: [24, 24, 27, 255],
-                    opacity: 1.0,
-                    flow: 1.0,
-                    size_by_pressure: true,
-                    opacity_by_pressure: false,
-                    is_erase: false,
-                    antialias: true,
-                    blend_mode: ColorBlendMode::Normal,
-                    tip_type: BrushTipType::default(),
-                    texture: None,
-                    texture_by_pressure: false,
-                    pressure_lut: None,
-                    moving_average: sketch_core::stroke::MovingAverageConfig::default(),
-                    pull_string: sketch_core::stroke::PullStringConfig::default(),
-                    dynamics: sketch_core::brush::BrushDynamicsConfig::default(),
-                }),
+                engine: PixelBrushEngine::new(BrushConfig::native_app_default()),
                 tip_registry: TipRegistry::new(),
                 pattern_registry: PatternRegistry::new(),
-                stroke_start_time: std::time::Instant::now(),
+                stroke_start_timestamp: 0.0,
             }),
         }
     }
@@ -78,26 +62,7 @@ static NATIVE_EVENT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
-    let config = guard.as_ref().map(|s| s.engine.config.clone()).unwrap_or_else(|| BrushConfig {
-        diameter: 32.0,
-        spacing: 0.08,
-        softness: 0.45,
-        color: [24, 24, 27, 255],
-        opacity: 1.0,
-        flow: 1.0,
-        size_by_pressure: true,
-        opacity_by_pressure: false,
-        is_erase: false,
-        antialias: true,
-        blend_mode: ColorBlendMode::Normal,
-        tip_type: BrushTipType::default(),
-        texture: None,
-        texture_by_pressure: false,
-        pressure_lut: None,
-        moving_average: sketch_core::stroke::MovingAverageConfig::default(),
-        pull_string: sketch_core::stroke::PullStringConfig::default(),
-        dynamics: sketch_core::brush::BrushDynamicsConfig::default(),
-    });
+    let config = guard.as_ref().map(|s| s.engine.config.clone()).unwrap_or_else(BrushConfig::native_app_default);
 
     let (tips, patterns) = if let Some(s) = guard.as_ref() {
         (s.tip_registry.clone(), s.pattern_registry.clone())
@@ -110,13 +75,13 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
         engine: PixelBrushEngine::new(config),
         tip_registry: tips,
         pattern_registry: patterns,
-        stroke_start_time: std::time::Instant::now(),
+        stroke_start_timestamp: 0.0,
     });
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_overlay_begin_stroke(x: f32, y: f32, pressure: f32) {
-    let _ = rust_overlay_begin_stroke_dirty(x, y, pressure, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+pub extern "C" fn rust_overlay_begin_stroke(x: f32, y: f32, pressure: f32, timestamp: f64) {
+    let _ = rust_overlay_begin_stroke_dirty(x, y, pressure, timestamp, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
 }
 
 #[unsafe(no_mangle)]
@@ -124,12 +89,13 @@ pub extern "C" fn rust_overlay_begin_stroke_dirty(
     x: f32,
     y: f32,
     pressure: f32,
+    timestamp: f64,
     out_x: *mut i32,
     out_y: *mut i32,
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> bool {
-    rust_overlay_begin_stroke_tilt_dirty(x, y, pressure, 0.0, 0.0, out_x, out_y, out_w, out_h)
+    rust_overlay_begin_stroke_tilt_dirty(x, y, pressure, timestamp, 0.0, 0.0, out_x, out_y, out_w, out_h)
 }
 
 #[unsafe(no_mangle)]
@@ -137,6 +103,7 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
     x: f32,
     y: f32,
     pressure: f32,
+    timestamp: f64,
     tilt_x: f32,
     tilt_y: f32,
     out_x: *mut i32,
@@ -146,7 +113,7 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
 ) -> bool {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
-        session.stroke_start_time = std::time::Instant::now();
+        session.stroke_start_timestamp = timestamp;
         let event = StrokeEvent::with_tilt(x, y, pressure, 0.0, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {
@@ -182,8 +149,8 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_overlay_paint_event(x: f32, y: f32, pressure: f32) {
-    let _ = rust_overlay_paint_event_dirty(x, y, pressure, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+pub extern "C" fn rust_overlay_paint_event(x: f32, y: f32, pressure: f32, timestamp: f64) {
+    let _ = rust_overlay_paint_event_dirty(x, y, pressure, timestamp, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
 }
 
 #[unsafe(no_mangle)]
@@ -191,12 +158,13 @@ pub extern "C" fn rust_overlay_paint_event_dirty(
     x: f32,
     y: f32,
     pressure: f32,
+    timestamp: f64,
     out_x: *mut i32,
     out_y: *mut i32,
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> bool {
-    rust_overlay_paint_event_tilt_dirty(x, y, pressure, 0.0, 0.0, out_x, out_y, out_w, out_h)
+    rust_overlay_paint_event_tilt_dirty(x, y, pressure, timestamp, 0.0, 0.0, out_x, out_y, out_w, out_h)
 }
 
 #[unsafe(no_mangle)]
@@ -204,6 +172,7 @@ pub extern "C" fn rust_overlay_paint_event_tilt_dirty(
     x: f32,
     y: f32,
     pressure: f32,
+    timestamp: f64,
     tilt_x: f32,
     tilt_y: f32,
     out_x: *mut i32,
@@ -213,7 +182,7 @@ pub extern "C" fn rust_overlay_paint_event_tilt_dirty(
 ) -> bool {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
-        let time_sec = session.stroke_start_time.elapsed().as_secs_f32();
+        let time_sec = sketch_core::stroke::stroke_event_time_seconds(timestamp, session.stroke_start_timestamp);
         let event = StrokeEvent::with_tilt(x, y, pressure, time_sec, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let vel = session.engine.current_velocity;
@@ -782,10 +751,20 @@ pub async fn rust_resource_set_active_tip(
                 return Err(format!("Tip '{}' not found in registry", id));
             }
         } else {
-            session.engine.config.tip_type = BrushTipType::default();
+            session.engine.config.tip_type = tip_after_clear(session.engine.config.tip_type.clone());
         }
     }
     Ok(())
+}
+
+/// Tip after `rust_resource_set_active_tip(None)`. Only an image tip is cleared to round. A generated
+/// tip keeps its shape, because the TS sync sends the generated shape in the same burst and the two
+/// calls can land in either order.
+fn tip_after_clear(current: BrushTipType) -> BrushTipType {
+    match current {
+        BrushTipType::Predefined { .. } => BrushTipType::default(),
+        generated => generated,
+    }
 }
 
 #[tauri::command]
@@ -886,8 +865,6 @@ pub struct BrushConfigDto {
     pub color: [u8; 4],
     pub opacity: f32,
     pub flow: f32,
-    pub size_by_pressure: bool,
-    pub opacity_by_pressure: bool,
     #[serde(default)]
     pub is_erase: bool,
     #[serde(default = "default_true")]
@@ -900,6 +877,12 @@ pub struct BrushConfigDto {
     pub angle_radians: Option<f32>,
     #[serde(default)]
     pub texture_by_pressure: Option<bool>,
+    /// `None` keeps the engine's current value. A preset loaded from disk owns this flag.
+    #[serde(default)]
+    pub size_by_pressure: Option<bool>,
+    /// `None` keeps the engine's current value.
+    #[serde(default)]
+    pub opacity_by_pressure: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -932,8 +915,8 @@ impl From<BrushConfigDto> for BrushConfig {
             color: dto.color,
             opacity: dto.opacity,
             flow: dto.flow,
-            size_by_pressure: dto.size_by_pressure,
-            opacity_by_pressure: dto.opacity_by_pressure,
+            size_by_pressure: dto.size_by_pressure.unwrap_or(false),
+            opacity_by_pressure: dto.opacity_by_pressure.unwrap_or(false),
             is_erase: dto.is_erase,
             antialias: dto.antialias,
             blend_mode,
@@ -974,8 +957,12 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let existing_blend_mode = session.engine.config.blend_mode;
         let existing_dynamics = session.engine.config.dynamics.clone();
         let preserve_blend_mode = config.blend_mode.is_none() && !config.is_erase;
+        let existing_size_by_pressure = session.engine.config.size_by_pressure;
+        let existing_opacity_by_pressure = session.engine.config.opacity_by_pressure;
 
         let carries_tip = config.aspect_ratio.is_some() || config.angle_radians.is_some();
+        let size_by_pressure = config.size_by_pressure;
+        let opacity_by_pressure = config.opacity_by_pressure;
         let mut new_config: BrushConfig = config.into();
         new_config.pressure_lut = existing_lut;
         new_config.moving_average = existing_moving_average;
@@ -983,6 +970,8 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         new_config.texture = existing_texture;
         new_config.texture_by_pressure = existing_texture_by_pressure;
         new_config.dynamics = existing_dynamics;
+        new_config.size_by_pressure = size_by_pressure.unwrap_or(existing_size_by_pressure);
+        new_config.opacity_by_pressure = opacity_by_pressure.unwrap_or(existing_opacity_by_pressure);
 
         if preserve_blend_mode {
             new_config.blend_mode = existing_blend_mode;
@@ -1167,6 +1156,70 @@ pub async fn rust_brush_clear(
     Ok(())
 }
 
+/// Result of loading a `.kpp` from the presets folder into the native engine.
+/// `size`, `opacity`, `flow`, `softness` and `spacing` are the values now in the engine, so the UI can show them.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrushPresetLoadDto {
+    pub engine_supported: bool,
+    pub ignored: Vec<String>,
+    pub size: f32,
+    pub opacity: f32,
+    pub flow: f32,
+    pub softness: f32,
+    pub spacing: f32,
+}
+
+/// Loads preset `preset_id` from the presets folder. Its tip, dynamics and texture come from the file.
+/// Shared app settings (color, LUT, smoothing, erase, antialias) are kept from the current engine config.
+/// An unsupported engine leaves the engine unchanged and reports `engineSupported: false`.
+#[tauri::command]
+pub async fn rust_brush_load_preset(app: tauri::AppHandle, preset_id: String) -> Result<BrushPresetLoadDto, String> {
+    preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
+    let (presets_dir, brushes_dir) = crate::preset_commands::preset_dirs(&app)?;
+    let patterns_dir = resources::get_resources_root(&app).join("patterns");
+    let base = current_engine_config()?;
+    let mut loaded = preset_files::load_brush_from_files(&presets_dir.join(&preset_id), &brushes_dir, &patterns_dir, &base)
+        .map_err(|error| error.to_string())?;
+    if loaded.config.is_erase {
+        loaded.config.blend_mode = ColorBlendMode::Erase;
+    }
+    let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored);
+    if loaded.engine_supported {
+        install_engine_config(loaded.config)?;
+    }
+    Ok(dto)
+}
+
+fn current_engine_config() -> Result<BrushConfig, String> {
+    let guard = GLOBAL_SESSION.lock().unwrap();
+    let session = guard.as_ref().ok_or("native brush engine is not running")?;
+    Ok(session.engine.config.clone())
+}
+
+fn install_engine_config(config: BrushConfig) -> Result<(), String> {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    let session = guard.as_mut().ok_or("native brush engine is not running")?;
+    session.engine.config = config;
+    #[cfg(target_os = "macos")]
+    unsafe {
+        trigger_native_overlay_repaint();
+    }
+    Ok(())
+}
+
+fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<String>) -> BrushPresetLoadDto {
+    BrushPresetLoadDto {
+        engine_supported,
+        ignored,
+        size: config.diameter,
+        opacity: config.opacity,
+        flow: config.flow,
+        softness: config.softness,
+        spacing: config.spacing,
+    }
+}
+
 #[tauri::command]
 pub fn rust_brush_get_telemetry() -> Option<StrokeTelemetryDto> {
     if let Ok(guard) = LAST_TELEMETRY.lock() {
@@ -1180,6 +1233,36 @@ pub fn rust_brush_get_telemetry() -> Option<StrokeTelemetryDto> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_tip_after_clear_resets_only_predefined() {
+        use std::sync::Arc;
+        let predefined = BrushTipType::Predefined {
+            tip_data: Arc::new(PredefinedTipData::from_rgba(1, 1, &[0, 0, 0, 255])),
+            scale: 1.0,
+            angle_radians: 0.0,
+        };
+        assert_eq!(tip_after_clear(predefined), BrushTipType::default());
+        let calligraphy = BrushTipType::Auto { aspect_ratio: 0.6, angle_radians: 0.785 };
+        assert_eq!(tip_after_clear(calligraphy.clone()), calligraphy);
+    }
+
+    #[test]
+    fn test_load_result_dto_reports_engine_values() {
+        let config = BrushConfig { diameter: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, ..BrushConfig::default() };
+        let dto = load_result_dto(&config, false, vec!["note".into()]);
+        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2 });
+    }
+
+    #[test]
+    fn test_pressure_flags_default_to_keeping_engine_value() {
+        let dto: BrushConfigDto = serde_json::from_str(
+            r#"{"diameter":1,"spacing":0.1,"softness":0,"color":[0,0,0,255],"opacity":1,"flow":1}"#,
+        )
+        .unwrap();
+        assert_eq!(dto.size_by_pressure, None);
+        assert_eq!(dto.opacity_by_pressure, None);
+    }
+
     fn base_dto() -> BrushConfigDto {
         BrushConfigDto {
             diameter: 20.0,
@@ -1188,8 +1271,8 @@ mod tests {
             color: [0, 0, 0, 255],
             opacity: 1.0,
             flow: 1.0,
-            size_by_pressure: false,
-            opacity_by_pressure: false,
+            size_by_pressure: Some(false),
+            opacity_by_pressure: Some(false),
             is_erase: false,
             antialias: true,
             blend_mode: None,

@@ -175,7 +175,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     g_last_tilt_y = tiltY;
 
     int32_t dx = 0, dy = 0, dw = 0, dh = 0;
-    bool hasDirty = rust_overlay_begin_stroke_tilt_dirty((float)cp.x, (float)cp.y, pressure, tiltX, tiltY, &dx, &dy, &dw, &dh);
+    bool hasDirty = rust_overlay_begin_stroke_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
     if (hasDirty && dw > 0 && dh > 0) {
         [self setNeedsDisplayInRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
@@ -210,7 +210,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     g_last_tilt_y = tiltY;
 
     int32_t dx = 0, dy = 0, dw = 0, dh = 0;
-    bool hasDirty = rust_overlay_paint_event_tilt_dirty((float)cp.x, (float)cp.y, pressure, tiltX, tiltY, &dx, &dy, &dw, &dh);
+    bool hasDirty = rust_overlay_paint_event_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
     if (hasDirty && dw > 0 && dh > 0) {
         [self setNeedsDisplayInRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {

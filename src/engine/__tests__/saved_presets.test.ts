@@ -24,6 +24,15 @@ describe("useSavedPresets", () => {
     expect(engine.getActiveBrush()?.presetId).toBe("studio_pen.kpp");
   });
 
+  it("does not list a disk brush twice when saved presets are reloaded", () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.useSavedPresets(saved, "studio_pen.kpp");
+    engine.useSavedPresets([...saved, { ...studioPen, presetId: "new.kpp" }], "studio_pen.kpp");
+    const ids = engine.getLoadedPresets().map((p) => p.presetId);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(["studio_pen.kpp", "soft_airbrush.kpp", "new.kpp"]);
+  });
+
   it("keeps the built-ins when nothing was saved", () => {
     const engine = new DrawingAppEngine(16, 16);
     const before = engine.getLoadedPresets().length;

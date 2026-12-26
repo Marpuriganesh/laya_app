@@ -41,7 +41,7 @@ export interface BrushStudioContentProps {
  * its pages shrink to fit the column and clip their bottoms instead of overflowing and scrolling.
  */
 export const INSPECTOR_SCROLL_CLASS =
-  "no-scrollbar w-96 min-h-0 shrink-0 border-r border-zinc-200 dark:border-white/5 overflow-y-scroll overflow-x-hidden bg-white dark:bg-zinc-900/90";
+  "studio-scrollbar w-96 min-h-0 shrink-0 border-r border-zinc-200 dark:border-white/5 overflow-y-scroll overflow-x-hidden bg-white dark:bg-zinc-900/90";
 
 const TOOLBAR_BUTTON_CLASS =
   "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-all";

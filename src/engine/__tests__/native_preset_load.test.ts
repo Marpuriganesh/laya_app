@@ -1,0 +1,271 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BrushPreset, PixelBrushParameters } from "@/types/brush";
+import {
+  createDefaultCalligraphyPenPreset,
+  createDefaultStudioPenPreset,
+  DrawingAppEngine,
+} from "@/engine/drawing_app_engine";
+import { globalRustBrushBridge, type BrushPresetLoadResult } from "@/engine/brush/rust_brush_bridge";
+
+const invokeMock = vi.hoisted(() => vi.fn());
+
+type LoadResponder = (presetId: string) => Promise<BrushPresetLoadResult | null>;
+
+let respondToLoad: LoadResponder;
+
+function loadResult(overrides: Partial<BrushPresetLoadResult> = {}): BrushPresetLoadResult {
+  return { engineSupported: true, ignored: [], size: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3, ...overrides };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/**
+ * Lets queued work run: the bridge's first availability check imports the Tauri module, which takes
+ * several macrotasks, so one tick is not enough.
+ */
+async function flush(): Promise<void> {
+  for (let tick = 0; tick < 10; tick++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function pixelParams(preset: BrushPreset): PixelBrushParameters {
+  if (preset.engineParameters.engineId !== "pixelbrush") throw new Error("expected a pixel brush");
+  return preset.engineParameters;
+}
+
+function activeParams(engine: DrawingAppEngine): PixelBrushParameters {
+  const active = engine.getActiveBrush();
+  if (!active) throw new Error("no active brush");
+  return pixelParams(active);
+}
+
+function diskPreset(presetId: string): BrushPreset {
+  return { ...createDefaultStudioPenPreset(), presetId, displayName: presetId };
+}
+
+/** Arguments as Tauri sends them: JSON, so `undefined` fields are absent. */
+function callsTo(command: string): Array<Record<string, unknown>> {
+  return invokeMock.mock.calls
+    .filter(([name]) => name === command)
+    .map(([, args]) => JSON.parse(JSON.stringify(args ?? {})) as Record<string, unknown>);
+}
+
+function lastConfigSent(): Record<string, unknown> {
+  const configs = callsTo("rust_brush_set_config");
+  expect(configs.length).toBeGreaterThan(0);
+  return configs[configs.length - 1].config as Record<string, unknown>;
+}
+
+beforeAll(() => {
+  // The bridge looks for Tauri's internals on `window`. Node has no window, so this stands in for the app.
+  // Tauri's own `invoke` forwards to `__TAURI_INTERNALS__.invoke`, so the mock sees every command.
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: { invoke: (command: string, args?: unknown) => invokeMock(command, args) },
+  });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
+
+beforeEach(() => {
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(async (command: string, args?: { presetId?: string }) => {
+    if (command === "rust_brush_load_preset") return respondToLoad(args?.presetId ?? "");
+    return undefined;
+  });
+  respondToLoad = async () => loadResult();
+});
+
+describe("disk preset loads through the native loader", () => {
+  it("asks Rust for the preset and sends no tip, pressure or texture writes from TS", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+
+    expect(callsTo("rust_brush_load_preset")).toEqual([{ presetId: "ink.kpp" }]);
+    for (const config of callsTo("rust_brush_set_config").map((args) => args.config as Record<string, unknown>)) {
+      expect(config).not.toHaveProperty("aspect_ratio");
+      expect(config).not.toHaveProperty("angle_radians");
+      expect(config).not.toHaveProperty("size_by_pressure");
+      expect(config).not.toHaveProperty("opacity_by_pressure");
+    }
+    expect(callsTo("rust_resource_set_active_tip")).toEqual([]);
+    expect(callsTo("rust_resource_set_active_pattern")).toEqual([]);
+  });
+
+  it("adopts the size, opacity, flow, softness and spacing the engine now holds", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+
+    expect(activeParams(engine).baseSizePx).toBe(7);
+    expect(engine.getBrushSize()).toBe(7);
+    expect(engine.getBrushSoftness()).toBe(0.2);
+    expect(engine.getBrushSpacing()).toBe(0.3);
+    expect(lastConfigSent()).toMatchObject({ diameter: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3 });
+  });
+
+  it("keeps the loaded tip and dynamics when the size slider moves", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    invokeMock.mockClear();
+
+    engine.setBrushSize(12);
+    await flush();
+
+    const config = lastConfigSent();
+    expect(config).toMatchObject({ diameter: 12 });
+    expect(config).not.toHaveProperty("aspect_ratio");
+    expect(config).not.toHaveProperty("size_by_pressure");
+    expect(callsTo("rust_resource_set_active_tip")).toEqual([]);
+    expect(callsTo("rust_brush_clear_dynamics")).toEqual([]);
+  });
+
+  it("an unchanged studio Done keeps the native brush", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    const preset = diskPreset("ink.kpp");
+    engine.setActiveBrush(preset);
+    await flush();
+    invokeMock.mockClear();
+
+    engine.updateActivePreset({ brushTip: pixelParams(preset).brushTip, sizeDynamics: pixelParams(preset).sizeDynamics });
+    await flush();
+
+    expect(callsTo("rust_brush_clear_dynamics")).toEqual([]);
+    expect(lastConfigSent()).not.toHaveProperty("aspect_ratio");
+  });
+
+  it("a tip edit hands the brush back to the TS sync and clears native dynamics once", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    const preset = diskPreset("ink.kpp");
+    engine.setActiveBrush(preset);
+    await flush();
+    invokeMock.mockClear();
+
+    const tip = pixelParams(preset).brushTip;
+    if (tip.tipType !== "generated") throw new Error("expected a generated tip");
+    engine.updateActivePreset({ brushTip: { ...tip, aspectRatio: 0.5 } });
+    await flush();
+
+    expect(callsTo("rust_brush_clear_dynamics")).toHaveLength(1);
+    expect(lastConfigSent()).toMatchObject({ aspect_ratio: 0.5 });
+  });
+
+  it("picking a built-in brush after a disk preset clears native dynamics and restores its tip", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("ink.kpp"));
+    await flush();
+    invokeMock.mockClear();
+
+    engine.setActiveBrush(createDefaultCalligraphyPenPreset());
+    await flush();
+
+    expect(callsTo("rust_brush_clear_dynamics")).toHaveLength(1);
+    expect(lastConfigSent()).toMatchObject({ aspect_ratio: 0.6 });
+    expect(callsTo("rust_resource_set_active_tip")).toEqual([{ tipId: null, tip_id: null, scale: 1, angleRadians: 0, angle_radians: 0 }]);
+    expect(callsTo("rust_brush_load_preset")).toHaveLength(0);
+  });
+
+  it("unsupported engine keeps the TS brush path and reports nothing as loaded", async () => {
+    respondToLoad = async () => loadResult({ engineSupported: false, ignored: ["engine colorsmudge is not supported"] });
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("smudge.kpp"));
+    await flush();
+
+    expect(lastConfigSent()).toMatchObject({ aspect_ratio: 1, angle_radians: 0, size_by_pressure: true });
+    expect(callsTo("rust_brush_clear_dynamics").length).toBeGreaterThan(0);
+    expect(activeParams(engine).baseSizePx).toBe(24);
+  });
+
+  it("a failed load falls back to the TS brush path", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "rust_brush_load_preset") throw new Error("boom");
+      return undefined;
+    });
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("broken.kpp"));
+    await flush();
+
+    expect(lastConfigSent()).toMatchObject({ size_by_pressure: true });
+    expect(engine.getActiveBrush()?.presetId).toBe("broken.kpp");
+  });
+
+  it("picking A then B quickly ends on B, even when A's answer arrives last", async () => {
+    const pendingA = deferred<BrushPresetLoadResult | null>();
+    const pendingB = deferred<BrushPresetLoadResult | null>();
+    respondToLoad = (presetId) => (presetId === "a.kpp" ? pendingA.promise : pendingB.promise);
+    const engine = new DrawingAppEngine(16, 16);
+
+    engine.setActiveBrush(diskPreset("a.kpp"));
+    await flush();
+    engine.setActiveBrush(diskPreset("b.kpp"));
+    await flush();
+    // B waits for A's call to finish, so only one native load is in flight at a time.
+    expect(callsTo("rust_brush_load_preset").map((args) => args.presetId)).toEqual(["a.kpp"]);
+
+    pendingA.resolve(loadResult({ size: 3 }));
+    await flush();
+    expect(callsTo("rust_brush_load_preset").map((args) => args.presetId)).toEqual(["a.kpp", "b.kpp"]);
+
+    pendingB.resolve(loadResult({ size: 9 }));
+    await flush();
+    expect(engine.getActiveBrush()?.presetId).toBe("b.kpp");
+    expect(engine.getBrushSize()).toBe(9);
+  });
+
+  it("a quick A then B never sends A's load when A had not started", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("a.kpp"));
+    engine.setActiveBrush(diskPreset("b.kpp"));
+    await flush();
+
+    expect(callsTo("rust_brush_load_preset").map((args) => args.presetId)).toEqual(["b.kpp"]);
+    expect(engine.getBrushSize()).toBe(7);
+  });
+
+  it("a load that finishes after a built-in was picked restores the built-in in Rust", async () => {
+    const pending = deferred<BrushPresetLoadResult | null>();
+    respondToLoad = () => pending.promise;
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(diskPreset("a.kpp"));
+    await flush();
+    engine.setActiveBrush(createDefaultCalligraphyPenPreset());
+    await flush();
+    invokeMock.mockClear();
+
+    pending.resolve(loadResult({ size: 3 }));
+    await flush();
+
+    expect(callsTo("rust_brush_clear_dynamics")).toHaveLength(1);
+    expect(lastConfigSent()).toMatchObject({ aspect_ratio: 0.6, angle_radians: 0.785 });
+    expect(engine.getActiveBrush()?.presetId).toBe("default-calligraphy-pen");
+    expect(engine.getBrushSize()).toBe(28);
+  });
+
+  it("a muted window does not load a disk preset into the shared native engine", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    globalRustBrushBridge.runMuted(() => engine.setActiveBrush(diskPreset("ink.kpp")));
+    await flush();
+
+    expect(callsTo("rust_brush_load_preset")).toEqual([]);
+    expect(callsTo("rust_brush_set_config")).toEqual([]);
+  });
+
+  it("built-in default brushes keep the TS path and never call the loader", async () => {
+    const engine = new DrawingAppEngine(16, 16);
+    engine.setActiveBrush(createDefaultStudioPenPreset());
+    await flush();
+
+    expect(callsTo("rust_brush_load_preset")).toEqual([]);
+    expect(lastConfigSent()).toMatchObject({ size_by_pressure: true });
+  });
+});

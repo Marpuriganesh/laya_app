@@ -13,14 +13,27 @@ export interface BrushConfigDto {
   color: [number, number, number, number];
   opacity: number;
   flow: number;
-  size_by_pressure: boolean;
-  opacity_by_pressure: boolean;
+  /** Omitted when a preset loaded from disk owns the flag; the engine keeps its current value. */
+  size_by_pressure?: boolean;
+  /** Omitted when a preset loaded from disk owns the flag; the engine keeps its current value. */
+  opacity_by_pressure?: boolean;
   is_erase: boolean;
   antialias?: boolean;
   blend_mode?: string;
   aspect_ratio?: number;
   angle_radians?: number;
   texture_by_pressure?: boolean;
+}
+
+/** What the native engine holds after `rust_brush_load_preset`. `engineSupported: false` means nothing changed. */
+export interface BrushPresetLoadResult {
+  engineSupported: boolean;
+  ignored: string[];
+  size: number;
+  opacity: number;
+  flow: number;
+  softness: number;
+  spacing: number;
 }
 
 export interface ResourceItemDto {
@@ -93,6 +106,25 @@ export class RustBrushBridge {
       await this.invokeFn("rust_brush_set_config", { config });
     } catch (err) {
       console.warn("Failed to sync brush config to Rust:", err);
+    }
+  }
+
+  /** True while `runMuted` is running. Native writes from a muted window are dropped. */
+  public get isMutedNow(): boolean {
+    return this.isMuted;
+  }
+
+  /**
+   * Loads a `.kpp` from the presets folder into the native engine. Resolves to `null` when Tauri is
+   * unavailable, the window is muted, or the load failed; the caller then keeps the TS brush path.
+   */
+  public async loadPreset(presetId: string): Promise<BrushPresetLoadResult | null> {
+    if (!(await this.checkAvailability()) || !this.invokeFn) return null;
+    try {
+      return (await this.invokeFn("rust_brush_load_preset", { presetId })) as BrushPresetLoadResult;
+    } catch (err) {
+      console.warn("Failed to load brush preset in Rust:", err);
+      return null;
     }
   }
 

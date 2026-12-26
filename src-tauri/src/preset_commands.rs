@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The presets folder and the predefined tip (`brushes`) folder, created if missing.
-fn preset_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn preset_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
     resources::ensure_resource_directories(app)?;
     let root = resources::get_resources_root(app);
     Ok((root.join("presets"), root.join("brushes")))

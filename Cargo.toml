@@ -2,6 +2,7 @@
 members = [
     "crates/sketch_core",
     "crates/sketch_native",
+    "crates/brush_lab",
     "src-tauri",
 ]
 resolver = "2"

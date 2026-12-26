@@ -14,8 +14,9 @@ describe("Brush Studio inspector scroll container", () => {
     expect(classes).not.toContain("flex-col");
   });
 
-  it("keeps the scrollbar hidden and the column bounded in the row layout", () => {
-    expect(classes).toContain("no-scrollbar");
+  it("shows a pen-draggable scrollbar and keeps the column bounded in the row layout", () => {
+    expect(classes).toContain("studio-scrollbar");
+    expect(classes).not.toContain("no-scrollbar");
     expect(classes).toContain("min-h-0");
     expect(classes).toContain("shrink-0");
   });

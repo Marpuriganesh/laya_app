@@ -170,6 +170,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brush_lab"
+version = "0.1.0"
+dependencies = [
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "sketch_core",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2813,6 +2823,7 @@ name = "sketch_core"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "png 0.18.1",
  "roxmltree",
  "wasm-bindgen",
 ]

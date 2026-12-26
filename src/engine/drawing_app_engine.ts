@@ -13,9 +13,46 @@ import { Canvas2dRasterTarget } from "./raster/canvas2d_raster_target";
 import { MemoryRasterBuffer } from "./raster/memory_raster_buffer";
 import { parseKritaPreset } from "./brush/kpp_parser";
 import { parseKritaBundle } from "./brush/bundle_parser";
-import { globalRustBrushBridge } from "./brush/rust_brush_bridge";
+import { globalRustBrushBridge, type BrushPresetLoadResult } from "./brush/rust_brush_bridge";
 import { globalWasmBrushBridge } from "./wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256, type CurvePoint } from "./math/dynamics_curve";
+
+/**
+ * A disk preset is a `.kpp` file in the presets folder. Its id is the file name.
+ * Built-ins (`default-*`), session copies and imports are not disk presets.
+ */
+export function isDiskPresetId(presetId: string): boolean {
+  return presetId.endsWith(".kpp");
+}
+
+/**
+ * Parameters the native loader sets from a `.kpp`: tip, dynamics and texture.
+ * An edit that changes one of these hands the native brush back to the TS sync.
+ */
+const NATIVE_LOADED_FIELDS = [
+  "brushTip",
+  "grainTexture",
+  "sizeDynamics",
+  "opacityDynamics",
+  "flowDynamics",
+  "angleDynamics",
+  "scatterDynamics",
+  "multiDynamics",
+  "scatterAmplitude",
+  "isAirbrushMode",
+] as const satisfies readonly (keyof PixelBrushParameters)[];
+
+/** Compares two parameter values. Binary data is compared by length, so a large texture is not serialized. */
+function sameParameterValue(left: unknown, right: unknown): boolean {
+  const summarizeBinary = (_key: string, value: unknown) =>
+    ArrayBuffer.isView(value) ? { byteLength: value.byteLength } : value;
+  return JSON.stringify(left, summarizeBinary) === JSON.stringify(right, summarizeBinary);
+}
+
+/** True when `updates` changes a field the native loader sets. An unchanged value keeps the native brush. */
+function changesNativeLoadedField(current: PixelBrushParameters, updates: Partial<PixelBrushParameters>): boolean {
+  return NATIVE_LOADED_FIELDS.some((field) => field in updates && !sameParameterValue(current[field], updates[field]));
+}
 
 /**
  * Creates default brush preset configuration.
@@ -290,6 +327,13 @@ export class DrawingAppEngine implements IDrawingEngine {
   private movingAverageConfig: MovingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
   private pullStringConfig: PullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
 
+  /** Disk preset whose tip, dynamics and texture the native loader owns. Null when the TS sync owns them. */
+  private nativeLoadedPresetId: string | null = null;
+  /** Bumped on every brush pick. A load whose number is no longer current is superseded. */
+  private nativeLoadSeq = 0;
+  /** Native loads run one at a time, in pick order, so the last pick is the last one installed. */
+  private nativeLoadQueue: Promise<void> = Promise.resolve();
+
   constructor(widthPx = 2048, heightPx = 2048) {
     this.rasterTarget = new MemoryRasterBuffer(widthPx, heightPx);
     const defaults = createDefaultPresets();
@@ -372,7 +416,11 @@ export class DrawingAppEngine implements IDrawingEngine {
    */
   public useSavedPresets(saved: readonly BrushPreset[], activeId: string | null): void {
     if (saved.length === 0) return;
-    const sessionPresets = this.loadedPresets.filter((p) => !p.presetId.startsWith("default-"));
+    const savedIds = new Set(saved.map((p) => p.presetId));
+    // Drop built-ins, and session copies of brushes that now come from disk (else they show twice).
+    const sessionPresets = this.loadedPresets.filter(
+      (p) => !p.presetId.startsWith("default-") && !savedIds.has(p.presetId),
+    );
     this.loadedPresets = [...saved, ...sessionPresets];
     if (activeId === null) return;
     this.setActiveBrush(saved.find((p) => p.presetId === activeId) ?? saved[0]);
@@ -415,12 +463,84 @@ export class DrawingAppEngine implements IDrawingEngine {
     }
 
     this.applyPresetSmoothing(targetPreset);
+    this.activatePresetNativeOwnership(targetPreset);
 
     this.syncBrushConfigToRust();
 
     if (this.onPresetChangedListener) {
       this.onPresetChangedListener(targetPreset);
     }
+  }
+
+  /**
+   * Gives a disk preset's tip, dynamics and texture to the native loader. Any other brush goes back to the TS sync,
+   * and native dynamics from an earlier disk preset are cleared. Every call supersedes a load still in flight.
+   */
+  private activatePresetNativeOwnership(preset: BrushPreset): void {
+    const seq = ++this.nativeLoadSeq;
+    if (globalRustBrushBridge.isMutedNow) {
+      // A muted window mirrors another window's brush. It must not write to the shared native engine.
+      this.nativeLoadedPresetId = null;
+      return;
+    }
+    if (!isDiskPresetId(preset.presetId)) {
+      this.releaseNativeOwnership();
+      return;
+    }
+    this.nativeLoadedPresetId = preset.presetId;
+    this.nativeLoadQueue = this.nativeLoadQueue.then(() => this.runNativeLoad(preset.presetId, seq));
+  }
+
+  private async runNativeLoad(presetId: string, seq: number): Promise<void> {
+    // Picked again before this load started: nothing was sent, so there is nothing to undo.
+    if (seq !== this.nativeLoadSeq) return;
+    const result = await globalRustBrushBridge.loadPreset(presetId);
+    if (seq !== this.nativeLoadSeq) {
+      // Picked again while loading. The native engine may now hold this preset's settings.
+      // Restore the newer brush unless a newer disk preset is loading and will install its own.
+      if (this.nativeLoadedPresetId === null) this.restoreTsBrushNative();
+      return;
+    }
+    if (!result?.engineSupported) {
+      // Unsupported or failed: keep the TS brush path, as before this loader existed.
+      this.nativeLoadedPresetId = null;
+      this.restoreTsBrushNative();
+      return;
+    }
+    this.applyNativeLoadResult(presetId, result);
+  }
+
+  /** Adopts the values the native engine now holds, so TS state and the engine agree. */
+  private applyNativeLoadResult(presetId: string, result: BrushPresetLoadResult): void {
+    this.brushSize = result.size;
+    this.brushOpacity = result.opacity;
+    this.brushFlow = result.flow;
+    this.brushSoftness = result.softness;
+    this.brushSpacing = result.spacing;
+    this.syncActivePresetEngineParams({
+      baseSizePx: result.size,
+      baseOpacity: result.opacity,
+      baseFlow: result.flow,
+      softness: result.softness,
+      spacingFraction: result.spacing,
+    });
+    this.syncBrushConfigToRust();
+    if (this.onPresetChangedListener && this.activeBrush?.presetId === presetId) {
+      this.onPresetChangedListener(this.activeBrush);
+    }
+  }
+
+  /** Stops the native loader from owning the brush. Clears its dynamics so they cannot apply twice. */
+  private releaseNativeOwnership(): void {
+    if (this.nativeLoadedPresetId === null) return;
+    this.nativeLoadedPresetId = null;
+    void globalRustBrushBridge.clearDynamics();
+  }
+
+  /** Clears native dynamics and re-sends the active brush through the TS sync. */
+  private restoreTsBrushNative(): void {
+    void globalRustBrushBridge.clearDynamics();
+    this.syncBrushConfigToRust();
   }
 
   private applyPresetSmoothing(preset: BrushPreset): void {
@@ -459,6 +579,9 @@ export class DrawingAppEngine implements IDrawingEngine {
 
     if (this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const currentParams = this.activeBrush.engineParameters;
+      if (this.nativeLoadedPresetId !== null && changesNativeLoadedField(currentParams, updates)) {
+        this.releaseNativeOwnership();
+      }
       const updatedParams: PixelBrushParameters = {
         ...currentParams,
         ...updates,
@@ -611,6 +734,8 @@ export class DrawingAppEngine implements IDrawingEngine {
     ] as [number, number, number, number];
     const isErase = this.blendMode === "erase";
 
+    // A disk preset's tip shape and pressure flags come from the native loader. Omitted fields keep the engine's value.
+    const nativeOwned = this.nativeLoadedPresetId !== null;
     const { aspectRatio, angleRadians } = nativeTipGeometry(this.activeBrush);
 
     globalRustBrushBridge.setBrushConfig({
@@ -620,13 +745,13 @@ export class DrawingAppEngine implements IDrawingEngine {
       color: rgb,
       opacity: this.brushOpacity,
       flow: this.brushFlow,
-      size_by_pressure: this.sizeByPressure,
-      opacity_by_pressure: this.opacityByPressure,
+      size_by_pressure: nativeOwned ? undefined : this.sizeByPressure,
+      opacity_by_pressure: nativeOwned ? undefined : this.opacityByPressure,
       is_erase: isErase,
       antialias: this.brushAntialias,
       blend_mode: this.blendMode,
-      aspect_ratio: aspectRatio,
-      angle_radians: angleRadians,
+      aspect_ratio: nativeOwned ? undefined : aspectRatio,
+      angle_radians: nativeOwned ? undefined : angleRadians,
     });
 
     globalWasmBrushBridge.setBrushConfig({
@@ -650,8 +775,8 @@ export class DrawingAppEngine implements IDrawingEngine {
     globalWasmBrushBridge.setPullStringConfig(this.pullStringConfig);
     void globalRustBrushBridge.setPullStringConfig(this.pullStringConfig);
 
-    // Sync predefined tip vs generated tip
-    if (this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
+    // Sync predefined tip vs generated tip. Skipped while the native loader owns the tip and texture.
+    if (!nativeOwned && this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const tip = this.activeBrush.engineParameters.brushTip;
       if (tip && tip.tipType === "predefined" && tip.imageData && tip.width > 0 && tip.height > 0) {
         const tipId = `tip-${this.activeBrush.presetId}`;
@@ -859,6 +984,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     return 0;
   }
   public setSizeDynamicsEnabled(enabled: boolean): void {
+    if (this.sizeByPressure !== enabled) this.releaseNativeOwnership();
     this.sizeByPressure = enabled;
     if (this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const current = this.activeBrush.engineParameters.sizeDynamics;
@@ -874,6 +1000,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     return this.sizeByPressure;
   }
   public setOpacityDynamicsEnabled(enabled: boolean): void {
+    if (this.opacityByPressure !== enabled) this.releaseNativeOwnership();
     this.opacityByPressure = enabled;
     if (this.activeBrush && this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const current = this.activeBrush.engineParameters.opacityDynamics;

@@ -163,3 +163,30 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+/*
+ * Visible scrollbar for pen users (no scroll wheel). Styled ::-webkit-scrollbar parts are
+ * never overlay, so macOS keeps them visible. Do not set scrollbar-width/scrollbar-color here:
+ * WebKit uses those standard properties instead of ::-webkit-scrollbar when present.
+ */
+.studio-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.studio-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.studio-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(113, 113, 122, 0.15);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  min-height: 40px;
+  min-width: 40px;
+}
+.studio-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(113, 113, 122, 0.55);
+}
+.studio-scrollbar::-webkit-scrollbar-thumb:hover,
+.studio-scrollbar::-webkit-scrollbar-thumb:active {
+  background-color: rgba(113, 113, 122, 0.8);
+}

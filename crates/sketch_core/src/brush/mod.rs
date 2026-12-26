@@ -18,6 +18,10 @@ pub mod engine;
 pub mod kpp;
 pub mod krita_mask;
 pub mod krita_pixel;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod preset_files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod preset_load;
 pub mod rasterizer;
 pub mod rect;
 pub mod resource;
@@ -41,7 +45,7 @@ pub use dynamics::{
     BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, PropertyDynamicsConfig,
     SensorDynamicsMapping, SensorType,
 };
-pub use engine::PixelBrushEngine;
+pub use engine::{DabRecord, PixelBrushEngine};
 pub use krita_pixel::KritaPixelSettings;
 pub use rasterizer::MaskRasterizer;
 pub use rect::Rect;

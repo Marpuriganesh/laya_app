@@ -563,7 +563,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                       scrollContainersRef.current[param.id] = el;
                       bindHorizontalWheel(el);
                     }}
-                    className="no-scrollbar flex items-center gap-1.5 overflow-x-auto scroll-smooth flex-1 py-1"
+                    className="studio-scrollbar flex items-center gap-1.5 overflow-x-auto scroll-smooth flex-1 py-1"
                   >
                     {SENSORS.map((s) => {
                       const isSelected = paramState.selectedSensor === s.id;

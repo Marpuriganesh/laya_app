@@ -39,6 +39,33 @@ pub struct BrushConfig {
     pub dynamics: crate::brush::dynamics::BrushDynamicsConfig,
 }
 
+impl BrushConfig {
+    /// The base settings the native app starts every session with, before any preset is loaded.
+    /// The app and `brush_lab` both use this so a CLI run starts from the same engine state.
+    pub fn native_app_default() -> Self {
+        Self {
+            diameter: 32.0,
+            spacing: 0.08,
+            softness: 0.45,
+            color: [24, 24, 27, 255],
+            opacity: 1.0,
+            flow: 1.0,
+            size_by_pressure: true,
+            opacity_by_pressure: false,
+            is_erase: false,
+            antialias: true,
+            blend_mode: crate::brush::ColorBlendMode::Normal,
+            tip_type: crate::brush::tip::BrushTipType::default(),
+            texture: None,
+            texture_by_pressure: false,
+            pressure_lut: None,
+            moving_average: crate::stroke::MovingAverageConfig::default(),
+            pull_string: crate::stroke::PullStringConfig::default(),
+            dynamics: crate::brush::dynamics::BrushDynamicsConfig::default(),
+        }
+    }
+}
+
 impl Default for BrushConfig {
     fn default() -> Self {
         Self {

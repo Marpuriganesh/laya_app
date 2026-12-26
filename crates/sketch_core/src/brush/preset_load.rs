@@ -1,0 +1,971 @@
+//! Turns a parsed Krita preset into the `BrushConfig` the native engine paints with.
+//!
+//! Pure mapping: the caller reads the tip and pattern files and passes their bytes in.
+//! Everything the preset describes is overwritten. Only the app-level settings from the
+//! base config (color, pressure LUT, smoothing, erase, antialias) carry over.
+//! Anything in the preset that is not applied is listed in `LoadedBrush::ignored`.
+
+use std::sync::Arc;
+
+use super::blend::{ColorBlendMode, TextureBlendMode};
+use super::config::BrushConfig;
+use super::dynamics::{
+    BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, PropertyDynamicsConfig,
+    SensorDynamicsMapping, SensorType,
+};
+use super::kpp::{CurveOption, KppSettings, OptionKind, Texture, Tip, TipShape};
+use super::resource::{parse_gbr, parse_pat};
+use super::tip::{BrushTipType, PredefinedTipData};
+use super::texture::{PatternData, TextureConfig};
+
+/// The only Krita engine this loader maps. Other engines keep the current brush.
+const PIXEL_PAINTOP: &str = "paintbrush";
+/// Used when the preset has no usable tip, matching `src-tauri/src/preset_dto.rs`.
+const FALLBACK_DIAMETER: f32 = 20.0;
+const FALLBACK_SPACING: f32 = 0.1;
+/// Limits for the diameter. Below 0.01 px nothing is visible; above 4096 px a single dab is too costly.
+const MIN_DIAMETER: f32 = 0.01;
+const MAX_DIAMETER: f32 = 4096.0;
+/// The engine clamps spacing to this range, so the loader does too.
+const MIN_SPACING: f32 = 0.01;
+const MAX_SPACING: f32 = 10.0;
+/// Largest tip or pattern image side accepted, the same limit as `.gbr` files.
+const MAX_IMAGE_SIDE: u32 = 16384;
+/// Curve options that map onto an engine parameter, in the order they are applied.
+const CURVE_KINDS: [OptionKind; 7] = [
+    OptionKind::Size,
+    OptionKind::Opacity,
+    OptionKind::Flow,
+    OptionKind::Rotation,
+    OptionKind::Softness,
+    OptionKind::Spacing,
+    OptionKind::Ratio,
+];
+
+/// A file the caller has read: its file name and its bytes.
+pub type AssetFile = (String, Vec<u8>);
+
+/// Files referenced by a preset. Each is `None` when the caller could not find it.
+#[derive(Debug, Clone, Default)]
+pub struct BrushAssets {
+    pub tip: Option<AssetFile>,
+    pub pattern: Option<AssetFile>,
+}
+
+/// Result of loading a preset.
+#[derive(Debug, Clone)]
+pub struct LoadedBrush {
+    pub paintop_id: String,
+    /// False when the preset uses an engine this app cannot paint with.
+    pub engine_supported: bool,
+    pub config: BrushConfig,
+    /// One short, human-readable line per setting that was not applied.
+    pub ignored: Vec<String>,
+}
+
+/// Builds the engine config for `settings`. `base` supplies the app-level settings only.
+pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAssets) -> LoadedBrush {
+    if settings.paintop_id != PIXEL_PAINTOP {
+        return unsupported_engine(settings, base);
+    }
+    let mut ignored = Vec::new();
+    let mut config = reset_preset_fields(base);
+    apply_tip(settings.tip.as_ref(), assets.tip.as_ref(), &mut config, &mut ignored);
+    config.opacity = strength_or_one(settings, OptionKind::Opacity);
+    config.flow = strength_or_one(settings, OptionKind::Flow);
+    let image_tip = matches!(config.tip_type, BrushTipType::Predefined { .. });
+    config.dynamics = build_dynamics(settings, image_tip, &mut ignored);
+    config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), &mut ignored);
+    note_unapplied(settings, &mut ignored);
+    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored }
+}
+
+fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush {
+    LoadedBrush {
+        paintop_id: settings.paintop_id.clone(),
+        engine_supported: false,
+        config: base.clone(),
+        ignored: vec![format!("engine {} is not supported; kept the current brush", settings.paintop_id)],
+    }
+}
+
+/// Copies `base` and clears every field the preset describes, so nothing leaks from the previous brush.
+fn reset_preset_fields(base: &BrushConfig) -> BrushConfig {
+    BrushConfig {
+        size_by_pressure: false,
+        opacity_by_pressure: false,
+        texture_by_pressure: false,
+        blend_mode: ColorBlendMode::Normal,
+        texture: None,
+        dynamics: BrushDynamicsConfig::default(),
+        opacity: 1.0,
+        flow: 1.0,
+        ..base.clone()
+    }
+}
+
+fn strength_or_one(settings: &KppSettings, kind: OptionKind) -> f32 {
+    settings.option(kind).map_or(1.0, |option| unit(option.strength, 1.0))
+}
+
+// ---------------------------------------------------------------------------
+// Tip
+// ---------------------------------------------------------------------------
+
+fn apply_tip(tip: Option<&Tip>, asset: Option<&AssetFile>, config: &mut BrushConfig, ignored: &mut Vec<String>) {
+    let Some(tip) = tip else {
+        return round_fallback(config, 0.0, FALLBACK_SPACING, "no brush tip; shown as round", ignored);
+    };
+    match &tip.shape {
+        TipShape::Auto { diameter, ratio, hfade, vfade } => {
+            apply_auto_tip(tip, (*diameter, *ratio, *hfade, *vfade), config, ignored)
+        }
+        TipShape::Predefined { filename, scale, .. } => {
+            apply_image_tip(tip, filename, *scale, asset, config, ignored)
+        }
+    }
+}
+
+/// Auto tip: a generated ellipse. `hfade` is Krita's edge fade, so `softness = 1 - hfade`.
+/// Only the horizontal fade is used, because the engine has a single softness value.
+fn apply_auto_tip(tip: &Tip, shape: (f32, f32, f32, f32), config: &mut BrushConfig, ignored: &mut Vec<String>) {
+    let (diameter, ratio, hfade, vfade) = shape;
+    let fade = unit(hfade, 1.0);
+    config.diameter = clamp_diameter(diameter);
+    config.tip_type = BrushTipType::Auto {
+        aspect_ratio: finite_or(ratio, 1.0).clamp(0.01, 1.0),
+        angle_radians: finite_or(tip.angle, 0.0),
+    };
+    config.softness = 1.0 - fade;
+    config.spacing = clamp_spacing(tip.spacing);
+    if (hfade - vfade).abs() > 1e-6 {
+        ignored.push("vertical fade differs from horizontal; only horizontal fade is used".to_string());
+    }
+}
+
+/// Image tip: a `.gbr` or `.png` stamp. Krita sizes it as `scale * image width`.
+/// The scale is folded into `diameter` and the tip's own scale is 1.0, so it is applied once.
+fn apply_image_tip(tip: &Tip, filename: &str, scale: f32, asset: Option<&AssetFile>, config: &mut BrushConfig, ignored: &mut Vec<String>) {
+    let angle = finite_or(tip.angle, 0.0);
+    let spacing = clamp_spacing(tip.spacing);
+    match load_image_tip(filename, asset) {
+        Ok(tip_data) => {
+            let scale = positive_or(scale, 1.0);
+            config.diameter = clamp_diameter(scale * tip_data.width as f32);
+            config.tip_type = BrushTipType::Predefined { tip_data: Arc::new(tip_data), scale: 1.0, angle_radians: angle };
+            config.softness = 0.0;
+            config.spacing = spacing;
+        }
+        Err(reason) => round_fallback(config, angle, spacing, &reason, ignored),
+    }
+}
+
+fn load_image_tip(filename: &str, asset: Option<&AssetFile>) -> Result<PredefinedTipData, String> {
+    let (name, bytes) = matching_asset(filename, asset)
+        .ok_or_else(|| format!("tip file {} is missing; shown as round", base_name(filename)))?;
+    match extension(name).as_str() {
+        "gbr" => parse_gbr(bytes).map(|(tip, _)| tip).map_err(|reason| unreadable(name, &reason)),
+        "png" => {
+            let (width, height, rgba) = decode_png_rgba(bytes).map_err(|reason| unreadable(name, &reason))?;
+            Ok(PredefinedTipData::from_rgba(width, height, &rgba))
+        }
+        _ => Err(format!("tip file {} is not supported (only .gbr and .png); shown as round", base_name(name))),
+    }
+}
+
+fn unreadable(name: &str, reason: &str) -> String {
+    format!("tip file {} could not be read ({reason}); shown as round", base_name(name))
+}
+
+/// Round, unrotated tip used when the preset's tip cannot be shown.
+fn round_fallback(config: &mut BrushConfig, angle: f32, spacing: f32, reason: &str, ignored: &mut Vec<String>) {
+    config.diameter = FALLBACK_DIAMETER;
+    config.tip_type = BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: angle };
+    config.softness = 0.0;
+    config.spacing = spacing;
+    ignored.push(reason.to_string());
+}
+
+/// Returns the asset only if its file name matches the one the preset names.
+fn matching_asset<'a>(filename: &str, asset: Option<&'a AssetFile>) -> Option<(&'a str, &'a [u8])> {
+    let (name, bytes) = asset?;
+    base_name(name).eq_ignore_ascii_case(base_name(filename)).then_some((name.as_str(), bytes.as_slice()))
+}
+
+// ---------------------------------------------------------------------------
+// Image decoding
+// ---------------------------------------------------------------------------
+
+/// Decodes a PNG to RGBA8 with gray, gray+alpha and RGB expanded to four channels.
+/// Returns `(width, height, rgba bytes)`.
+fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
+    let size = reader.output_buffer_size().ok_or_else(|| "image is too large to decode".to_string())?;
+    let mut buffer = vec![0; size];
+    let frame = reader.next_frame(&mut buffer).map_err(|error| error.to_string())?;
+    if frame.width > MAX_IMAGE_SIDE || frame.height > MAX_IMAGE_SIDE {
+        return Err(format!("image is {}x{}, larger than {MAX_IMAGE_SIDE}", frame.width, frame.height));
+    }
+    buffer.truncate(frame.buffer_size());
+    let rgba = expand_to_rgba(frame.color_type, &buffer)?;
+    Ok((frame.width, frame.height, rgba))
+}
+
+fn expand_to_rgba(color_type: png::ColorType, data: &[u8]) -> Result<Vec<u8>, String> {
+    match color_type {
+        png::ColorType::Grayscale => Ok(data.iter().flat_map(|&gray| [gray, gray, gray, 255]).collect()),
+        png::ColorType::GrayscaleAlpha => Ok(data.chunks_exact(2).flat_map(|px| [px[0], px[0], px[0], px[1]]).collect()),
+        png::ColorType::Rgb => Ok(data.chunks_exact(3).flat_map(|px| [px[0], px[1], px[2], 255]).collect()),
+        png::ColorType::Rgba => Ok(data.to_vec()),
+        png::ColorType::Indexed => Err("indexed color was not expanded".to_string()),
+    }
+}
+
+/// Decodes a `.pat` or `.png` pattern to 8-bit luminance.
+fn load_pattern(filename: &str, asset: Option<&AssetFile>) -> Result<PatternData, String> {
+    let (name, bytes) = matching_asset(filename, asset)
+        .ok_or_else(|| format!("pattern file {} is missing; texture not applied", base_name(filename)))?;
+    match extension(name).as_str() {
+        "pat" => parse_pat(bytes).map(|(pattern, _)| pattern).map_err(|reason| pattern_unreadable(name, &reason)),
+        "png" => {
+            let (width, height, rgba) = decode_png_rgba(bytes).map_err(|reason| pattern_unreadable(name, &reason))?;
+            Ok(PatternData::from_rgba(width, height, &rgba))
+        }
+        _ => Err(format!("pattern file {} is not supported (only .pat and .png)", base_name(name))),
+    }
+}
+
+fn pattern_unreadable(name: &str, reason: &str) -> String {
+    format!("pattern file {} could not be read ({reason})", base_name(name))
+}
+
+/// Last path component, accepting both `/` and `\` separators.
+fn base_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Texture
+// ---------------------------------------------------------------------------
+
+fn apply_texture(
+    texture: Option<&Texture>,
+    strength: Option<&CurveOption>,
+    pattern: Option<&AssetFile>,
+    ignored: &mut Vec<String>,
+) -> Option<TextureConfig> {
+    let texture = texture?;
+    if !texture.enabled {
+        ignored.push("texture is off in the preset; not applied".to_string());
+        return None;
+    }
+    let Some(mode) = texture_blend_mode(texture.mode) else {
+        ignored.push(format!("texture mode {} is not supported", texture.mode));
+        return None;
+    };
+    match load_pattern(&texture.pattern_file, pattern) {
+        Ok(pattern_data) => Some(texture_config(texture, mode, pattern_data, texture_strength(strength, ignored))),
+        Err(reason) => {
+            ignored.push(reason);
+            None
+        }
+    }
+}
+
+fn texture_config(texture: &Texture, mode: TextureBlendMode, pattern: PatternData, strength: f32) -> TextureConfig {
+    TextureConfig {
+        pattern: Arc::new(pattern),
+        scale: positive_or(texture.scale, 1.0).max(0.01),
+        offset_x: 0,
+        offset_y: 0,
+        brightness: finite_or(texture.brightness, 0.0).clamp(-1.0, 1.0),
+        contrast: finite_or(texture.contrast, 1.0).clamp(0.0, 2.0),
+        cutoff_left: 0.0,
+        cutoff_right: 1.0,
+        invert: texture.invert,
+        mode,
+        strength,
+    }
+}
+
+/// Texture strength is the option's amount. Its curve is not applied, so a curve is reported.
+fn texture_strength(option: Option<&CurveOption>, ignored: &mut Vec<String>) -> f32 {
+    let Some(option) = option else {
+        return 1.0;
+    };
+    if option.checked && option.use_curve {
+        ignored.push("texture strength curve is not applied; using the base strength".to_string());
+    }
+    unit(option.strength, 1.0)
+}
+
+/// Krita texturing mode numbers 0..=8 map to the engine modes in the same order.
+/// Krita's own numbering is not verified; anything else is reported as unsupported.
+fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
+    match mode {
+        0 => Some(TextureBlendMode::Multiply),
+        1 => Some(TextureBlendMode::Subtract),
+        2 => Some(TextureBlendMode::Add),
+        3 => Some(TextureBlendMode::Screen),
+        4 => Some(TextureBlendMode::Overlay),
+        5 => Some(TextureBlendMode::Divide),
+        6 => Some(TextureBlendMode::Darken),
+        7 => Some(TextureBlendMode::Lighten),
+        8 => Some(TextureBlendMode::Parallel),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamics
+// ---------------------------------------------------------------------------
+
+/// Builds one `PropertyDynamicsConfig` per checked curve option. Each sensor contributes one
+/// mapping with output `[0, 1]`. Opacity and flow strength are the base value, so they are not
+/// applied again here.
+fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<String>) -> BrushDynamicsConfig {
+    let mut dynamics = BrushDynamicsConfig::default();
+    for kind in CURVE_KINDS {
+        let Some(option) = settings.option(kind).filter(|option| option.checked && option.use_curve) else {
+            continue;
+        };
+        let name = option_label(kind);
+        if kind == OptionKind::Ratio && image_tip {
+            ignored.push("ratio curve is not applied: image tips have no aspect ratio".to_string());
+            continue;
+        }
+        if !matches!(kind, OptionKind::Opacity | OptionKind::Flow) && (option.strength - 1.0).abs() > 1e-6 {
+            ignored.push(format!("{name} curve strength {:.2} is not applied", option.strength));
+        }
+        if let Some(property) = property_mut(&mut dynamics, kind) {
+            *property = build_property(option, name, ignored);
+        }
+    }
+    dynamics
+}
+
+fn build_property(option: &CurveOption, name: &str, ignored: &mut Vec<String>) -> PropertyDynamicsConfig {
+    let Some(calculation_mode) = combine_mode(option.mode) else {
+        ignored.push(format!("{name} combine mode {} is not supported", option.mode));
+        return PropertyDynamicsConfig::default();
+    };
+    let mut property = PropertyDynamicsConfig { mappings: Vec::new(), calculation_mode };
+    for sensor in &option.sensors {
+        match engine_sensor(&sensor.id) {
+            Ok(sensor_type) => property.mappings.push(SensorDynamicsMapping {
+                sensor: sensor_type,
+                curve: DynamicsCurve::from_lut(curve_lut(&sensor.curve)),
+                min_output: 0.0,
+                max_output: 1.0,
+                enabled: true,
+            }),
+            Err(reason) => ignored.push(format!("{name}: {reason}")),
+        }
+    }
+    property
+}
+
+/// Krita curve mode: 0 multiply, 1 add, 2 max, 3 min. Mode 4 (difference) has no engine equivalent.
+fn combine_mode(mode: u8) -> Option<DynamicsCalculationMode> {
+    match mode {
+        0 => Some(DynamicsCalculationMode::Multiply),
+        1 => Some(DynamicsCalculationMode::Add),
+        2 => Some(DynamicsCalculationMode::Max),
+        3 => Some(DynamicsCalculationMode::Min),
+        _ => None,
+    }
+}
+
+/// Krita sensor id to engine sensor. `fuzzy` is refused: the engine passes a random seed of 0
+/// to every parameter except jitter, so a fuzzy curve on size would be constant.
+fn engine_sensor(sensor_id: &str) -> Result<SensorType, String> {
+    match sensor_id {
+        "pressure" => Ok(SensorType::Pressure),
+        "declination" => Ok(SensorType::TiltElevation),
+        "ascension" => Ok(SensorType::TiltAzimuth),
+        "speed" => Ok(SensorType::Velocity),
+        "drawingangle" => Ok(SensorType::StrokeDirection),
+        "distance" => Ok(SensorType::Distance),
+        "fuzzy" => Err("fuzzy sensor is not supported on this parameter".to_string()),
+        other => Err(format!("{other} sensor is not supported")),
+    }
+}
+
+fn property_mut(dynamics: &mut BrushDynamicsConfig, kind: OptionKind) -> Option<&mut PropertyDynamicsConfig> {
+    match kind {
+        OptionKind::Size => Some(&mut dynamics.size),
+        OptionKind::Opacity => Some(&mut dynamics.opacity),
+        OptionKind::Flow => Some(&mut dynamics.flow),
+        OptionKind::Rotation => Some(&mut dynamics.angle),
+        OptionKind::Softness => Some(&mut dynamics.softness),
+        OptionKind::Spacing => Some(&mut dynamics.spacing),
+        OptionKind::Ratio => Some(&mut dynamics.ratio),
+        OptionKind::Scatter | OptionKind::TextureStrength => None,
+    }
+}
+
+fn option_label(kind: OptionKind) -> &'static str {
+    match kind {
+        OptionKind::Size => "size",
+        OptionKind::Opacity => "opacity",
+        OptionKind::Flow => "flow",
+        OptionKind::Rotation => "rotation",
+        OptionKind::Scatter => "scatter",
+        OptionKind::Softness => "softness",
+        OptionKind::Spacing => "spacing",
+        OptionKind::Ratio => "ratio",
+        OptionKind::TextureStrength => "texture strength",
+    }
+}
+
+/// Lists settings that are present but not applied by the engine.
+fn note_unapplied(settings: &KppSettings, ignored: &mut Vec<String>) {
+    if settings.airbrush {
+        ignored.push("airbrush mode is not supported".to_string());
+    }
+    if let Some(scatter) = settings.option(OptionKind::Scatter).filter(|option| option.checked) {
+        ignored.push(format!("scatter {:.2} is not supported", scatter.strength));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Curves
+// ---------------------------------------------------------------------------
+
+/// Builds the 256-entry LUT for a Krita curve, the same way the frontend does.
+/// Points are sanitized, then a natural cubic spline is evaluated at `i / 255`.
+/// This is `src/engine/math/dynamics_curve.ts` (`generateCurveLookupTable256`), so keep them in step.
+pub fn curve_lut(points: &[(f32, f32)]) -> [f32; 256] {
+    let sanitized = sanitize_curve(points);
+    let moments = spline_second_derivatives(&sanitized);
+    let mut lut = [0.0; 256];
+    for (index, entry) in lut.iter_mut().enumerate() {
+        *entry = natural_spline_at(&sanitized, &moments, index as f32 / 255.0);
+    }
+    lut
+}
+
+/// Drops non-finite points, clamps to `[0, 1]`, sorts by x, merges points whose x differs by
+/// less than `1e-4` (the later one wins), and adds endpoints at x=0 and x=1. Empty input is linear.
+fn sanitize_curve(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut sorted: Vec<(f32, f32)> = points
+        .iter()
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .map(|&(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
+        .collect();
+    if sorted.is_empty() {
+        return vec![(0.0, 0.0), (1.0, 1.0)];
+    }
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(sorted.len() + 2);
+    for point in sorted {
+        match merged.last_mut() {
+            Some(last) if (last.0 - point.0).abs() < 1e-4 => *last = point,
+            _ => merged.push(point),
+        }
+    }
+    if merged[0].0 > 0.0 {
+        merged.insert(0, (0.0, merged[0].1));
+    }
+    if merged[merged.len() - 1].0 < 1.0 {
+        let last_y = merged[merged.len() - 1].1;
+        merged.push((1.0, last_y));
+    }
+    merged
+}
+
+/// Natural cubic spline value at `input` for sanitized points (at least two, spanning `[0, 1]`).
+/// `moments` are the second derivatives from `spline_second_derivatives` (natural ends, `M = 0`).
+fn natural_spline_at(points: &[(f32, f32)], moments: &[f32], input: f32) -> f32 {
+    let x = input.clamp(0.0, 1.0);
+    let interval = find_interval(points, x);
+    let (x0, y0) = points[interval];
+    let (x1, y1) = points[interval + 1];
+    let width = x1 - x0;
+    if width < 1e-6 {
+        return y0;
+    }
+    let t = (x - x0) / width;
+    let u = 1.0 - t;
+    let value = u * y0
+        + t * y1
+        + (width * width / 6.0) * ((u * u * u - u) * moments[interval] + (t * t * t - t) * moments[interval + 1]);
+    value.clamp(0.0, 1.0)
+}
+
+/// Index `k` of the segment `[points[k], points[k+1]]` that contains `x`, or 0 if none does.
+fn find_interval(points: &[(f32, f32)], x: f32) -> usize {
+    (0..points.len() - 1).find(|&i| x >= points[i].0 && x <= points[i + 1].0).unwrap_or(0)
+}
+
+/// Solves the tridiagonal system for the spline's second derivatives with the Thomas algorithm.
+/// Segments narrower than `1e-6` and near-singular rows are skipped, as in the frontend.
+fn spline_second_derivatives(points: &[(f32, f32)]) -> Vec<f32> {
+    let n = points.len();
+    let mut c_prime = vec![0.0f32; n];
+    let mut d_prime = vec![0.0f32; n];
+    for i in 1..n - 1 {
+        let h_prev = points[i].0 - points[i - 1].0;
+        let h_curr = points[i + 1].0 - points[i].0;
+        if h_prev < 1e-6 || h_curr < 1e-6 {
+            continue;
+        }
+        let delta_prev = (points[i].1 - points[i - 1].1) / h_prev;
+        let delta_curr = (points[i + 1].1 - points[i].1) / h_curr;
+        let rhs = 6.0 * (delta_curr - delta_prev);
+        let denom = 2.0 * (h_prev + h_curr) - h_prev * c_prime[i - 1];
+        if denom.abs() > 1e-6 {
+            c_prime[i] = h_curr / denom;
+            d_prime[i] = (rhs - h_prev * d_prime[i - 1]) / denom;
+        }
+    }
+    let mut moments = vec![0.0f32; n];
+    for i in (1..n - 1).rev() {
+        moments[i] = d_prime[i] - c_prime[i] * moments[i + 1];
+    }
+    moments
+}
+
+// ---------------------------------------------------------------------------
+// Value guards
+// ---------------------------------------------------------------------------
+
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() { value } else { fallback }
+}
+
+fn positive_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() && value > 0.0 { value } else { fallback }
+}
+
+/// Finite value clamped to `[0, 1]`. NaN or infinite input gives `fallback`.
+fn unit(value: f32, fallback: f32) -> f32 {
+    finite_or(value, fallback).clamp(0.0, 1.0)
+}
+
+fn clamp_diameter(value: f32) -> f32 {
+    finite_or(value, FALLBACK_DIAMETER).clamp(MIN_DIAMETER, MAX_DIAMETER)
+}
+
+fn clamp_spacing(value: f32) -> f32 {
+    finite_or(value, FALLBACK_SPACING).clamp(MIN_SPACING, MAX_SPACING)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brush::canvas::CanvasView;
+    use crate::brush::engine::PixelBrushEngine;
+    use crate::brush::kpp::{KppDocument, Sensor};
+    use crate::stroke::StrokeEvent;
+
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../../resources/presets/studio_pen.kpp");
+    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/technical_pencil.kpp");
+    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../../resources/presets/calligraphy_pen.kpp");
+    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../../resources/presets/soft_airbrush.kpp");
+
+    fn preset(bytes: &[u8]) -> KppSettings {
+        KppDocument::parse(bytes).unwrap().settings().unwrap()
+    }
+
+    fn load(settings: &KppSettings) -> LoadedBrush {
+        load_brush(settings, &BrushConfig::default(), &BrushAssets::default())
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
+    }
+
+    fn plain_settings(paintop: &str, tip: Option<Tip>) -> KppSettings {
+        KppSettings {
+            name: "Test".into(),
+            paintop_id: paintop.into(),
+            tip,
+            airbrush: false,
+            options: Vec::new(),
+            texture: None,
+            laya_smoothing: None,
+            laya_tags: None,
+        }
+    }
+
+    fn auto_tip(diameter: f32, ratio: f32, hfade: f32, vfade: f32, spacing: f32, angle: f32) -> Tip {
+        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade }, spacing, angle }
+    }
+
+    fn image_tip(filename: &str, scale: f32) -> Tip {
+        Tip { shape: TipShape::Predefined { brush_type: "img".into(), filename: filename.into(), scale }, spacing: 0.1, angle: 0.0 }
+    }
+
+    fn curve_option(checked: bool, use_curve: bool, strength: f32, mode: u8, sensors: Vec<Sensor>) -> CurveOption {
+        CurveOption { checked, use_curve, strength, mode, sensors }
+    }
+
+    fn sensor(id: &str, curve: Vec<(f32, f32)>) -> Sensor {
+        Sensor { id: id.into(), curve }
+    }
+
+    fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    fn asset(name: &str, bytes: Vec<u8>) -> Option<AssetFile> {
+        Some((name.to_string(), bytes))
+    }
+
+    fn mask_of(config: &BrushConfig) -> &[u8] {
+        match &config.tip_type {
+            BrushTipType::Predefined { tip_data, .. } => &tip_data.mask,
+            other => panic!("expected image tip, got {other:?}"),
+        }
+    }
+
+    fn pressure_event(pressure: f32) -> StrokeEvent {
+        StrokeEvent::new(0.0, 0.0, pressure, 0.0)
+    }
+
+    /// Number of canvas pixels changed by one dab from `config`, on a white 64x64 canvas.
+    fn dab_pixel_count(config: BrushConfig) -> usize {
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::with_color(64, 64, [255, 255, 255, 255]);
+        engine.paint_dab_at(StrokeEvent::new(32.0, 32.0, 1.0, 0.0), &mut canvas);
+        canvas.as_slice().chunks_exact(4).filter(|px| px[..3] != [255, 255, 255]).count()
+    }
+
+    #[test]
+    fn bundled_presets_load_with_expected_values() {
+        let studio = load(&preset(STUDIO_PEN));
+        assert!(studio.engine_supported);
+        assert_close(studio.config.diameter, 24.0);
+        assert_close(studio.config.softness, 0.15);
+        assert_close(studio.config.spacing, 0.12);
+        assert!(!studio.config.size_by_pressure, "size curve replaces the pressure flag");
+        assert!(studio.config.dynamics.size.is_active());
+        assert!(studio.ignored.is_empty(), "{:?}", studio.ignored);
+
+        let pencil = load(&preset(TECHNICAL_PENCIL));
+        assert_close(pencil.config.diameter, 8.0);
+        assert_close(pencil.config.opacity, 0.85);
+        assert_close(pencil.config.flow, 0.9);
+        assert!(pencil.config.dynamics.opacity.is_active());
+
+        let airbrush = load(&preset(SOFT_AIRBRUSH));
+        assert_close(airbrush.config.diameter, 64.0);
+        assert_close(airbrush.config.softness, 0.85);
+        assert!(airbrush.ignored.iter().any(|line| line.contains("airbrush")), "{:?}", airbrush.ignored);
+    }
+
+    #[test]
+    fn calligraphy_tip_is_elliptical_and_rotated() {
+        let loaded = load(&preset(CALLIGRAPHY_PEN));
+        match loaded.config.tip_type {
+            BrushTipType::Auto { aspect_ratio, angle_radians } => {
+                assert_close(aspect_ratio, 0.6);
+                assert_close(angle_radians, 0.785);
+            }
+            other => panic!("expected auto tip, got {other:?}"),
+        }
+        assert_close(loaded.config.diameter, 28.0);
+        assert_close(loaded.config.softness, 0.1);
+    }
+
+    #[test]
+    fn calligraphy_dab_is_visibly_not_round() {
+        let loaded = load(&preset(CALLIGRAPHY_PEN));
+        let round = BrushConfig {
+            tip_type: BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: 0.0 },
+            ..loaded.config.clone()
+        };
+        let elliptical_pixels = dab_pixel_count(loaded.config);
+        let round_pixels = dab_pixel_count(round);
+        assert!(elliptical_pixels > 0);
+        // Ellipse area is `ratio` times a circle of the same diameter, so 0.6 of the round dab.
+        assert!((elliptical_pixels as f32) < 0.8 * round_pixels as f32, "{elliptical_pixels} vs {round_pixels}");
+    }
+
+    #[test]
+    fn png_rgb_black_shape_on_white_paints_the_shape() {
+        let mut data = vec![255u8; 4 * 4 * 3];
+        for y in 1..3 {
+            for x in 1..3 {
+                let idx = (y * 4 + x) * 3;
+                data[idx..idx + 3].fill(0);
+            }
+        }
+        let bytes = encode_png(4, 4, png::ColorType::Rgb, &data);
+        let assets = BrushAssets { tip: asset("shape.png", bytes), pattern: None };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip("shape.png", 1.0))), &BrushConfig::default(), &assets);
+        assert!(loaded.ignored.is_empty(), "{:?}", loaded.ignored);
+        assert_close(loaded.config.diameter, 4.0);
+        let mask = mask_of(&loaded.config);
+        assert_eq!(mask[0], 0, "white paper is transparent");
+        assert_eq!(mask[5], 255, "black ink is opaque");
+    }
+
+    #[test]
+    fn png_rgba_uses_alpha_as_coverage() {
+        let mut data = vec![0u8; 2 * 2 * 4];
+        data[0..4].copy_from_slice(&[0, 0, 0, 255]);
+        let bytes = encode_png(2, 2, png::ColorType::Rgba, &data);
+        let mask = decode_tip_mask(bytes, "dot.png");
+        assert_eq!(mask, vec![255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn png_gray_and_gray_alpha_tips_decode() {
+        let gray = encode_png(2, 2, png::ColorType::Grayscale, &[255, 0, 255, 255]);
+        assert_eq!(decode_tip_mask(gray, "gray.png"), vec![0, 255, 0, 0]);
+        let gray_alpha = encode_png(2, 2, png::ColorType::GrayscaleAlpha, &[0, 255, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(decode_tip_mask(gray_alpha, "ga.png"), vec![255, 0, 0, 0]);
+    }
+
+    fn decode_tip_mask(bytes: Vec<u8>, name: &str) -> Vec<u8> {
+        let assets = BrushAssets { tip: asset(name, bytes), pattern: None };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip(name, 1.0))), &BrushConfig::default(), &assets);
+        assert!(loaded.ignored.is_empty(), "{:?}", loaded.ignored);
+        mask_of(&loaded.config).to_vec()
+    }
+
+    #[test]
+    fn image_tip_scale_is_applied_once() {
+        let bytes = encode_png(8, 8, png::ColorType::Rgba, &[255u8; 8 * 8 * 4]);
+        let assets = BrushAssets { tip: asset("dot.png", bytes), pattern: None };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip("dot.png", 0.5))), &BrushConfig::default(), &assets);
+        assert_close(loaded.config.diameter, 4.0);
+        match loaded.config.tip_type {
+            BrushTipType::Predefined { scale, .. } => assert_close(scale, 1.0),
+            other => panic!("expected image tip, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_tip_asset_falls_back_to_round_with_reason() {
+        let settings = plain_settings("paintbrush", Some(image_tip("gone.gbr", 1.0)));
+        let loaded = load(&settings);
+        assert_close(loaded.config.diameter, FALLBACK_DIAMETER);
+        assert_eq!(loaded.config.tip_type, BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: 0.0 });
+        assert_eq!(loaded.ignored.len(), 1);
+        assert!(loaded.ignored[0].contains("missing"));
+    }
+
+    #[test]
+    fn tip_asset_with_other_name_counts_as_missing() {
+        let bytes = encode_png(2, 2, png::ColorType::Rgb, &[0u8; 12]);
+        let assets = BrushAssets { tip: asset("other.png", bytes), pattern: None };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip("tip.png", 1.0))), &BrushConfig::default(), &assets);
+        assert!(loaded.ignored[0].contains("missing"), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn unsupported_and_corrupt_tip_files_fall_back_to_round() {
+        let cases = [("brush.gih", vec![1u8, 2, 3], "not supported"), ("bad.png", vec![1u8, 2, 3], "could not be read")];
+        for (name, bytes, expected) in cases {
+            let assets = BrushAssets { tip: asset(name, bytes), pattern: None };
+            let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip(name, 1.0))), &BrushConfig::default(), &assets);
+            assert_close(loaded.config.diameter, FALLBACK_DIAMETER);
+            assert!(loaded.ignored[0].contains(expected), "{name}: {:?}", loaded.ignored);
+        }
+    }
+
+    #[test]
+    fn size_curve_maps_pressure_through_the_spline() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = vec![(OptionKind::Size, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![(0.0, 0.0), (1.0, 0.5)])]))];
+        let config = load(&settings).config;
+        assert!(!config.size_by_pressure);
+        assert_close(config.dynamics.size.evaluate(&pressure_event(1.0), 0.0, 0.0, 0.0, 0.0, 0.0), 0.5);
+        assert_close(config.dynamics.size.evaluate(&pressure_event(0.0), 0.0, 0.0, 0.0, 0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn curve_lut_handles_empty_out_of_range_and_nan_points() {
+        let linear = curve_lut(&[]);
+        assert_close(linear[0], 0.0);
+        assert_close(linear[255], 1.0);
+        assert_close(linear[128], 128.0 / 255.0);
+        let clamped = curve_lut(&[(f32::NAN, 0.3), (0.5, 2.0), (-1.0, -4.0)]);
+        assert_close(clamped[0], 0.0);
+        assert_close(clamped[255], 1.0);
+        assert!(clamped.iter().all(|value| (0.0..=1.0).contains(value)));
+    }
+
+    #[test]
+    fn unsupported_engine_keeps_base_and_reports_once() {
+        let mut base = BrushConfig::default();
+        base.diameter = 33.0;
+        let loaded = load_brush(&plain_settings("colorsmudge", None), &base, &BrushAssets::default());
+        assert!(!loaded.engine_supported);
+        assert_eq!(loaded.paintop_id, "colorsmudge");
+        assert_eq!(loaded.config, base);
+        assert_eq!(loaded.ignored.len(), 1);
+    }
+
+    #[test]
+    fn unequal_fades_report_and_use_horizontal() {
+        let loaded = load(&plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 0.5, 0.8, 0.1, 0.0))));
+        assert_close(loaded.config.softness, 0.5);
+        assert!(loaded.ignored.iter().any(|line| line.contains("vertical")));
+    }
+
+    #[test]
+    fn degenerate_auto_values_are_clamped_or_defaulted() {
+        let nan = load(&plain_settings("paintbrush", Some(auto_tip(f32::NAN, 0.0, f32::NAN, f32::NAN, -1.0, f32::NAN))));
+        assert_close(nan.config.diameter, FALLBACK_DIAMETER);
+        assert_close(nan.config.softness, 0.0);
+        assert_close(nan.config.spacing, MIN_SPACING);
+        assert_eq!(nan.config.tip_type, BrushTipType::Auto { aspect_ratio: 0.01, angle_radians: 0.0 });
+
+        let negative = load(&plain_settings("paintbrush", Some(auto_tip(-5.0, 2.0, 2.0, 2.0, 50.0, 0.0))));
+        assert_close(negative.config.diameter, MIN_DIAMETER);
+        assert_close(negative.config.softness, 0.0);
+        assert_close(negative.config.spacing, MAX_SPACING);
+
+        let huge = load(&plain_settings("paintbrush", Some(auto_tip(1e9, 1.0, -3.0, -3.0, 0.1, 0.0))));
+        assert_close(huge.config.diameter, MAX_DIAMETER);
+        assert_close(huge.config.softness, 1.0);
+    }
+
+    #[test]
+    fn opacity_and_flow_strength_are_clamped() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = vec![
+            (OptionKind::Opacity, curve_option(false, false, 1.5, 0, Vec::new())),
+            (OptionKind::Flow, curve_option(false, false, f32::NAN, 0, Vec::new())),
+        ];
+        let config = load(&settings).config;
+        assert_close(config.opacity, 1.0);
+        assert_close(config.flow, 1.0);
+        settings.options = vec![(OptionKind::Opacity, curve_option(false, false, -0.5, 0, Vec::new()))];
+        assert_close(load(&settings).config.opacity, 0.0);
+    }
+
+    #[test]
+    fn base_preset_fields_do_not_leak_into_loaded_brush() {
+        let mut base = BrushConfig::default();
+        base.color = [1, 2, 3, 4];
+        base.is_erase = true;
+        base.antialias = false;
+        base.size_by_pressure = true;
+        base.opacity_by_pressure = true;
+        base.texture_by_pressure = true;
+        base.blend_mode = ColorBlendMode::Multiply;
+        base.pressure_lut = Some(Box::new([0.5; 256]));
+        base.texture = Some(TextureConfig {
+            pattern: Arc::new(PatternData::from_grayscale(1, 1, vec![0])),
+            scale: 1.0, offset_x: 0, offset_y: 0, brightness: 0.0, contrast: 1.0,
+            cutoff_left: 0.0, cutoff_right: 1.0, invert: false, mode: TextureBlendMode::Multiply, strength: 1.0,
+        });
+        base.dynamics.size.mappings.push(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
+        let loaded = load_brush(&plain_settings("paintbrush", Some(auto_tip(12.0, 1.0, 1.0, 1.0, 0.1, 0.0))), &base, &BrushAssets::default());
+        let config = loaded.config;
+        assert_eq!(config.color, [1, 2, 3, 4]);
+        assert!(config.is_erase);
+        assert!(!config.antialias);
+        assert!(!config.size_by_pressure && !config.opacity_by_pressure && !config.texture_by_pressure);
+        assert_eq!(config.blend_mode, ColorBlendMode::Normal);
+        assert!(config.texture.is_none());
+        assert!(!config.dynamics.size.is_active());
+        assert!(config.pressure_lut.is_some());
+        assert_close(config.diameter, 12.0);
+    }
+
+    fn textured_settings(pattern_file: &str, mode: u8) -> KppSettings {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.texture = Some(Texture {
+            enabled: true,
+            pattern_file: pattern_file.into(),
+            scale: 2.0,
+            brightness: 0.1,
+            contrast: 1.0,
+            invert: false,
+            mode,
+        });
+        settings
+    }
+
+    #[test]
+    fn texture_applies_when_pattern_decodes() {
+        let pattern = encode_png(2, 2, png::ColorType::Grayscale, &[0, 255, 255, 0]);
+        let assets = BrushAssets { tip: None, pattern: asset("grain.png", pattern) };
+        let loaded = load_brush(&textured_settings("grain.png", 0), &BrushConfig::default(), &assets);
+        assert!(loaded.ignored.is_empty(), "{:?}", loaded.ignored);
+        let texture = loaded.config.texture.expect("texture applied");
+        assert_eq!((texture.pattern.width, texture.pattern.height), (2, 2));
+        assert_close(texture.scale, 2.0);
+        assert_close(texture.strength, 1.0);
+        assert_eq!(texture.mode, TextureBlendMode::Multiply);
+    }
+
+    #[test]
+    fn texture_missing_or_unsupported_is_reported() {
+        let missing = load(&textured_settings("grain.png", 0));
+        assert!(missing.config.texture.is_none());
+        assert!(missing.ignored.iter().any(|line| line.contains("grain.png") && line.contains("missing")), "{:?}", missing.ignored);
+
+        let pattern = encode_png(2, 2, png::ColorType::Grayscale, &[0, 255, 255, 0]);
+        let assets = BrushAssets { tip: None, pattern: asset("grain.png", pattern) };
+        let bad_mode = load_brush(&textured_settings("grain.png", 9), &BrushConfig::default(), &assets);
+        assert!(bad_mode.config.texture.is_none());
+        assert!(bad_mode.ignored.iter().any(|line| line.contains("mode 9")), "{:?}", bad_mode.ignored);
+    }
+
+    #[test]
+    fn disabled_texture_is_reported() {
+        let mut settings = textured_settings("grain.png", 0);
+        settings.texture.as_mut().unwrap().enabled = false;
+        let loaded = load(&settings);
+        assert!(loaded.config.texture.is_none());
+        assert!(loaded.ignored.iter().any(|line| line.contains("off")));
+    }
+
+    #[test]
+    fn unsupported_sensors_and_combine_mode_are_reported() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = vec![
+            (OptionKind::Size, curve_option(true, true, 1.0, 4, vec![sensor("pressure", Vec::new())])),
+            (OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("xtilt", Vec::new()), sensor("fuzzy", Vec::new())])),
+        ];
+        let loaded = load(&settings);
+        assert!(!loaded.config.dynamics.size.is_active());
+        assert!(!loaded.config.dynamics.angle.is_active());
+        assert!(loaded.ignored.iter().any(|line| line.contains("combine mode 4")), "{:?}", loaded.ignored);
+        assert!(loaded.ignored.iter().any(|line| line.contains("xtilt")), "{:?}", loaded.ignored);
+        assert!(loaded.ignored.iter().any(|line| line.contains("fuzzy")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn ratio_curve_is_ignored_on_image_tip() {
+        let pattern = encode_png(2, 2, png::ColorType::Rgb, &[0u8; 12]);
+        let assets = BrushAssets { tip: asset("chalk.png", pattern), pattern: None };
+        let mut settings = plain_settings("paintbrush", Some(image_tip("chalk.png", 1.0)));
+        settings.options = vec![(OptionKind::Ratio, curve_option(true, true, 1.0, 0, vec![sensor("pressure", Vec::new())]))];
+        let loaded = load_brush(&settings, &BrushConfig::default(), &assets);
+        assert!(!loaded.config.dynamics.ratio.is_active());
+        assert!(loaded.ignored.iter().any(|line| line.contains("ratio")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn scatter_and_non_base_strength_are_reported() {
+        let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
+        settings.options = vec![
+            (OptionKind::Scatter, curve_option(true, false, 0.4, 0, Vec::new())),
+            (OptionKind::Size, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())])),
+        ];
+        let loaded = load(&settings);
+        assert!(loaded.ignored.iter().any(|line| line.contains("scatter 0.40")), "{:?}", loaded.ignored);
+        assert!(loaded.ignored.iter().any(|line| line.contains("size curve strength 0.50")), "{:?}", loaded.ignored);
+    }
+}

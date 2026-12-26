@@ -9,6 +9,35 @@ use crate::stroke::moving_average::MovingAverageStabilizer;
 use crate::stroke::pull_string::PullStringStabilizer;
 use crate::stroke::trajectory::StrokeTrajectory;
 
+/// The values one dab was stamped with, as the engine actually used them.
+/// `x`, `y`, `time` and `pressure` are the input event's values, before jitter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DabRecord {
+    pub x: f32,
+    pub y: f32,
+    /// Stroke-relative event time in seconds.
+    pub time: f32,
+    /// Input pressure after the LUT was applied by the caller, in `[0, 1]`.
+    pub pressure: f32,
+    /// Final dab diameter in pixels.
+    pub diameter: f32,
+    /// Combined per-dab alpha multiplier (flow x opacity x pressure or dynamics factors).
+    pub opacity: f32,
+    /// Effective flow scalar (`config.flow` x flow dynamics factor).
+    pub flow: f32,
+    /// Tip rotation in radians, including angle dynamics.
+    pub angle_radians: f32,
+    /// Ellipse aspect ratio used for this dab (1.0 for image tips).
+    pub aspect_ratio: f32,
+}
+
+/// Out of line and marked cold so the logging code stays off the hot dab path when the log is disabled.
+#[cold]
+#[inline(never)]
+fn push_dab_record(log: &mut Vec<DabRecord>, record: DabRecord) {
+    log.push(record);
+}
+
 /// Orchestrates stroke stepping along midpoint quadratic Bézier splines,
 /// analytical dab mask generation, and canvas blitting.
 #[derive(Debug, Clone)]
@@ -29,6 +58,8 @@ pub struct PixelBrushEngine {
     pub has_initial_direction: bool,
     prev_raw_event: Option<StrokeEvent>,
     scratch_mask: Vec<u8>,
+    /// Per-dab observer log. `None` (the default) records nothing and allocates nothing.
+    pub dab_log: Option<Vec<DabRecord>>,
 }
 
 impl PixelBrushEngine {
@@ -51,6 +82,25 @@ impl PixelBrushEngine {
             has_initial_direction: false,
             prev_raw_event: None,
             scratch_mask: Vec::with_capacity(4096),
+            dab_log: None,
+        }
+    }
+
+    /// Starts recording every dab the engine stamps. Recording stays on until `disable_dab_log`.
+    pub fn enable_dab_log(&mut self) {
+        self.dab_log.get_or_insert_with(Vec::new);
+    }
+
+    /// Stops recording and drops any records not yet taken.
+    pub fn disable_dab_log(&mut self) {
+        self.dab_log = None;
+    }
+
+    /// Returns the records since the last call and clears them. Empty when recording is off.
+    pub fn take_dab_log(&mut self) -> Vec<DabRecord> {
+        match self.dab_log.as_mut() {
+            Some(log) => std::mem::take(log),
+            None => Vec::new(),
         }
     }
 
@@ -66,6 +116,7 @@ impl PixelBrushEngine {
         let blitter = &self.blitter;
         let scratch = &mut self.scratch_mask;
         let alpha_locked = self.alpha_locked;
+        let dab_log = &mut self.dab_log;
 
         self.current_velocity = 0.0;
         self.total_distance = 0.0;
@@ -79,7 +130,7 @@ impl PixelBrushEngine {
         let seed_event = self.pull_string.begin_stroke(event_after_avg, &self.config.pull_string);
 
         self.trajectory.begin_stroke(seed_event, |dab| {
-            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked);
+            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, dab_log);
         });
 
         dirty
@@ -121,12 +172,13 @@ impl PixelBrushEngine {
                 let blitter = &self.blitter;
                 let scratch = &mut self.scratch_mask;
                 let alpha_locked = self.alpha_locked;
+                let dab_log = &mut self.dab_log;
 
                 self.trajectory.add_event(
                     stabilized_event,
                     |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, dab_log) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -174,6 +226,7 @@ impl PixelBrushEngine {
         let blitter = &self.blitter;
         let scratch = &mut self.scratch_mask;
         let alpha_locked = self.alpha_locked;
+        let dab_log = &mut self.dab_log;
 
         // If pull string stabilizer has connect_to_tip_on_release enabled, bridge remaining leash slack
         let vel = self.current_velocity;
@@ -186,7 +239,7 @@ impl PixelBrushEngine {
                 final_event,
                 |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir),
                 |dab| {
-                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked) {
+                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, dab_log) {
                         dirty_rect = match dirty_rect {
                             None => Some(r),
                             Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -203,7 +256,7 @@ impl PixelBrushEngine {
         self.trajectory.finish_stroke(
             |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, dab_log) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -354,8 +407,7 @@ impl PixelBrushEngine {
     #[inline]
     fn map_pressure(pressure: f32, config: &BrushConfig) -> f32 {
         if let Some(ref lut) = config.pressure_lut {
-            let idx = ((pressure.clamp(0.0, 1.0) * 255.0).round() as usize).min(255);
-            lut[idx]
+            crate::stroke::input::apply_pressure_lut(lut, pressure)
         } else {
             pressure
         }
@@ -429,6 +481,7 @@ impl PixelBrushEngine {
             self.current_stroke_direction,
             self.initial_stroke_direction,
             alpha_locked,
+            &mut self.dab_log,
         )
     }
 
@@ -445,6 +498,7 @@ impl PixelBrushEngine {
         stroke_direction_rad: f32,
         initial_stroke_direction_rad: f32,
         alpha_locked: bool,
+        dab_log: &mut Option<Vec<DabRecord>>,
     ) -> Option<Rect> {
         let diameter = Self::compute_diameter_impl(&event, config, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad);
         let radius = diameter * 0.5;
@@ -470,6 +524,9 @@ impl PixelBrushEngine {
             config.softness
         };
 
+        // Aspect ratio actually used by the dab. Image tips are not stretched, so they log 1.0.
+        let mut logged_aspect_ratio = 1.0_f32;
+
         // 1. Generate dab mask according to tip geometry (Auto ellipse vs Predefined image)
         let (dab_w, dab_h) = match config.tip_type {
             crate::brush::tip::BrushTipType::Auto { aspect_ratio, .. } => {
@@ -479,6 +536,7 @@ impl PixelBrushEngine {
                 } else {
                     aspect_ratio.clamp(0.01, 1.0)
                 };
+                logged_aspect_ratio = effective_aspect_ratio;
                 tip_rasterizer.render_auto_brush(
                     radius,
                     effective_aspect_ratio,
@@ -527,8 +585,10 @@ impl PixelBrushEngine {
             flow_opacity *= Self::map_pressure(event.pressure, config);
         }
 
+        let mut flow_dynamic = 1.0_f32;
         if config.dynamics.flow.is_active() {
-            flow_opacity *= config.dynamics.flow.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            flow_dynamic = config.dynamics.flow.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            flow_opacity *= flow_dynamic;
         }
 
         let mut final_dest_x = dest_x;
@@ -544,6 +604,22 @@ impl PixelBrushEngine {
                 final_dest_x += (jitter_angle.cos() * jitter_r).round() as i32;
                 final_dest_y += (jitter_angle.sin() * jitter_r).round() as i32;
             }
+        }
+
+        // Observer log: records the values this dab used. Off by default, so the cost is one branch.
+        if let Some(log) = dab_log.as_mut() {
+            let record = DabRecord {
+                x: event.x,
+                y: event.y,
+                time: event.time,
+                pressure: event.pressure,
+                diameter,
+                opacity: flow_opacity,
+                flow: config.flow * flow_dynamic,
+                angle_radians,
+                aspect_ratio: logged_aspect_ratio,
+            };
+            push_dab_record(log, record);
         }
 
         let mode = if config.is_erase {
@@ -606,6 +682,61 @@ mod tests {
         let half_pi = std::f32::consts::FRAC_PI_2;
         assert!(stamp_probe(0.25, half_pi, 0, 6) < 255, "rotated tip should hit vertically");
         assert_eq!(stamp_probe(0.25, half_pi, 6, 0), 255, "rotated tip should miss horizontally");
+    }
+
+    fn dab_log_test_engine() -> PixelBrushEngine {
+        let config = BrushConfig {
+            diameter: 10.0,
+            spacing: 0.2,
+            size_by_pressure: false,
+            ..BrushConfig::default()
+        };
+        PixelBrushEngine::new(config)
+    }
+
+    #[test]
+    fn test_dab_log_is_off_by_default_and_records_nothing() {
+        let mut engine = dab_log_test_engine();
+        let mut canvas = CanvasView::new(64, 64);
+        assert!(engine.dab_log.is_none());
+        engine.begin_stroke(StrokeEvent::new(10.0, 10.0, 1.0, 0.0), &mut canvas);
+        engine.paint_to(StrokeEvent::new(40.0, 10.0, 1.0, 0.1), &mut canvas);
+        engine.finish_stroke(&mut canvas);
+        assert!(engine.dab_log.is_none());
+        assert!(engine.take_dab_log().is_empty());
+    }
+
+    #[test]
+    fn test_dab_log_records_each_stamped_dab_with_used_values() {
+        let mut engine = dab_log_test_engine();
+        let mut canvas = CanvasView::new(64, 64);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(10.0, 10.0, 0.5, 0.0), &mut canvas);
+        let first = engine.take_dab_log();
+        assert_eq!(first.len(), 1, "begin stamps one dab");
+        assert_eq!((first[0].x, first[0].y), (10.0, 10.0));
+        assert_eq!(first[0].pressure, 0.5);
+        assert_eq!(first[0].time, 0.0);
+        assert!((first[0].diameter - 10.0).abs() < 1e-6, "size_by_pressure is off, so diameter is the config value");
+        assert!((first[0].opacity - 1.0).abs() < 1e-6, "flow * opacity is 1.0 for default config");
+        assert!((first[0].aspect_ratio - 1.0).abs() < 1e-6, "default tip is round");
+
+        engine.paint_to(StrokeEvent::new(40.0, 10.0, 0.5, 0.1), &mut canvas);
+        let moved = engine.take_dab_log();
+        assert!(!moved.is_empty(), "moving 30 px with 2 px spacing stamps dabs");
+        assert!(moved.iter().all(|dab| dab.time >= 0.0 && dab.time <= 0.1 + 1e-6));
+        assert!(engine.take_dab_log().is_empty(), "take clears the log");
+    }
+
+    #[test]
+    fn test_dab_log_disable_drops_records() {
+        let mut engine = dab_log_test_engine();
+        let mut canvas = CanvasView::new(64, 64);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(10.0, 10.0, 1.0, 0.0), &mut canvas);
+        engine.disable_dab_log();
+        assert!(engine.dab_log.is_none());
+        assert!(engine.take_dab_log().is_empty());
     }
 
     #[test]
