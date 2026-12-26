@@ -32,7 +32,7 @@ const MAX_SPACING: f32 = 10.0;
 /// Largest tip or pattern image side accepted, the same limit as `.gbr` files.
 const MAX_IMAGE_SIDE: u32 = 16384;
 /// Curve options that map onto an engine parameter, in the order they are applied.
-const CURVE_KINDS: [OptionKind; 7] = [
+const CURVE_KINDS: [OptionKind; 8] = [
     OptionKind::Size,
     OptionKind::Opacity,
     OptionKind::Flow,
@@ -40,6 +40,7 @@ const CURVE_KINDS: [OptionKind; 7] = [
     OptionKind::Softness,
     OptionKind::Spacing,
     OptionKind::Ratio,
+    OptionKind::TextureStrength,
 ];
 
 /// A file the caller has read: its file name and its bytes.
@@ -270,7 +271,7 @@ fn apply_texture(
         return None;
     };
     match load_pattern(&texture.pattern_file, pattern) {
-        Ok(pattern_data) => Some(texture_config(texture, mode, pattern_data, texture_strength(strength, ignored))),
+        Ok(pattern_data) => Some(texture_config(texture, mode, pattern_data, texture_strength(strength))),
         Err(reason) => {
             ignored.push(reason);
             None
@@ -294,15 +295,9 @@ fn texture_config(texture: &Texture, mode: TextureBlendMode, pattern: PatternDat
     }
 }
 
-/// Texture strength is the option's amount. Its curve is not applied, so a curve is reported.
-fn texture_strength(option: Option<&CurveOption>, ignored: &mut Vec<String>) -> f32 {
-    let Some(option) = option else {
-        return 1.0;
-    };
-    if option.checked && option.use_curve {
-        ignored.push("texture strength curve is not applied; using the base strength".to_string());
-    }
-    unit(option.strength, 1.0)
+/// Texture strength is the option's base amount. Its curve multiplies it per dab (`build_dynamics`).
+fn texture_strength(option: Option<&CurveOption>) -> f32 {
+    option.map_or(1.0, |option| unit(option.strength, 1.0))
 }
 
 /// Krita `KisTextureOptionData::TexturingMode` (KisTextureOptionData.h:29-45) to engine modes.
@@ -323,9 +318,10 @@ fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
 // Dynamics
 // ---------------------------------------------------------------------------
 
-/// Builds one `PropertyDynamicsConfig` per checked curve option. Each sensor contributes one
-/// mapping with output `[0, 1]`. Opacity and flow strength are the base value, so they are not
-/// applied again here.
+/// Builds one `PropertyDynamicsConfig` per checked curve option. Each scaling sensor contributes one
+/// mapping with output `[0, 1]`, and each fuzzy sensor an additive mapping. The curve strength is the
+/// property's constant, except for opacity, flow and texture strength, whose base value already
+/// holds it (`apply_curve_strength`).
 fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<String>) -> BrushDynamicsConfig {
     let mut dynamics = BrushDynamicsConfig::default();
     for kind in CURVE_KINDS {
@@ -341,57 +337,19 @@ fn build_dynamics(settings: &KppSettings, image_tip: bool, ignored: &mut Vec<Str
         }
         if let Some(property) = property_mut(&mut dynamics, kind) {
             *property = build_property(option, name, ignored);
-            apply_curve_strength(kind, option.strength, property, name, ignored);
+            apply_curve_strength(kind, option.strength, property);
         }
     }
     dynamics
 }
 
-/// Folds a curve's strength into its mappings, as Krita does. Krita multiplies the combined sensor
-/// output by the strength (KisCurveOption.cpp:70, 78-86, 156), so the mapping max is the strength.
-/// Opacity and flow keep their strength as the base value, so it is skipped for them.
-fn apply_curve_strength(kind: OptionKind, strength: f32, property: &mut PropertyDynamicsConfig, name: &str, ignored: &mut Vec<String>) {
-    if matches!(kind, OptionKind::Opacity | OptionKind::Flow) || (strength - 1.0).abs() < 1e-6 {
+/// Sets the property's constant to the curve strength, as Krita does (KisCurveOption.cpp:156).
+/// Opacity, flow and texture strength keep their strength as the base value, so it is skipped for them.
+fn apply_curve_strength(kind: OptionKind, strength: f32, property: &mut PropertyDynamicsConfig) {
+    if matches!(kind, OptionKind::Opacity | OptionKind::Flow | OptionKind::TextureStrength) {
         return;
     }
-    if kind == OptionKind::Rotation {
-        apply_rotation_strength(strength, property, name, ignored);
-    } else {
-        scale_mappings(strength, property);
-    }
-}
-
-/// Multiply mode scales only the first mapping: Krita multiplies the sensor product by the
-/// strength once, so scaling every mapping would give strength^n. Add, max and min commute with a
-/// positive scale, so every mapping is scaled there.
-fn scale_mappings(strength: f32, property: &mut PropertyDynamicsConfig) {
-    match property.calculation_mode {
-        DynamicsCalculationMode::Multiply => {
-            if let Some(first) = property.mappings.first_mut() {
-                first.max_output = strength;
-            }
-        }
-        _ => {
-            for mapping in &mut property.mappings {
-                mapping.max_output = strength;
-            }
-        }
-    }
-}
-
-/// Krita rotation (KisCurveOption.cpp:61-75, KisRotationOption.cpp:34-52): with one sensor output `c` in [0,1] and
-/// base angle 0, the angle in half turns is `1 - s * (1 - 2c)`, so in turns it is
-/// `(1 - s) / 2 + s * c`. A mapping with min `(1 - s) / 2` and max `(1 + s) / 2` gives that exactly.
-/// Several sensors combine before this mapping in Krita, which the engine cannot express for s != 1.
-fn apply_rotation_strength(strength: f32, property: &mut PropertyDynamicsConfig, name: &str, ignored: &mut Vec<String>) {
-    match property.mappings.as_mut_slice() {
-        [] => {}
-        [only] => {
-            only.min_output = (1.0 - strength) / 2.0;
-            only.max_output = (1.0 + strength) / 2.0;
-        }
-        _ => ignored.push(format!("{name} curve strength {strength:.2} is not applied with more than one sensor")),
-    }
+    property.constant = finite_or(strength, 1.0).max(0.0);
 }
 
 fn build_property(option: &CurveOption, name: &str, ignored: &mut Vec<String>) -> PropertyDynamicsConfig {
@@ -399,7 +357,7 @@ fn build_property(option: &CurveOption, name: &str, ignored: &mut Vec<String>) -
         ignored.push(format!("{name} combine mode {} is not supported", option.mode));
         return PropertyDynamicsConfig::default();
     };
-    let mut property = PropertyDynamicsConfig { mappings: Vec::new(), calculation_mode };
+    let mut property = PropertyDynamicsConfig { mappings: Vec::new(), calculation_mode, ..Default::default() };
     for sensor in &option.sensors {
         match engine_sensor(&sensor.id) {
             Ok(sensor_type) => property.mappings.push(SensorDynamicsMapping {
@@ -426,8 +384,7 @@ fn combine_mode(mode: u8) -> Option<DynamicsCalculationMode> {
     }
 }
 
-/// Krita sensor id to engine sensor. `fuzzy` is refused: the engine passes a random seed of 0
-/// to every parameter except jitter, so a fuzzy curve on size would be constant.
+/// Krita sensor id to engine sensor. Fuzzy sensors draw from the seeded `FuzzyDab` (`brush/fuzzy.rs`).
 fn engine_sensor(sensor_id: &str) -> Result<SensorType, String> {
     match sensor_id {
         "pressure" => Ok(SensorType::Pressure),
@@ -436,7 +393,8 @@ fn engine_sensor(sensor_id: &str) -> Result<SensorType, String> {
         "speed" => Ok(SensorType::Velocity),
         "drawingangle" => Ok(SensorType::StrokeDirection),
         "distance" => Ok(SensorType::Distance),
-        "fuzzy" => Err("fuzzy sensor is not supported on this parameter".to_string()),
+        "fuzzy" => Ok(SensorType::Fuzzy),
+        "fuzzystroke" => Ok(SensorType::FuzzyStroke),
         other => Err(format!("{other} sensor is not supported")),
     }
 }
@@ -450,7 +408,8 @@ fn property_mut(dynamics: &mut BrushDynamicsConfig, kind: OptionKind) -> Option<
         OptionKind::Softness => Some(&mut dynamics.softness),
         OptionKind::Spacing => Some(&mut dynamics.spacing),
         OptionKind::Ratio => Some(&mut dynamics.ratio),
-        OptionKind::Scatter | OptionKind::TextureStrength => None,
+        OptionKind::TextureStrength => Some(&mut dynamics.texture_strength),
+        OptionKind::Scatter => None,
     }
 }
 
@@ -608,6 +567,7 @@ mod tests {
     use super::*;
     use crate::brush::canvas::CanvasView;
     use crate::brush::engine::PixelBrushEngine;
+    use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
     use crate::brush::kpp::{KppDocument, Sensor};
     use crate::stroke::StrokeEvent;
 
@@ -832,8 +792,9 @@ mod tests {
         settings.options = vec![(OptionKind::Size, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![(0.0, 0.0), (1.0, 0.5)])]))];
         let config = load(&settings).config;
         assert!(!config.size_by_pressure);
-        assert_close(config.dynamics.size.evaluate(&pressure_event(1.0), 0.0, 0.0, 0.0, 0.0, 0.0), 0.5);
-        assert_close(config.dynamics.size.evaluate(&pressure_event(0.0), 0.0, 0.0, 0.0, 0.0, 0.0), 0.0);
+        let fuzzy = FuzzyDab::new(0, 0);
+        assert_close(config.dynamics.size.evaluate(&pressure_event(1.0), 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Size), 0.5);
+        assert_close(config.dynamics.size.evaluate(&pressure_event(0.0), 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Size), 0.0);
     }
 
     #[test]
@@ -986,10 +947,11 @@ mod tests {
         ];
         let loaded = load(&settings);
         assert!(!loaded.config.dynamics.size.is_active());
-        assert!(!loaded.config.dynamics.angle.is_active());
+        // The xtilt sensor is refused, the fuzzy sensor is kept, so the rotation is active with one mapping.
+        assert_eq!(loaded.config.dynamics.angle.mappings.len(), 1);
         assert!(loaded.ignored.iter().any(|line| line.contains("combine mode 4")), "{:?}", loaded.ignored);
         assert!(loaded.ignored.iter().any(|line| line.contains("xtilt")), "{:?}", loaded.ignored);
-        assert!(loaded.ignored.iter().any(|line| line.contains("fuzzy")), "{:?}", loaded.ignored);
+        assert!(!loaded.ignored.iter().any(|line| line.contains("fuzzy")), "{:?}", loaded.ignored);
     }
 
     #[test]
@@ -1025,37 +987,41 @@ mod tests {
     }
 
     #[test]
-    fn size_curve_strength_scales_the_single_mapping() {
+    fn size_curve_strength_is_the_property_constant() {
+        // Krita: strength multiplies the whole sensor result (KisCurveOption.cpp:156), so the mapping stays [0, 1].
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::Size, curve_option(true, true, 0.5, 0, vec![sensor("pressure", Vec::new())]))]);
         let dynamics = build_dynamics(&settings, false, &mut ignored);
         let mapping = &dynamics.size.mappings[0];
         assert_close(mapping.min_output, 0.0);
-        assert_close(mapping.max_output, 0.5);
+        assert_close(mapping.max_output, 1.0);
+        assert_close(dynamics.size.constant, 0.5);
         assert!(ignored.is_empty(), "{ignored:?}");
     }
 
     #[test]
     fn multiply_strength_is_applied_once_across_sensors() {
-        // Krita: strength * (p1 * p2). The first mapping carries the strength, the second stays 1.
+        // Krita: strength * (p1 * p2). The constant is applied once, every mapping stays [0, 1].
         let mut ignored = Vec::new();
         let sensors = vec![sensor("pressure", Vec::new()), sensor("speed", Vec::new())];
         let settings = settings_with(vec![(OptionKind::Size, curve_option(true, true, 0.5, 0, sensors))]);
         let dynamics = build_dynamics(&settings, false, &mut ignored);
-        assert_close(dynamics.size.mappings[0].max_output, 0.5);
+        assert_close(dynamics.size.constant, 0.5);
+        assert_close(dynamics.size.mappings[0].max_output, 1.0);
         assert_close(dynamics.size.mappings[1].max_output, 1.0);
     }
 
     #[test]
     fn rotation_strength_maps_sensor_to_half_turn_span() {
         // Krita: angle in half turns = 1 - s * (1 - 2c). In turns that is (1 - s) / 2 + s * c.
-        // Engine angle = mapping output * TAU, so min and max must be (1 - s) / 2 and (1 + s) / 2.
+        // With s = 0.19 the turns for c = 0 and c = 1 are 0.405 and 0.595.
         let mut ignored = Vec::new();
         let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 0.19, 0, vec![sensor("pressure", Vec::new())]))]);
         let dynamics = build_dynamics(&settings, false, &mut ignored);
-        let mapping = &dynamics.angle.mappings[0];
-        assert_close(mapping.min_output, 0.405);
-        assert_close(mapping.max_output, 0.595);
+        let fuzzy = FuzzyDab::new(0, 0);
+        let turns = |pressure: f32| dynamics.angle.evaluate_rotation_turns(&pressure_event(pressure), 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Rotation);
+        assert_close(turns(0.0), 0.405);
+        assert_close(turns(1.0), 0.595);
         assert!(ignored.is_empty(), "{ignored:?}");
     }
 
@@ -1070,12 +1036,38 @@ mod tests {
     }
 
     #[test]
-    fn rotation_strength_with_two_sensors_is_reported() {
+    fn rotation_strength_with_two_sensors_is_applied_as_constant() {
+        // Krita combines the sensors first, then multiplies by the strength (KisCurveOption.cpp:70).
         let mut ignored = Vec::new();
         let sensors = vec![sensor("pressure", Vec::new()), sensor("speed", Vec::new())];
         let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 0.5, 0, sensors))]);
-        build_dynamics(&settings, false, &mut ignored);
-        assert!(ignored.iter().any(|line| line.contains("rotation curve strength 0.50")), "{ignored:?}");
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        assert_close(dynamics.angle.constant, 0.5);
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn texture_strength_curve_is_applied_and_not_reported() {
+        let mut ignored = Vec::new();
+        let settings = settings_with(vec![(OptionKind::TextureStrength, curve_option(true, true, 0.8, 0, vec![sensor("pressure", Vec::new())]))]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        assert!(dynamics.texture_strength.is_active());
+        assert_close(dynamics.texture_strength.constant, 1.0);
+        assert!(ignored.is_empty(), "{ignored:?}");
+        assert_close(texture_strength(settings.option(OptionKind::TextureStrength)), 0.8);
+    }
+
+    #[test]
+    fn fuzzy_sensors_load_as_additive_mappings() {
+        let mut ignored = Vec::new();
+        let settings = settings_with(vec![
+            (OptionKind::Size, curve_option(true, true, 1.0, 0, vec![sensor("fuzzy", Vec::new())])),
+            (OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("fuzzystroke", Vec::new())])),
+        ]);
+        let dynamics = build_dynamics(&settings, false, &mut ignored);
+        assert_eq!(dynamics.size.mappings[0].sensor, SensorType::Fuzzy);
+        assert_eq!(dynamics.angle.mappings[0].sensor, SensorType::FuzzyStroke);
+        assert!(ignored.is_empty(), "{ignored:?}");
     }
 
     #[test]

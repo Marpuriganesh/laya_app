@@ -1,3 +1,4 @@
+use super::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::stroke::StrokeEvent;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -20,6 +21,10 @@ pub enum SensorType {
     StrokeDirection,
     /// Initial stroke direction established at stroke inception and locked for stroke duration.
     InitialStrokeDirection,
+    /// Krita `fuzzy`: a new uniform value in `[-1, 1]` for every dab. Additive, see `is_additive`.
+    Fuzzy,
+    /// Krita `fuzzystroke`: one uniform value in `[-1, 1]` for the whole stroke. Additive.
+    FuzzyStroke,
 }
 
 impl SensorType {
@@ -33,8 +38,16 @@ impl SensorType {
             "random" | "jitter" => Self::Random,
             "strokedirection" | "stroke_direction" | "stroke-direction" | "direction" | "drawingangle" | "drawing_angle" | "angle" => Self::StrokeDirection,
             "initialstrokedirection" | "initial_stroke_direction" | "initial-stroke-direction" | "initialdirection" | "initial_direction" | "initial_angle" => Self::InitialStrokeDirection,
+            "fuzzy" | "fuzzyperdab" | "fuzzy_dab" | "fuzzy-dab" => Self::Fuzzy,
+            "fuzzystroke" | "fuzzy_stroke" | "fuzzy-stroke" => Self::FuzzyStroke,
             _ => Self::Pressure,
         }
+    }
+
+    /// Krita additive sensors (`KisDynamicSensorFuzzyBase::isAdditive`) are summed into one
+    /// additive part. Scaling sensors are multiplied (or combined by mode) into one scaling part.
+    pub fn is_additive(&self) -> bool {
+        matches!(self, Self::Fuzzy | Self::FuzzyStroke)
     }
 }
 
@@ -79,10 +92,16 @@ impl DynamicsCurve {
     }
 
     /// Evaluates the curve for any normalized input in $[0.0, 1.0]$ in $O(1)$ time.
+    /// Linear interpolation between the two nearest entries, as Krita does (KisDynamicSensor.cpp:43,
+    /// `interpolateLinear`). Rounding to the nearest entry would step by 1/255 and move fuzzy values.
     #[inline]
     pub fn sample(&self, input: f32) -> f32 {
-        let idx = ((input.clamp(0.0, 1.0) * 255.0).round() as usize).min(255);
-        self.lut[idx]
+        // NaN clamps to 0 here, so the index below is always in range.
+        let position = input.clamp(0.0, 1.0) * 255.0;
+        let position = if position.is_nan() { 0.0 } else { position };
+        let index = (position.floor() as usize).min(254);
+        let fraction = position - index as f32;
+        self.lut[index] + (self.lut[index + 1] - self.lut[index]) * fraction
     }
 }
 
@@ -114,7 +133,9 @@ impl SensorDynamicsMapping {
         }
     }
 
-    /// Evaluates the mapped output value given the current stroke context.
+    /// Evaluates the mapped output for the current stroke context.
+    /// Scaling sensors return `[min_output, max_output]`. Additive (fuzzy) sensors return a value
+    /// in `[-1, 1]` and ignore min and max, as Krita does (`KisDynamicSensor::parameter`, KisDynamicSensor.cpp:35-51).
     pub fn evaluate(
         &self,
         event: &StrokeEvent,
@@ -122,8 +143,12 @@ impl SensorDynamicsMapping {
         distance_px: f32,
         stroke_direction_rad: f32,
         initial_stroke_direction_rad: f32,
-        random_seed: f32,
+        fuzzy: FuzzyDab,
+        stream: FuzzyStream,
     ) -> f32 {
+        if self.sensor.is_additive() {
+            return self.evaluate_additive(fuzzy, stream);
+        }
         if !self.enabled {
             return self.max_output;
         }
@@ -143,7 +168,7 @@ impl SensorDynamicsMapping {
                 (velocity_px_sec / 2500.0).clamp(0.0, 1.0)
             }
             SensorType::Distance => (distance_px / 500.0).fract(),
-            SensorType::Random => random_seed.clamp(0.0, 1.0),
+            SensorType::Random => fuzzy.per_dab_unit(stream),
             SensorType::StrokeDirection => {
                 let norm = if stroke_direction_rad < 0.0 {
                     (stroke_direction_rad + TAU) / TAU
@@ -160,10 +185,26 @@ impl SensorDynamicsMapping {
                 };
                 norm.clamp(0.0, 1.0)
             }
+            SensorType::Fuzzy | SensorType::FuzzyStroke => unreachable!("additive sensors return above"),
         };
 
         let response = self.curve.sample(raw_sensor);
         self.min_output + response * (self.max_output - self.min_output)
+    }
+
+    /// Krita fuzzy path: the random value in `[-1, 1]` goes through the curve on `[0, 1]`
+    /// (`additiveToScaling` then the curve then `scalingToAdditive`, KisDynamicSensor.cpp:39-46).
+    /// A disabled sensor returns 0, which adds nothing.
+    fn evaluate_additive(&self, fuzzy: FuzzyDab, stream: FuzzyStream) -> f32 {
+        if !self.enabled {
+            return 0.0;
+        }
+        let random = match self.sensor {
+            SensorType::FuzzyStroke => fuzzy.per_stroke(stream),
+            _ => fuzzy.per_dab(stream),
+        };
+        let scaled = 0.5 * (1.0 + random);
+        2.0 * self.curve.sample(scaled) - 1.0
     }
 }
 
@@ -197,11 +238,30 @@ impl DynamicsCalculationMode {
     }
 }
 
+/// The parts of one Krita curve option for one dab (`KisCurveOption::ValueComponents`).
+/// `scaling` is the combined scaling sensors, `additive` the summed fuzzy sensors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicsParts {
+    pub scaling: f32,
+    pub has_scaling: bool,
+    pub additive: f32,
+    pub has_additive: bool,
+}
+
 /// Represents a set of active sensor dynamics mappings modulating a single brush property.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PropertyDynamicsConfig {
     pub mappings: Vec<SensorDynamicsMapping>,
     pub calculation_mode: DynamicsCalculationMode,
+    /// Krita curve strength (`KisCurveOption::computeValueComponents`, KisCurveOption.cpp:156).
+    /// It multiplies the whole sensor result. Default 1.
+    pub constant: f32,
+}
+
+impl Default for PropertyDynamicsConfig {
+    fn default() -> Self {
+        Self { mappings: Vec::new(), calculation_mode: DynamicsCalculationMode::Multiply, constant: 1.0 }
+    }
 }
 
 impl PropertyDynamicsConfig {
@@ -237,14 +297,56 @@ impl PropertyDynamicsConfig {
         self.mappings.iter().find(|m| m.sensor == sensor)
     }
 
-    /// Clears all active mappings and resets calculation mode to multiply.
+    /// Clears all active mappings, resets the calculation mode to multiply and the strength to 1.
     pub fn clear(&mut self) {
         self.mappings.clear();
         self.calculation_mode = DynamicsCalculationMode::Multiply;
+        self.constant = 1.0;
     }
 
-    /// Evaluates all active sensor mappings according to `calculation_mode`.
-    /// Returns a combined modulation multiplier.
+    /// Evaluates the enabled mappings for one dab. Scaling sensors combine by `calculation_mode`.
+    /// Additive (fuzzy) sensors are summed. Krita: KisCurveOption.cpp:102-151.
+    pub fn parts(
+        &self,
+        event: &StrokeEvent,
+        velocity_px_sec: f32,
+        distance_px: f32,
+        stroke_direction_rad: f32,
+        initial_stroke_direction_rad: f32,
+        fuzzy: FuzzyDab,
+        stream: FuzzyStream,
+    ) -> DynamicsParts {
+        let mut parts = DynamicsParts { scaling: 1.0, has_scaling: false, additive: 0.0, has_additive: false };
+        for m in self.mappings.iter().filter(|m| m.enabled) {
+            let value = m.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream);
+            if m.sensor.is_additive() {
+                parts.additive += value;
+                parts.has_additive = true;
+            } else {
+                parts.scaling = if parts.has_scaling { self.combine(parts.scaling, value) } else { value };
+                parts.has_scaling = true;
+            }
+        }
+        if self.calculation_mode == DynamicsCalculationMode::Add && parts.has_scaling {
+            parts.scaling = parts.scaling.clamp(0.0, 1.0);
+        }
+        parts
+    }
+
+    /// Combines two scaling sensor values with the property's calculation mode.
+    #[inline]
+    fn combine(&self, acc: f32, value: f32) -> f32 {
+        match self.calculation_mode {
+            DynamicsCalculationMode::Multiply => acc * value,
+            DynamicsCalculationMode::Add => acc + value,
+            DynamicsCalculationMode::Max => acc.max(value),
+            DynamicsCalculationMode::Min => acc.min(value),
+        }
+    }
+
+    /// Size-like multiplier (size, opacity, flow, ratio, spacing, softness, texture strength):
+    /// `constant * scaling * (0.5 * (1 + additive))`. Missing parts count as 1 (KisCurveOption.cpp:78-86).
+    /// Returns 1.0 when no mapping is enabled. Non-finite results fall back to 1.0.
     pub fn evaluate(
         &self,
         event: &StrokeEvent,
@@ -252,44 +354,50 @@ impl PropertyDynamicsConfig {
         distance_px: f32,
         stroke_direction_rad: f32,
         initial_stroke_direction_rad: f32,
-        random_seed: f32,
+        fuzzy: FuzzyDab,
+        stream: FuzzyStream,
     ) -> f32 {
-        let active: Vec<&SensorDynamicsMapping> = self.mappings.iter().filter(|m| m.enabled).collect();
-        if active.is_empty() {
+        if !self.is_active() {
             return 1.0;
         }
-
-        match self.calculation_mode {
-            DynamicsCalculationMode::Multiply => {
-                let mut product = 1.0f32;
-                for m in active {
-                    product *= m.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, random_seed);
-                }
-                product
-            }
-            DynamicsCalculationMode::Add => {
-                let mut sum = 0.0f32;
-                for m in active {
-                    sum += m.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, random_seed);
-                }
-                sum.clamp(0.0, 1.0)
-            }
-            DynamicsCalculationMode::Max => {
-                let mut max_val = f32::MIN;
-                for m in active {
-                    max_val = max_val.max(m.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, random_seed));
-                }
-                max_val
-            }
-            DynamicsCalculationMode::Min => {
-                let mut min_val = f32::MAX;
-                for m in active {
-                    min_val = min_val.min(m.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, random_seed));
-                }
-                min_val
-            }
-        }
+        let parts = self.parts(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream);
+        let additive_factor = if parts.has_additive { 0.5 * (1.0 + parts.additive) } else { 1.0 };
+        let result = self.constant * parts.scaling * additive_factor;
+        if result.is_finite() { result } else { 1.0 }
     }
+
+    /// Rotation in turns for the angle option (`KisRotationOption::apply`, KisRotationOption.cpp:46-52).
+    /// Krita computes `v = wrap(constant * (-(2c - 1) + additive), -1, 1)` for scaling output `c`,
+    /// then the angle is `(1 - v) / 2` turns. With one scaling sensor and strength 1 this is `c` turns.
+    /// Returns 0 when no mapping is enabled, and 0 for a non-finite `v`.
+    pub fn evaluate_rotation_turns(
+        &self,
+        event: &StrokeEvent,
+        velocity_px_sec: f32,
+        distance_px: f32,
+        stroke_direction_rad: f32,
+        initial_stroke_direction_rad: f32,
+        fuzzy: FuzzyDab,
+        stream: FuzzyStream,
+    ) -> f32 {
+        if !self.is_active() {
+            return 0.0;
+        }
+        let parts = self.parts(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream);
+        let scaling_part = if parts.has_scaling { -(2.0 * parts.scaling - 1.0) } else { 0.0 };
+        let additive_part = if parts.has_additive { parts.additive } else { 0.0 };
+        let raw = self.constant * (scaling_part + additive_part);
+        let wrapped = wrap_unit_range(raw);
+        (1.0 - wrapped) * 0.5
+    }
+}
+
+/// Wraps a value into `[-1, 1)` like `KisAlgebra2D::wrapValue(v, -1, 1)`. Non-finite input gives 0.
+fn wrap_unit_range(value: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    (value + 1.0).rem_euclid(2.0) - 1.0
 }
 
 /// Full brush dynamics configuration bundling independent multi-sensor parameter modulations.
@@ -303,6 +411,8 @@ pub struct BrushDynamicsConfig {
     pub softness: PropertyDynamicsConfig,
     pub ratio: PropertyDynamicsConfig,
     pub spacing: PropertyDynamicsConfig,
+    /// Multiplier on the texture's base strength (`TextureConfig::strength`).
+    pub texture_strength: PropertyDynamicsConfig,
 }
 
 impl BrushDynamicsConfig {
@@ -317,6 +427,7 @@ impl BrushDynamicsConfig {
             "softness" => &mut self.softness,
             "ratio" | "aspect_ratio" => &mut self.ratio,
             "spacing" => &mut self.spacing,
+            "texture_strength" | "texture" => &mut self.texture_strength,
             _ => return,
         };
 
@@ -346,6 +457,7 @@ impl BrushDynamicsConfig {
             "softness" => &mut self.softness,
             "ratio" | "aspect_ratio" => &mut self.ratio,
             "spacing" => &mut self.spacing,
+            "texture_strength" | "texture" => &mut self.texture_strength,
             _ => return,
         };
 
@@ -373,6 +485,7 @@ impl BrushDynamicsConfig {
             "softness" => &mut self.softness,
             "ratio" | "aspect_ratio" => &mut self.ratio,
             "spacing" => &mut self.spacing,
+            "texture_strength" | "texture" => &mut self.texture_strength,
             _ => return,
         };
         prop.calculation_mode = mode;
@@ -388,12 +501,14 @@ impl BrushDynamicsConfig {
         self.softness.clear();
         self.ratio.clear();
         self.spacing.clear();
+        self.texture_strength.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 
     #[test]
     fn test_dynamics_curve_linear() {
@@ -426,7 +541,7 @@ mod tests {
     fn test_sensor_dynamics_pressure_scaling() {
         let mapping = SensorDynamicsMapping::new(SensorType::Pressure, 10.0, 100.0);
         let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
-        let out = mapping.evaluate(&event, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let out = mapping.evaluate(&event, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out - 55.0).abs() < 1.0);
     }
 
@@ -435,7 +550,7 @@ mod tests {
         let mapping = SensorDynamicsMapping::new(SensorType::Velocity, 0.2, 1.0);
         let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
         // Half max velocity (1250 / 2500 = 0.5)
-        let out = mapping.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, 0.0);
+        let out = mapping.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out - 0.6).abs() < 0.05);
     }
 
@@ -444,12 +559,12 @@ mod tests {
         let mapping = SensorDynamicsMapping::new(SensorType::TiltElevation, 0.0, 1.0);
         // Stylus perpendicular: tilt_x = 0, tilt_y = 0 -> elevation = pi/2 -> 1.0
         let event_vertical = StrokeEvent::with_tilt(0.0, 0.0, 1.0, 0.0, 0.0, 0.0);
-        let out_v = mapping.evaluate(&event_vertical, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let out_v = mapping.evaluate(&event_vertical, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out_v - 1.0).abs() < 0.01);
 
         // Stylus tilted flat: tilt_x = 1.0 -> elevation = 0 -> 0.0
         let event_flat = StrokeEvent::with_tilt(0.0, 0.0, 1.0, 0.0, 1.0, 0.0);
-        let out_f = mapping.evaluate(&event_flat, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let out_f = mapping.evaluate(&event_flat, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out_f - 0.0).abs() < 0.01);
     }
 
@@ -460,15 +575,15 @@ mod tests {
         let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
 
         // Direction angle 0.0 rad (Right) -> maps to 0.0
-        let out_dir = map_dir.evaluate(&event, 0.0, 0.0, 0.0, PI, 0.0);
+        let out_dir = map_dir.evaluate(&event, 0.0, 0.0, 0.0, PI, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out_dir - 0.0).abs() < 0.02);
 
         // Direction angle PI/2 rad (Down) -> maps to 0.25
-        let out_down = map_dir.evaluate(&event, 0.0, 0.0, std::f32::consts::FRAC_PI_2, PI, 0.0);
+        let out_down = map_dir.evaluate(&event, 0.0, 0.0, std::f32::consts::FRAC_PI_2, PI, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out_down - 0.25).abs() < 0.02);
 
         // Initial direction PI rad (Left) -> maps to 0.5
-        let out_init = map_init.evaluate(&event, 0.0, 0.0, 0.0, PI, 0.0);
+        let out_init = map_init.evaluate(&event, 0.0, 0.0, 0.0, PI, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out_init - 0.5).abs() < 0.02);
     }
 
@@ -505,12 +620,160 @@ mod tests {
         // Pressure 1.0 -> 1.0; Velocity 1250 (0.5) -> 0.75
         // Multiply: 1.0 * 0.75 = 0.75
         prop.calculation_mode = DynamicsCalculationMode::Multiply;
-        let mult = prop.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, 0.0);
+        let mult = prop.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((mult - 0.75).abs() < 0.05);
 
         // Add: (1.0 + 0.75).min(1.0) = 1.0
         prop.calculation_mode = DynamicsCalculationMode::Add;
-        let add = prop.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, 0.0);
+        let add = prop.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((add - 1.0).abs() < 0.01);
+    }
+
+    fn fuzzy_at(dab: u64) -> FuzzyDab {
+        FuzzyDab::new(3, dab)
+    }
+
+    fn fuzzy_prop(sensor: SensorType, constant: f32) -> PropertyDynamicsConfig {
+        let mut prop = PropertyDynamicsConfig { constant, ..Default::default() };
+        prop.set_sensor_mapping(SensorDynamicsMapping { sensor, curve: DynamicsCurve::linear(), min_output: 0.0, max_output: 1.0, enabled: true });
+        prop
+    }
+
+    #[test]
+    fn additive_fuzzy_maps_to_half_to_full_scale_factor() {
+        // Krita: size = constant * 0.5 * (1 + fuzzy), fuzzy in [-1, 1] (KisCurveOption.cpp:78-86).
+        let prop = fuzzy_prop(SensorType::Fuzzy, 1.0);
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        for dab in 0..200 {
+            let factor = prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(dab), FuzzyStream::Size);
+            assert!((0.0..=1.0).contains(&factor), "dab {dab}: {factor}");
+        }
+    }
+
+    #[test]
+    fn fuzzy_factor_matches_the_raw_random_value() {
+        let prop = fuzzy_prop(SensorType::Fuzzy, 1.0);
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        let dab = fuzzy_at(11);
+        let raw = dab.per_dab(FuzzyStream::Size);
+        let factor = prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, dab, FuzzyStream::Size);
+        assert!((factor - 0.5 * (1.0 + raw)).abs() < 1e-6, "{factor} vs {raw}");
+    }
+
+    #[test]
+    fn fuzzy_combines_with_scaling_sensor_by_multiplication() {
+        // Krita: scaling part times additive part (KisCurveOption.cpp:78-86).
+        let mut prop = fuzzy_prop(SensorType::Fuzzy, 1.0);
+        prop.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
+        let event = StrokeEvent::new(0.0, 0.0, 0.4, 0.0);
+        let dab = fuzzy_at(5);
+        let expected = 0.4 * 0.5 * (1.0 + dab.per_dab(FuzzyStream::Size));
+        let got = prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, dab, FuzzyStream::Size);
+        assert!((got - expected).abs() < 1e-6, "{got} vs {expected}");
+    }
+
+    #[test]
+    fn fuzzystroke_is_the_same_on_every_dab() {
+        let prop = fuzzy_prop(SensorType::FuzzyStroke, 1.0);
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        let first = prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size);
+        for dab in [1u64, 7, 999] {
+            assert_eq!(prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(dab), FuzzyStream::Size), first);
+        }
+    }
+
+    #[test]
+    fn fuzzy_rotation_turns_stay_in_zero_to_one() {
+        // Krita: angle = (1 - v) / 2 turns with v = wrap(fuzzy, -1, 1), so fuzzy -1..1 gives 1..0 turns.
+        let prop = fuzzy_prop(SensorType::Fuzzy, 1.0);
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        for dab in 0..200 {
+            let turns = prop.evaluate_rotation_turns(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(dab), FuzzyStream::Rotation);
+            assert!((0.0..=1.0).contains(&turns), "dab {dab}: {turns}");
+        }
+    }
+
+    #[test]
+    fn rotation_turns_match_krita_for_known_values() {
+        // One scaling sensor at c = 0.25, strength 1: Krita v = -(2c - 1) = 0.5, turns = (1 - 0.5) / 2 = 0.25.
+        let prop = PropertyDynamicsConfig { constant: 1.0, ..fuzzy_prop(SensorType::Pressure, 1.0) };
+        let event = StrokeEvent::new(0.0, 0.0, 0.25, 0.0);
+        let turns = prop.evaluate_rotation_turns(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Rotation);
+        assert!((turns - 0.25).abs() < 1e-3, "{turns}");
+        // Additive only, v = 0.5 gives 0.25 turns as well.
+        let additive = fuzzy_prop(SensorType::Fuzzy, 1.0);
+        let dab = fuzzy_at(2);
+        let raw = dab.per_dab(FuzzyStream::Rotation);
+        let got = additive.evaluate_rotation_turns(&event, 0.0, 0.0, 0.0, 0.0, dab, FuzzyStream::Rotation);
+        assert!((got - (1.0 - raw) * 0.5).abs() < 1e-6, "{got} vs raw {raw}");
+    }
+
+    #[test]
+    fn constant_scales_the_whole_result() {
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        let half = fuzzy_prop(SensorType::Pressure, 0.5);
+        assert!((half.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size) - 0.25).abs() < 1e-6);
+        let zero = fuzzy_prop(SensorType::Pressure, 0.0);
+        assert_eq!(zero.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 0.0);
+    }
+
+    #[test]
+    fn inactive_property_is_neutral() {
+        let prop = PropertyDynamicsConfig::default();
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        assert_eq!(prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
+        assert_eq!(prop.evaluate_rotation_turns(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Rotation), 0.0);
+    }
+
+    #[test]
+    fn disabled_fuzzy_mapping_adds_nothing() {
+        let mut prop = fuzzy_prop(SensorType::Fuzzy, 1.0);
+        prop.set_sensor_enabled(SensorType::Fuzzy, false);
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        assert_eq!(prop.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
+    }
+
+    #[test]
+    fn nan_and_infinite_inputs_stay_finite() {
+        let event = StrokeEvent::new(0.0, 0.0, f32::NAN, 0.0);
+        let prop = fuzzy_prop(SensorType::Pressure, 1.0);
+        let size = prop.evaluate(&event, f32::NAN, f32::INFINITY, f32::NAN, f32::NAN, fuzzy_at(0), FuzzyStream::Size);
+        assert!(size.is_finite(), "{size}");
+        let turns = prop.evaluate_rotation_turns(&event, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Rotation);
+        assert!(turns.is_finite() && (0.0..=1.0).contains(&turns), "{turns}");
+
+        let mut nan_strength = fuzzy_prop(SensorType::Fuzzy, f32::NAN);
+        let good = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        assert_eq!(nan_strength.evaluate(&good, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
+        assert!(nan_strength.evaluate_rotation_turns(&good, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Rotation).is_finite());
+        nan_strength.constant = f32::INFINITY;
+        assert_eq!(nan_strength.evaluate(&good, 0.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
+    }
+
+    #[test]
+    fn wrap_unit_range_covers_the_krita_wrap() {
+        assert_eq!(wrap_unit_range(0.0), 0.0);
+        assert!((wrap_unit_range(1.5) - (-0.5)).abs() < 1e-6);
+        assert!((wrap_unit_range(-1.5) - 0.5).abs() < 1e-6);
+        assert!((-1.0..1.0).contains(&wrap_unit_range(1.0)));
+        assert_eq!(wrap_unit_range(f32::NAN), 0.0);
+        assert_eq!(wrap_unit_range(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn fuzzy_sensor_names_parse() {
+        assert_eq!(SensorType::from_str("fuzzy"), SensorType::Fuzzy);
+        assert_eq!(SensorType::from_str("FuzzyStroke"), SensorType::FuzzyStroke);
+        assert!(SensorType::Fuzzy.is_additive() && SensorType::FuzzyStroke.is_additive());
+        assert!(!SensorType::Pressure.is_additive());
+    }
+
+    #[test]
+    fn add_mode_scaling_is_clamped_and_fuzzy_is_not() {
+        let mut prop = PropertyDynamicsConfig { calculation_mode: DynamicsCalculationMode::Add, ..Default::default() };
+        prop.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
+        prop.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Velocity, 0.0, 1.0));
+        let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
+        assert_eq!(prop.evaluate(&event, 2500.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
     }
 }

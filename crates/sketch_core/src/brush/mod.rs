@@ -13,6 +13,7 @@ pub mod blitter;
 pub mod canvas;
 pub mod config;
 pub mod dynamics;
+pub mod fuzzy;
 pub mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod kpp;
@@ -42,10 +43,11 @@ pub use blitter::CanvasBlitter;
 pub use canvas::CanvasView;
 pub use config::BrushConfig;
 pub use dynamics::{
-    BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, PropertyDynamicsConfig,
+    BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, DynamicsParts, PropertyDynamicsConfig,
     SensorDynamicsMapping, SensorType,
 };
 pub use engine::{DabRecord, PixelBrushEngine};
+pub use fuzzy::{FuzzyDab, FuzzyStream};
 pub use krita_pixel::KritaPixelSettings;
 pub use rasterizer::MaskRasterizer;
 pub use rect::Rect;

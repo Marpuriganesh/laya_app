@@ -12,9 +12,13 @@ Minor items are fixed later. Compatibility gaps are being worked on. Krita compa
 | Stroke drawn while a picked brush is still loading uses the previous brush | Pick a brush and draw before loading finishes. | Open, minor. |
 | Wash mode not ported | Turn on wash mode and compare with Krita. | Open, being worked. |
 | Spacing minimum/axes and softness sensor differ from Krita | Compare spacing and softness sensor settings with Krita. See `docs/krita-parity.md`. | Open, being worked. |
-| Rotation, fuzzy, scatter, airbrush partial or missing | Set these options and compare with Krita. | Open, being worked. |
+| Fuzzy sensors (`fuzzy`, `fuzzystroke`) random values differ from Krita's | Set fuzzy on size or rotation and compare the spread of dabs with Krita. Distribution follows Krita (uniform in [-1, 1], additive, `KisDynamicSensorFuzzy.cpp:25-37`); exact values do not, because Krita draws from one sequential stream and this engine hashes (stroke seed, dab index, option). Stroke seed is the timestamp in `brush_commands.rs`; `sketch_native` and `brush_lab` default to 0 unless the stroke file sets `seed`. Not image-compared. | Partly fixed. |
+| Rotation, scatter, airbrush partial or missing | Set these options and compare with Krita. Fuzzy is applied (see the fuzzy row). | Open, being worked. |
+| Texture strength curve applied per dab | Use a brush with a texture strength curve (e.g. `c) SK2-05`) and compare the texture density with Krita. Not image-compared. | Partly fixed. |
+| Curve evaluation rounds to 256 steps | Previously rounded to the nearest of 256 entries. Now interpolates linearly, as Krita does (`KisDynamicSensor.cpp:43`). Affects all curves by at most 1/255. | Fixed. |
 | Texture modes 2, 3, 6-15 unsupported; DARKEN and OVERLAY formulas not verified | Use a texture with a Krita mode 2, 3 or 6-15 and compare with Krita. Numbering is verified (`KisTextureOptionData.h:29-45`). | Partly fixed. |
-| Rotation curve unit verified only at strength 1 with one sensor | Compare a rotation curve at strength below 1 and with two sensors against Krita. | Partly fixed. |
+| Rotation curve unit verified only at strength 1 with one sensor | Compare a rotation curve at strength below 1 and with two sensors against Krita. Strength is now the constant of the whole result (`KisCurveOption.cpp:70`), unit-tested, not image-compared. | Partly fixed. |
+| Add combine mode clamps the scaling result to [0, 1] | Krita does not clamp the sum; it clamps only to the strength min/max (default 0 to 1, `KisCurveOptionDataCommon.h:56-57`), which the loader does not carry. Matches Krita only while the sum stays at or below 1. | Open, minor. |
 | Undo (parked: needs proper planning) | Undo is not designed yet. Do not start it without a plan. | Parked. |
 | Non-square image tips sized differently from Krita | Use a non-square image tip and compare the dab size with Krita. | Open, being worked. |
 | Never image-compared with Krita | Headless Krita scripting failed. HOME override is not honoured by Krita on macOS, so do not run Krita against the real profile. | Not done. |

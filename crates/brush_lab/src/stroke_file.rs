@@ -75,6 +75,8 @@ pub const MAX_EVENTS: usize = 100_000;
 struct RawStrokeFile {
     width: u32,
     height: u32,
+    /// Seed for fuzzy sensors. Left out means 0, so a stroke file always paints the same way.
+    seed: Option<u64>,
     color: Option<String>,
     size: Option<f32>,
     pressure_curve: Option<Vec<[f32; 2]>>,
@@ -115,6 +117,8 @@ pub struct StrokeFile {
     pub height: u32,
     pub color: Option<[u8; 4]>,
     pub size: Option<f32>,
+    /// Seed for fuzzy sensors (`PixelBrushEngine::set_stroke_seed`). 0 when the file leaves it out.
+    pub seed: u64,
     pub pressure_curve: Option<Vec<(f32, f32)>>,
     pub moving_average: MovingAverageConfig,
     pub pull_string: PullStringConfig,
@@ -133,7 +137,7 @@ pub fn parse_stroke_file(text: &str) -> Result<StrokeFile, String> {
     let pull_string = raw.pull_string.unwrap_or_default().into_engine();
     validate_pull_string(&pull_string)?;
     let events = validate_events(&raw.strokes)?;
-    Ok(StrokeFile { width: raw.width, height: raw.height, color, size, pressure_curve, moving_average, pull_string, events })
+    Ok(StrokeFile { width: raw.width, height: raw.height, color, size, seed: raw.seed.unwrap_or(0), pressure_curve, moving_average, pull_string, events })
 }
 
 impl RawMovingAverage {

@@ -78,6 +78,7 @@ pub fn paint(brush: &LoadedBrush, stroke: &StrokeFile) -> PaintOutcome {
     if brush.engine_supported {
         let lut = stroke.pressure_curve.as_ref().map(|points| curve_lut(points));
         let mut engine = PixelBrushEngine::new(configure(brush.config.clone(), stroke));
+        engine.set_stroke_seed(stroke.seed);
         engine.enable_dab_log();
         let mut run = Run { engine: &mut engine, stack: &mut stack, lut, outcome: &mut outcome };
         run.paint_stroke(stroke);

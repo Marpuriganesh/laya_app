@@ -119,6 +119,8 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut().filter(|s| !s.paint_blocked) {
         session.stroke_start_timestamp = timestamp;
+        // Fuzzy sensors draw from this seed, so each stroke gets its own pattern (brush/fuzzy.rs).
+        session.engine.set_stroke_seed(timestamp.to_bits());
         let event = StrokeEvent::with_tilt(x, y, pressure, 0.0, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {

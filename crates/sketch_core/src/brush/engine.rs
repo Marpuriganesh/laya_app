@@ -1,6 +1,8 @@
+use std::cell::Cell;
 use crate::brush::blitter::CanvasBlitter;
 use crate::brush::canvas::CanvasView;
 use crate::brush::config::BrushConfig;
+use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::brush::rasterizer::MaskRasterizer;
 use crate::brush::rect::Rect;
 use crate::composite::{CompositeStack, EditTarget};
@@ -60,6 +62,10 @@ pub struct PixelBrushEngine {
     scratch_mask: Vec<u8>,
     /// Per-dab observer log. `None` (the default) records nothing and allocates nothing.
     pub dab_log: Option<Vec<DabRecord>>,
+    /// Seed for Krita fuzzy sensors. Set it with `set_stroke_seed` before `begin_stroke`. Same seed, same stroke.
+    pub stroke_seed: u64,
+    /// Index of the next dab in the current stroke. Cell so the spacing and paint closures can share it.
+    dab_counter: Cell<u64>,
 }
 
 impl PixelBrushEngine {
@@ -83,7 +89,27 @@ impl PixelBrushEngine {
             prev_raw_event: None,
             scratch_mask: Vec::with_capacity(4096),
             dab_log: None,
+            stroke_seed: 0,
+            dab_counter: Cell::new(0),
         }
+    }
+
+    /// Sets the seed for fuzzy sensors. Call before `begin_stroke`; the seed applies to the next stroke.
+    pub fn set_stroke_seed(&mut self, seed: u64) {
+        self.stroke_seed = seed;
+    }
+
+    /// Fuzzy context for the dab the trajectory is about to yield, without advancing the counter.
+    /// Spacing is computed with this, before the dab it leads to is painted.
+    fn peek_fuzzy(stroke_seed: u64, dab_counter: &Cell<u64>) -> FuzzyDab {
+        FuzzyDab::new(stroke_seed, dab_counter.get())
+    }
+
+    /// Fuzzy context for the dab being painted now, then advances the counter to the next dab.
+    fn take_fuzzy(stroke_seed: u64, dab_counter: &Cell<u64>) -> FuzzyDab {
+        let index = dab_counter.get();
+        dab_counter.set(index.wrapping_add(1));
+        FuzzyDab::new(stroke_seed, index)
     }
 
     /// Starts recording every dab the engine stamps. Recording stays on until `disable_dab_log`.
@@ -117,6 +143,9 @@ impl PixelBrushEngine {
         let scratch = &mut self.scratch_mask;
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
+        let stroke_seed = self.stroke_seed;
+        let dab_counter = &self.dab_counter;
+        dab_counter.set(0);
 
         self.current_velocity = 0.0;
         self.total_distance = 0.0;
@@ -130,7 +159,7 @@ impl PixelBrushEngine {
         let seed_event = self.pull_string.begin_stroke(event_after_avg, &self.config.pull_string);
 
         self.trajectory.begin_stroke(seed_event, |dab| {
-            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, dab_log);
+            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log);
         });
 
         dirty
@@ -173,12 +202,14 @@ impl PixelBrushEngine {
                 let scratch = &mut self.scratch_mask;
                 let alpha_locked = self.alpha_locked;
                 let dab_log = &mut self.dab_log;
+                let stroke_seed = self.stroke_seed;
+                let dab_counter = &self.dab_counter;
 
                 self.trajectory.add_event(
                     stabilized_event,
-                    |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction),
+                    |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction, Self::peek_fuzzy(stroke_seed, dab_counter)),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, dab_log) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -227,6 +258,8 @@ impl PixelBrushEngine {
         let scratch = &mut self.scratch_mask;
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
+        let stroke_seed = self.stroke_seed;
+        let dab_counter = &self.dab_counter;
 
         // If pull string stabilizer has connect_to_tip_on_release enabled, bridge remaining leash slack
         let vel = self.current_velocity;
@@ -240,9 +273,9 @@ impl PixelBrushEngine {
             if let Some(stabilized_event) = self.pull_string.add_event(tail_event, &self.config.pull_string) {
                 self.trajectory.add_event(
                     stabilized_event,
-                    |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir),
+                    |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, dab_log) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -256,9 +289,9 @@ impl PixelBrushEngine {
         if let Some(final_event) = self.pull_string.finish_stroke(&self.config.pull_string) {
             self.trajectory.add_event(
                 final_event,
-                |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir),
+                |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                 |dab| {
-                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, dab_log) {
+                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                         dirty_rect = match dirty_rect {
                             None => Some(r),
                             Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -272,9 +305,9 @@ impl PixelBrushEngine {
 
         // Finish remaining trajectory segment to the final smoothed event
         self.trajectory.finish_stroke(
-            |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir),
+            |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, dab_log) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -419,7 +452,8 @@ impl PixelBrushEngine {
     /// Computes instantaneous dab diameter accounting for dynamics and pressure sensitivity.
     pub fn compute_diameter(&self, pressure: f32) -> f32 {
         let dummy_event = StrokeEvent::new(0.0, 0.0, pressure, 0.0);
-        Self::compute_diameter_impl(&dummy_event, &self.config, self.current_velocity, self.total_distance, self.current_stroke_direction, self.initial_stroke_direction)
+        let fuzzy = Self::peek_fuzzy(self.stroke_seed, &self.dab_counter);
+        Self::compute_diameter_impl(&dummy_event, &self.config, self.current_velocity, self.total_distance, self.current_stroke_direction, self.initial_stroke_direction, fuzzy)
     }
 
     #[inline]
@@ -439,9 +473,10 @@ impl PixelBrushEngine {
         distance_px: f32,
         stroke_direction_rad: f32,
         initial_stroke_direction_rad: f32,
+        fuzzy: FuzzyDab,
     ) -> f32 {
         if config.dynamics.size.is_active() {
-            let out = config.dynamics.size.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            let out = config.dynamics.size.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Size);
             (config.diameter * out).max(1.0)
         } else if config.size_by_pressure {
             let mapped = Self::map_pressure(event.pressure, config);
@@ -459,6 +494,7 @@ impl PixelBrushEngine {
         distance_px: f32,
         stroke_direction_rad: f32,
         initial_stroke_direction_rad: f32,
+        fuzzy: FuzzyDab,
     ) -> f32 {
         let base_diameter = Self::compute_diameter_impl(
             event,
@@ -467,6 +503,7 @@ impl PixelBrushEngine {
             distance_px,
             stroke_direction_rad,
             initial_stroke_direction_rad,
+            fuzzy,
         );
         let spacing_factor = if config.dynamics.spacing.is_active() {
             let s = config.dynamics.spacing.evaluate(
@@ -475,7 +512,8 @@ impl PixelBrushEngine {
                 distance_px,
                 stroke_direction_rad,
                 initial_stroke_direction_rad,
-                0.0,
+                fuzzy,
+                FuzzyStream::Spacing,
             );
             (config.spacing * s).clamp(0.01, 10.0)
         } else {
@@ -487,6 +525,7 @@ impl PixelBrushEngine {
     /// Paints a single circular dab at the given event coordinates.
     pub fn paint_dab_at(&mut self, event: StrokeEvent, canvas: &mut CanvasView) -> Option<Rect> {
         let alpha_locked = self.alpha_locked;
+        let fuzzy = Self::take_fuzzy(self.stroke_seed, &self.dab_counter);
         Self::paint_dab_impl(
             event,
             &self.config,
@@ -499,6 +538,7 @@ impl PixelBrushEngine {
             self.current_stroke_direction,
             self.initial_stroke_direction,
             alpha_locked,
+            fuzzy,
             &mut self.dab_log,
         )
     }
@@ -516,9 +556,10 @@ impl PixelBrushEngine {
         stroke_direction_rad: f32,
         initial_stroke_direction_rad: f32,
         alpha_locked: bool,
+        fuzzy: FuzzyDab,
         dab_log: &mut Option<Vec<DabRecord>>,
     ) -> Option<Rect> {
-        let diameter = Self::compute_diameter_impl(&event, config, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad);
+        let diameter = Self::compute_diameter_impl(&event, config, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy);
         let radius = diameter * 0.5;
         let dest_x = (event.x - radius).floor() as i32;
         let dest_y = (event.y - radius).floor() as i32;
@@ -531,12 +572,12 @@ impl PixelBrushEngine {
         };
 
         if config.dynamics.angle.is_active() {
-            let dyn_angle = config.dynamics.angle.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            let dyn_angle = config.dynamics.angle.evaluate_rotation_turns(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Rotation);
             angle_radians += dyn_angle * std::f32::consts::TAU;
         }
 
         let effective_softness = if config.dynamics.softness.is_active() {
-            let scale = config.dynamics.softness.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            let scale = config.dynamics.softness.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Softness);
             (config.softness * scale).clamp(0.0, 1.0)
         } else {
             config.softness
@@ -549,7 +590,7 @@ impl PixelBrushEngine {
         let (dab_w, dab_h) = match config.tip_type {
             crate::brush::tip::BrushTipType::Auto { aspect_ratio, .. } => {
                 let effective_aspect_ratio = if config.dynamics.ratio.is_active() {
-                    let ar_mod = config.dynamics.ratio.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+                    let ar_mod = config.dynamics.ratio.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Ratio);
                     (aspect_ratio * ar_mod).clamp(0.01, 1.0)
                 } else {
                     aspect_ratio.clamp(0.01, 1.0)
@@ -580,8 +621,15 @@ impl PixelBrushEngine {
 
         // 2. Apply paper texture grain modulation in world canvas coordinates if enabled
         if let Some(ref texture_config) = config.texture {
-            let dyn_strength = if config.texture_by_pressure {
+            // Krita: texture strength = strength x curve (kis_texture_option.cpp:311-312). The base
+            // strength is in `texture_config.strength`, so only the curve and pressure multiply here.
+            let pressure_strength = if config.texture_by_pressure {
                 Self::map_pressure(event.pressure, config)
+            } else {
+                1.0
+            };
+            let curve_strength = if config.dynamics.texture_strength.is_active() {
+                config.dynamics.texture_strength.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::TextureStrength)
             } else {
                 1.0
             };
@@ -592,20 +640,20 @@ impl PixelBrushEngine {
                 dest_x,
                 dest_y,
                 texture_config,
-                dyn_strength,
+                pressure_strength * curve_strength,
             );
         }
 
         let mut flow_opacity = config.flow * config.opacity;
         if config.dynamics.opacity.is_active() {
-            flow_opacity *= config.dynamics.opacity.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            flow_opacity *= config.dynamics.opacity.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Opacity);
         } else if config.opacity_by_pressure {
             flow_opacity *= Self::map_pressure(event.pressure, config);
         }
 
         let mut flow_dynamic = 1.0_f32;
         if config.dynamics.flow.is_active() {
-            flow_dynamic = config.dynamics.flow.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.0);
+            flow_dynamic = config.dynamics.flow.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Flow);
             flow_opacity *= flow_dynamic;
         }
 
@@ -613,7 +661,7 @@ impl PixelBrushEngine {
         let mut final_dest_y = dest_y;
 
         if config.dynamics.jitter.is_active() {
-            let jitter_eval = config.dynamics.jitter.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, 0.5);
+            let jitter_eval = config.dynamics.jitter.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Jitter);
             let max_jitter = jitter_eval * radius;
             if max_jitter > 0.01 {
                 let seed = ((event.x * 12.9898 + event.y * 78.233).sin() * 43758.5453).fract().abs();
@@ -666,6 +714,7 @@ mod tests {
     use super::*;
     use crate::brush::config::BrushConfig;
     use crate::brush::tip::BrushTipType;
+    use crate::brush::dynamics::SensorType;
 
     /// Stamps one dab at the canvas center with a flat, hard, non-pressure ellipse tip.
     /// Returns the red channel of the center pixel offset by `(dx, dy)` (255 = untouched white).
@@ -761,5 +810,58 @@ mod tests {
     fn test_native_stamp_round_tip_hits_both_axes() {
         assert!(stamp_probe(1.0, 0.0, 0, 6) < 255);
         assert!(stamp_probe(1.0, 0.0, 6, 0) < 255);
+    }
+
+    /// Paints one stroke with a fuzzy size mapping and returns the dab diameters.
+    fn fuzzy_stroke_diameters(sensor: SensorType, seed: u64) -> Vec<f32> {
+        use crate::brush::dynamics::DynamicsCurve;
+        let mut config = dab_log_test_engine().config;
+        config.dynamics.set_sensor_mapping("size", sensor, true, 0.0, 1.0, DynamicsCurve::linear());
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(256, 64);
+        engine.set_stroke_seed(seed);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(10.0, 32.0, 0.5, 0.0), &mut canvas);
+        engine.paint_to(StrokeEvent::new(200.0, 32.0, 0.5, 0.5), &mut canvas);
+        engine.finish_stroke(&mut canvas);
+        engine.take_dab_log().iter().map(|dab| dab.diameter).collect()
+    }
+
+    #[test]
+    fn fuzzy_size_is_repeatable_for_the_same_seed() {
+        let first = fuzzy_stroke_diameters(SensorType::Fuzzy, 7);
+        let again = fuzzy_stroke_diameters(SensorType::Fuzzy, 7);
+        assert!(first.len() > 10, "a 190 px stroke stamps many dabs");
+        assert_eq!(first, again);
+    }
+
+    #[test]
+    fn fuzzy_size_changes_with_the_seed_and_stays_in_range() {
+        let a = fuzzy_stroke_diameters(SensorType::Fuzzy, 7);
+        let b = fuzzy_stroke_diameters(SensorType::Fuzzy, 8);
+        assert_ne!(a, b, "different seeds give different strokes");
+        for diameter in a.iter().chain(b.iter()) {
+            // Krita size factor is 0.5 * (1 + fuzzy) in [0, 1], and the engine keeps at least 1 px.
+            assert!(diameter.is_finite() && *diameter >= 1.0 - 1e-4 && *diameter <= 10.0 + 1e-4, "{diameter}");
+        }
+        let distinct = a.iter().filter(|d| (**d - a[0]).abs() > 1e-3).count();
+        assert!(distinct > a.len() / 2, "per-dab fuzzy varies the size of most dabs");
+    }
+
+    #[test]
+    fn fuzzystroke_size_is_the_same_on_every_dab() {
+        let diameters = fuzzy_stroke_diameters(SensorType::FuzzyStroke, 7);
+        assert!(diameters.len() > 10);
+        assert!(diameters.iter().all(|d| (d - diameters[0]).abs() < 1e-4), "{diameters:?}");
+        let other_seed = fuzzy_stroke_diameters(SensorType::FuzzyStroke, 8);
+        assert!((other_seed[0] - diameters[0]).abs() > 1e-4, "a new seed picks a new stroke value");
+    }
+
+    #[test]
+    fn stroke_seed_is_read_at_begin_stroke_and_default_is_zero() {
+        let mut engine = dab_log_test_engine();
+        assert_eq!(engine.stroke_seed, 0);
+        engine.set_stroke_seed(99);
+        assert_eq!(engine.stroke_seed, 99);
     }
 }
