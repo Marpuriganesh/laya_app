@@ -19,13 +19,17 @@ static uint32_t g_ui_blocking_count = 0;
 static BOOL g_is_dark_theme = YES;
 
 // Layer tree on the workspace view (bottom to top): backdrop (drawRect), g_paper_layer (shadow, paper, border)
-// holding g_canvas_layer (canvas pixels), then g_overlay_view (cursor reticle and release tail).
-// Pan and zoom only move g_paper_layer's frame; canvas pixels are copied and re-presented only when they change.
+// holding g_canvas_layer (clip) with a grid of tile sublayers (canvas pixels), then g_overlay_view (cursor reticle and release tail).
+// Pan and zoom only move frames; a pixel change re-presents only the tiles its dirty rect touches.
 static CALayer *g_paper_layer = nil;
 static CALayer *g_canvas_layer = nil;
 static NSView *g_overlay_view = nil;
-static uint8_t *g_canvas_pixels = NULL;   // native-owned RGBA copy of the whole canvas
-static int32_t g_canvas_pixels_w = 0;
+// Canvas pixels are a grid of tile sublayers inside g_canvas_layer. Each tile owns its own RGBA copy (see canvas_tile_present).
+#define CANVAS_TILE_PX 256
+static NSMutableArray<CALayer *> *g_canvas_tiles = nil;   // row-major: index = row * g_canvas_tile_cols + col
+static int32_t g_canvas_tile_cols = 0;
+static int32_t g_canvas_tile_rows = 0;
+static int32_t g_canvas_pixels_w = 0;   // page size in canvas pixels
 static int32_t g_canvas_pixels_h = 0;
 
 
@@ -95,6 +99,8 @@ static void install_canvas_layers(NSView *host) {
     paper_layer_apply_style();
 }
 
+static void canvas_tiles_layout(void);
+
 // Moves the paper to the artboard rect (window coords). Implicit animations are off so the frame jumps with the pan.
 static void paper_layer_set_frame(NSRect artboardRect, CGFloat backingScale) {
     CGRect bounds = CGRectMake(0, 0, artboardRect.size.width, artboardRect.size.height);
@@ -107,75 +113,129 @@ static void paper_layer_set_frame(NSRect artboardRect, CGFloat backingScale) {
     g_canvas_layer.contentsScale = backingScale;
     [CATransaction commit];
     CGPathRelease(shadowPath);
+    canvas_tiles_layout();
 }
 
-// Detaches the layer before freeing, so Core Animation never reads freed pixels.
-static void canvas_store_release(void) {
-    if (g_canvas_layer) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        g_canvas_layer.contents = nil;
-        [CATransaction commit];
+// Frees a tile's owned RGBA bytes once Core Animation drops the CGImage that wraps them.
+static void canvas_tile_free_bytes(void *info, const void *data, size_t size) {
+    (void)info;
+    (void)size;
+    free((void *)data);
+}
+
+// Tile frame in g_canvas_layer coordinates. Edges come from the same pixel index, so neighbours share exact edges (no gaps).
+// Canvas row 0 is the artboard top edge, so the layer's y axis is flipped against the pixel rows.
+static CGRect canvas_tile_frame(int32_t col, int32_t row) {
+    CGRect bounds = g_canvas_layer.bounds;
+    CGFloat scaleX = bounds.size.width / (CGFloat)g_canvas_pixels_w;
+    CGFloat scaleY = bounds.size.height / (CGFloat)g_canvas_pixels_h;
+    int32_t x0 = col * CANVAS_TILE_PX;
+    int32_t y0 = row * CANVAS_TILE_PX;
+    int32_t x1 = MIN(x0 + CANVAS_TILE_PX, g_canvas_pixels_w);
+    int32_t y1 = MIN(y0 + CANVAS_TILE_PX, g_canvas_pixels_h);
+    CGFloat left = x0 * scaleX;
+    CGFloat right = x1 * scaleX;
+    CGFloat top = bounds.size.height - y0 * scaleY;
+    CGFloat bottom = bounds.size.height - y1 * scaleY;
+    return CGRectMake(left, bottom, right - left, top - bottom);
+}
+
+// Positions every tile for the current page and paper size. Runs on pan/zoom (frame only, no pixel upload).
+static void canvas_tiles_layout(void) {
+    if (!g_canvas_tiles) return;
+    CGFloat contentsScale = g_canvas_layer.contentsScale;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (int32_t row = 0; row < g_canvas_tile_rows; row++) {
+        for (int32_t col = 0; col < g_canvas_tile_cols; col++) {
+            CALayer *tile = g_canvas_tiles[(NSUInteger)(row * g_canvas_tile_cols + col)];
+            tile.frame = canvas_tile_frame(col, row);
+            tile.contentsScale = contentsScale;
+        }
     }
-    free(g_canvas_pixels);
-    g_canvas_pixels = NULL;
+    [CATransaction commit];
+}
+
+// Removes every tile layer. Contents are dropped with the layers, so no CGImage outlives its bytes.
+static void canvas_tiles_destroy(void) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *tile in g_canvas_tiles) {
+        tile.contents = nil;
+        [tile removeFromSuperlayer];
+    }
+    [CATransaction commit];
+    g_canvas_tiles = nil;
+    g_canvas_tile_cols = 0;
+    g_canvas_tile_rows = 0;
     g_canvas_pixels_w = 0;
     g_canvas_pixels_h = 0;
 }
 
-// Copies one canvas rect from Rust into the native store. Full-width rows are contiguous, so they go straight in.
-static void canvas_store_copy_rect(int32_t x0, int32_t y0, int32_t w, int32_t h) {
-    size_t byteCount = (size_t)w * (size_t)h * 4;
-    size_t rowBytes = (size_t)w * 4;
-    size_t storeRowBytes = (size_t)g_canvas_pixels_w * 4;
-    if (x0 == 0 && w == g_canvas_pixels_w) {
-        rust_overlay_copy_display_rect(0, y0, w, h, g_canvas_pixels + (size_t)y0 * storeRowBytes, byteCount);
-        return;
+// Builds the tile grid for a page size. Tile layers stay empty until canvas_tile_present fills them.
+static void canvas_tiles_build(int32_t pageW, int32_t pageH) {
+    canvas_tiles_destroy();
+    g_canvas_pixels_w = pageW;
+    g_canvas_pixels_h = pageH;
+    g_canvas_tile_cols = (pageW + CANVAS_TILE_PX - 1) / CANVAS_TILE_PX;
+    g_canvas_tile_rows = (pageH + CANVAS_TILE_PX - 1) / CANVAS_TILE_PX;
+    g_canvas_tiles = [NSMutableArray arrayWithCapacity:(NSUInteger)(g_canvas_tile_cols * g_canvas_tile_rows)];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSUInteger i = 0; i < (NSUInteger)(g_canvas_tile_cols * g_canvas_tile_rows); i++) {
+        CALayer *tile = [CALayer layer];
+        // Zoomed-out tiles average many canvas pixels per screen pixel: trilinear keeps the downscale smooth.
+        tile.minificationFilter = kCAFilterTrilinear;
+        tile.magnificationFilter = kCAFilterLinear;
+        [g_canvas_layer addSublayer:tile];
+        [g_canvas_tiles addObject:tile];
     }
-    uint8_t *tmp = malloc(byteCount);
-    if (!tmp) return;
-    if (rust_overlay_copy_display_rect(x0, y0, w, h, tmp, byteCount)) {
-        for (int32_t row = 0; row < h; row++) {
-            memcpy(g_canvas_pixels + (size_t)(y0 + row) * storeRowBytes + (size_t)x0 * 4, tmp + (size_t)row * rowBytes, rowBytes);
-        }
-    }
-    free(tmp);
+    [CATransaction commit];
+    canvas_tiles_layout();
 }
 
-// Hands the native store to Core Animation as the page contents. Called only after pixels changed.
-static void canvas_layer_present(void) {
-    if (!g_canvas_pixels || !g_canvas_layer) return;
-    size_t byteCount = (size_t)g_canvas_pixels_w * (size_t)g_canvas_pixels_h * 4;
+// Copies one tile from Rust into fresh owned bytes and presents it. Only this tile's pixels cross into Core Animation.
+static void canvas_tile_present(int32_t col, int32_t row) {
+    int32_t x0 = col * CANVAS_TILE_PX;
+    int32_t y0 = row * CANVAS_TILE_PX;
+    int32_t w = MIN(CANVAS_TILE_PX, g_canvas_pixels_w - x0);
+    int32_t h = MIN(CANVAS_TILE_PX, g_canvas_pixels_h - y0);
+    size_t byteCount = (size_t)w * (size_t)h * 4;
+    uint8_t *pixels = malloc(byteCount);
+    if (!pixels) return;
+    // Rust copies the rect under its own lock, so the bytes are a consistent snapshot.
+    if (!rust_overlay_copy_display_rect(x0, y0, w, h, pixels, byteCount)) {
+        free(pixels);
+        return;
+    }
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-    // NULL release: the store is owned by this file and freed only via canvas_store_release.
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, g_canvas_pixels, byteCount, NULL);
-    CGImageRef image = CGImageCreate(g_canvas_pixels_w, g_canvas_pixels_h, 8, 32, (size_t)g_canvas_pixels_w * 4, colorSpace,
+    // The provider owns `pixels` and frees them through canvas_tile_free_bytes when the image goes away.
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount, canvas_tile_free_bytes);
+    CGImageRef image = CGImageCreate(w, h, 8, 32, (size_t)w * 4, colorSpace,
                                      kCGImageAlphaLast | kCGBitmapByteOrder32Big, provider, NULL, NO,
                                      kCGRenderingIntentDefault);
     CGDataProviderRelease(provider);
     CGColorSpaceRelease(colorSpace);
     if (!image) return;
+    CALayer *tile = g_canvas_tiles[(NSUInteger)(row * g_canvas_tile_cols + col)];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_canvas_layer.contents = (__bridge id)image;
+    tile.contents = (__bridge id)image;
     [CATransaction commit];
     CGImageRelease(image);
 }
 
-// Brings the native store up to date with Rust, then re-presents it. `wholePage` (or a size change) resyncs everything.
+// Brings the tiles touched by the pixel rect up to date with Rust. `wholePage` (or a page size change) resyncs all tiles.
 static void canvas_store_refresh(int32_t x0, int32_t y0, int32_t w, int32_t h, BOOL wholePage) {
     int32_t bufW = 0;
     int32_t bufH = 0;
     rust_overlay_get_pixels(&bufW, &bufH);
     if (bufW <= 0 || bufH <= 0) return;
-    if (wholePage || !g_canvas_pixels || bufW != g_canvas_pixels_w || bufH != g_canvas_pixels_h) {
-        if (!g_canvas_pixels || bufW != g_canvas_pixels_w || bufH != g_canvas_pixels_h) {
-            canvas_store_release();
-            g_canvas_pixels = malloc((size_t)bufW * (size_t)bufH * 4);
-            if (!g_canvas_pixels) return;
-            g_canvas_pixels_w = bufW;
-            g_canvas_pixels_h = bufH;
-        }
+    if (!g_canvas_tiles || bufW != g_canvas_pixels_w || bufH != g_canvas_pixels_h) {
+        canvas_tiles_build(bufW, bufH);
+        wholePage = YES;
+    }
+    if (wholePage) {
         x0 = 0;
         y0 = 0;
         w = bufW;
@@ -186,8 +246,15 @@ static void canvas_store_refresh(int32_t x0, int32_t y0, int32_t w, int32_t h, B
     x0 = clamp_canvas_index(x0, 0, bufW);
     y0 = clamp_canvas_index(y0, 0, bufH);
     if (x1 <= x0 || y1 <= y0) return;
-    canvas_store_copy_rect(x0, y0, x1 - x0, y1 - y0);
-    canvas_layer_present();
+    int32_t col0 = x0 / CANVAS_TILE_PX;
+    int32_t col1 = (x1 - 1) / CANVAS_TILE_PX;
+    int32_t row0 = y0 / CANVAS_TILE_PX;
+    int32_t row1 = (y1 - 1) / CANVAS_TILE_PX;
+    for (int32_t row = row0; row <= row1; row++) {
+        for (int32_t col = col0; col <= col1; col++) {
+            canvas_tile_present(col, row);
+        }
+    }
 }
 
 @implementation NativeBackgroundWorkspaceView
@@ -528,7 +595,7 @@ void update_canvas_artboard_rect(float x, float y, float width, float height) {
         g_artboard_rect = NSMakeRect(x, winH - y - height, width, height);
         // Pan and zoom move only the paper layer. Pixels are copied here only if none exist yet.
         paper_layer_set_frame(g_artboard_rect, [window backingScaleFactor]);
-        if (!g_canvas_pixels) canvas_store_refresh(0, 0, 0, 0, YES);
+        if (!g_canvas_tiles) canvas_store_refresh(0, 0, 0, 0, YES);
         // The reticle and tail are drawn in window space: repaint the overlay only when it would move or resize.
         if (!NSEqualRects(previousRect, g_artboard_rect) && (g_cursor_x >= 0 || g_is_drawing)) {
             [g_overlay_view setNeedsDisplay:YES];
