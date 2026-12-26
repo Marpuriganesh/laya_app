@@ -18,6 +18,9 @@ use crate::stroke::moving_average::MovingAverageStabilizer;
 use crate::stroke::pull_string::PullStringStabilizer;
 use crate::stroke::trajectory::StrokeTrajectory;
 
+/// Krita `KisBrush::hotSpot`: the smallest brush mask is one pixel wide. Smaller dabs still use this footprint.
+const MIN_MASK_DIAMETER_PX: f32 = 1.0;
+
 /// The values one dab was stamped with, as the engine actually used them.
 /// `x`, `y`, `time` and `pressure` are the input event's values, before jitter.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -592,8 +595,8 @@ impl PixelBrushEngine {
         let scatter_input = crate::brush::scatter::ScatterInput { event: &event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy };
         let (scatter_dx, scatter_dy) = crate::brush::scatter::dab_offset(&config.scatter, scatter_input, diameter);
         let event = StrokeEvent { x: event.x + scatter_dx, y: event.y + scatter_dy, ..event };
-        let radius = diameter * 0.5;
-        let (half_width, half_height) = config.tip_type.half_extent(diameter);
+        let radius = diameter.max(MIN_MASK_DIAMETER_PX) * 0.5;
+        let (half_width, half_height) = config.tip_type.half_extent(diameter.max(MIN_MASK_DIAMETER_PX));
         let dest_x = (event.x - half_width).floor() as i32;
         let dest_y = (event.y - half_height).floor() as i32;
         let sub_x = event.x - dest_x as f32;
@@ -777,6 +780,38 @@ mod tests {
         let x = (32 + dx) as u32;
         let y = (32 + dy) as u32;
         canvas.get_pixel(x, y).expect("probe inside canvas")[0]
+    }
+
+    #[test]
+    fn sub_pixel_dabs_paint_a_continuous_line_not_dots() {
+        // A 0.3 px dab can only cover the pixel under its centre, and the step floors at 0.5 px.
+        // Without a one-pixel mask, the covered pixel alternates and leaves gaps. Krita's smallest mask is 1 px.
+        let config = BrushConfig { diameter: 0.3, spacing: 0.2, size_by_pressure: false, ..BrushConfig::default() };
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(64, 32);
+        engine.begin_stroke(StrokeEvent::new(8.0, 16.0, 0.5, 0.0), &mut canvas);
+        engine.paint_to(StrokeEvent::new(56.0, 16.0, 0.5, 0.5), &mut canvas);
+        engine.finish_stroke(&mut canvas);
+        for x in 12..52 {
+            // A 1 px footprint on the pixel boundary reaches about 50% ink. A bare 0.3 px dab reaches about 6%.
+            let darkest = (14..19).filter_map(|y| canvas.get_pixel(x, y)).map(|p| p[0]).min().unwrap_or(255);
+            assert!(darkest <= 200, "column {x} has no solid ink (darkest {darkest}): sub-pixel dabs left a gap");
+        }
+    }
+
+    #[test]
+    fn minimum_mask_footprint_is_one_pixel_so_tiny_dabs_keep_their_alpha() {
+        // Diameter 0.01 (the velocity floor) paints the same one-pixel footprint as diameter 1.
+        let tiny = BrushConfig { diameter: 0.01, spacing: 0.5, size_by_pressure: false, ..BrushConfig::default() };
+        let one = BrushConfig { diameter: 1.0, spacing: 0.5, size_by_pressure: false, ..BrushConfig::default() };
+        let mut tiny_canvas = CanvasView::new(32, 32);
+        let mut one_canvas = CanvasView::new(32, 32);
+        for (config, canvas) in [(tiny, &mut tiny_canvas), (one, &mut one_canvas)] {
+            let mut engine = PixelBrushEngine::new(config);
+            engine.begin_stroke(StrokeEvent::new(16.0, 16.0, 0.5, 0.0), canvas);
+            engine.finish_stroke(canvas);
+        }
+        assert_eq!(tiny_canvas.as_slice(), one_canvas.as_slice());
     }
 
     #[test]
