@@ -17,6 +17,8 @@ use crate::brush_commands::GLOBAL_SESSION;
 /// Set only while recording. Idle pen events cost one atomic load.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<Recording>> = Mutex::new(None);
+/// Preset folder of the brush loaded last. Kept even while idle, so a recording started later still knows it.
+static LOADED_PRESET_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 /// Pen phase codes sent from `native_overlay.m`.
 const PHASE_DOWN: i32 = 0;
@@ -71,7 +73,7 @@ pub fn start(replace_id: Option<String>) -> Result<(), String> {
         started_ms: unix_millis(),
         width,
         height,
-        preset_path: None,
+        preset_path: LOADED_PRESET_PATH.lock().unwrap().clone(),
         dynamics_ops: Vec::new(),
         strokes: Vec::new(),
         open: None,
@@ -140,8 +142,10 @@ pub fn record_pen(phase: i32, x: f32, y: f32, pressure_raw: f32, tilt_x: f32, ti
     }
 }
 
-/// Remembers the preset folder for later strokes and resets the dynamics overrides (a preset load replaces them).
+/// Remembers the preset folder of the loaded brush. Strokes record it at pen-down, and a recording that is
+/// already running resets its dynamics overrides (a preset load replaces them).
 pub fn note_preset(preset_path: String) {
+    *LOADED_PRESET_PATH.lock().unwrap() = Some(preset_path.clone());
     if !is_recording() {
         return;
     }
@@ -174,7 +178,9 @@ fn close_open(recording: &mut Recording) {
 /// Adds the per-stroke context that lives in the recorder: preset folder and dynamics overrides so far.
 fn with_stroke_context(mut settings: Value, recording: &Recording) -> Value {
     if let Some(map) = settings.as_object_mut() {
-        map.insert("preset_path".into(), json!(recording.preset_path));
+        // The brush loaded now, not the one a stroke began with: a recording never sees a stale folder.
+        let loaded = LOADED_PRESET_PATH.lock().unwrap().clone();
+        map.insert("preset_path".into(), json!(loaded.or_else(|| recording.preset_path.clone())));
         map.insert("dynamics_ops".into(), Value::Array(recording.dynamics_ops.clone()));
     }
     settings
@@ -432,5 +438,23 @@ mod tests {
         record_pen(PHASE_DOWN, 1.0, 2.0, 0.5, 0.0, 0.0, 1.0);
         assert!(STATE.lock().unwrap().is_none());
         assert!(stop().unwrap_err().contains("not recording"));
+    }
+
+    #[test]
+    fn stroke_records_the_loaded_preset_folder_even_when_loaded_before_recording() {
+        note_preset("/presets/Ink-1_Precision.kpp".into());
+        let recording = Recording {
+            started_ms: 0,
+            width: 1,
+            height: 1,
+            preset_path: None,
+            dynamics_ops: Vec::new(),
+            strokes: Vec::new(),
+            open: None,
+            replace_id: None,
+        };
+        let settings = with_stroke_context(json!({"diameter": 3}), &recording);
+        assert_eq!(settings["preset_path"], json!("/presets/Ink-1_Precision.kpp"));
+        *LOADED_PRESET_PATH.lock().unwrap() = None;
     }
 }

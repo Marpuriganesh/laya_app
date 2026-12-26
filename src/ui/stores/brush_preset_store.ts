@@ -1,8 +1,9 @@
 /**
  * Brush Preset Store (Zustand, vanilla)
  *
- * Krita-style preset lifecycle. `saved` mirrors the files; `tweaks` holds full
- * working copies that differ from the saved version. Only the repository writes to disk.
+ * Krita-style preset lifecycle. `saved` mirrors the files; `adopted` holds the copy the native loader
+ * read from each file (its dynamics and values are the file's, even when the listing omits them);
+ * `tweaks` holds full working copies that differ from that file version. Only the repository writes to disk.
  */
 
 import { createStore } from "zustand/vanilla";
@@ -17,11 +18,13 @@ export interface BrushPresetSettingsPatch {
 
 export interface BrushPresetState {
   saved: Record<string, BrushPreset>;
+  adopted: Record<string, BrushPreset>;
   tweaks: Record<string, BrushPreset>;
   warnings: Record<string, string>;
   activePresetId: string | null;
   temporarilySaveTweaks: boolean;
   load(): Promise<void>;
+  adoptLoaded(loaded: BrushPreset): void;
   select(id: string): void;
   updateSettings(patch: BrushPresetSettingsPatch): void;
   setTemporarilySaveTweaks(enabled: boolean): void;
@@ -32,24 +35,38 @@ export interface BrushPresetState {
   remove(id: string): Promise<void>;
 }
 
-/** The working copy if one exists, otherwise the saved preset. */
+/** The file's version of a brush: the native loader's copy once loaded, else the listed one. */
+export function selectFileVersion(state: Pick<BrushPresetState, "saved" | "adopted">, id: string): BrushPreset | undefined {
+  return state.adopted[id] ?? state.saved[id];
+}
+
+/** The working copy if one exists, otherwise the file's version. */
 export function selectEffectivePreset(state: BrushPresetState, id: string): BrushPreset | undefined {
-  return state.tweaks[id] ?? state.saved[id];
+  return state.tweaks[id] ?? selectFileVersion(state, id);
 }
 
 export function selectIsModified(state: BrushPresetState, id: string): boolean {
   return id in state.tweaks;
 }
 
-/** Returns `tweaks` with `id` set to `candidate`, or removed when it equals the saved preset. */
+/**
+ * Compares what a file would hold: no thumbnail, and undefined fields dropped as JSON drops them.
+ * A raw listing and a native-loaded copy of the same file then compare equal.
+ */
+function sameAsFile(candidate: BrushPreset, fileVersion: BrushPreset): boolean {
+  const normalize = (preset: BrushPreset) => JSON.parse(JSON.stringify({ ...preset, thumbnailPngData: null }));
+  return deepEqual(normalize(candidate), normalize(fileVersion));
+}
+
+/** Returns `tweaks` with `id` set to `candidate`, or removed when it equals the file's version. */
 function withTweak(
   tweaks: Record<string, BrushPreset>,
-  saved: Record<string, BrushPreset>,
+  fileVersion: BrushPreset | undefined,
   id: string,
   candidate: BrushPreset,
 ): Record<string, BrushPreset> {
   const next = { ...tweaks };
-  if (deepEqual(candidate, saved[id])) {
+  if (fileVersion !== undefined && sameAsFile(candidate, fileVersion)) {
     delete next[id];
   } else {
     next[id] = candidate;
@@ -61,6 +78,20 @@ function without(record: Record<string, BrushPreset>, id: string): Record<string
   const next = { ...record };
   delete next[id];
   return next;
+}
+
+/** Keeps only the tweaks that still differ from their file version. Stale ones, equal to the file, are dropped. */
+function tweaksDifferingFromFile(
+  tweaks: Record<string, BrushPreset>,
+  saved: Record<string, BrushPreset>,
+  adopted: Record<string, BrushPreset>,
+): Record<string, BrushPreset> {
+  return Object.fromEntries(
+    Object.entries(tweaks).filter(([id, tweak]) => {
+      const fileVersion = adopted[id] ?? saved[id];
+      return fileVersion !== undefined && !sameAsFile(tweak, fileVersion);
+    }),
+  );
 }
 
 function byId(presets: BrushPreset[]): Record<string, BrushPreset> {
@@ -76,6 +107,7 @@ export function createBrushPresetStore(repository: PresetRepository) {
 
   return createStore<BrushPresetState>()((set, get) => ({
     saved: {},
+    adopted: {},
     tweaks: {},
     warnings: {},
     activePresetId: null,
@@ -86,14 +118,25 @@ export function createBrushPresetStore(repository: PresetRepository) {
       set((state) => {
         const ids = Object.keys(fetched.saved);
         const keepActive = state.activePresetId !== null && state.activePresetId in fetched.saved;
-        const tweaks = Object.fromEntries(Object.entries(state.tweaks).filter(([id]) => id in fetched.saved));
+        const adopted = Object.fromEntries(Object.entries(state.adopted).filter(([id]) => id in fetched.saved));
         return {
           saved: fetched.saved,
+          adopted,
           warnings: fetched.warnings,
-          tweaks,
+          tweaks: tweaksDifferingFromFile(state.tweaks, fetched.saved, adopted),
           activePresetId: keepActive ? state.activePresetId : (ids[0] ?? null),
         };
       });
+    },
+
+    /**
+     * The native loader read `loaded` from its file and it is now the engine's brush. That is the file's
+     * version, so it is not an edit: the tweak is dropped and the copy becomes the baseline.
+     */
+    adoptLoaded(loaded) {
+      const id = loaded.presetId;
+      if (!(id in get().saved)) return;
+      set((state) => ({ adopted: { ...state.adopted, [id]: loaded }, tweaks: without(state.tweaks, id) }));
     },
 
     select(id) {
@@ -118,7 +161,7 @@ export function createBrushPresetStore(repository: PresetRepository) {
         engineParameters: { ...base.engineParameters, ...patch.engineParameters } as BrushEngineParameters,
         smoothingConfig: { ...base.smoothingConfig, ...patch.smoothingConfig },
       };
-      set({ tweaks: withTweak(state.tweaks, state.saved, activeId, candidate) });
+      set({ tweaks: withTweak(state.tweaks, selectFileVersion(state, activeId), activeId, candidate) });
     },
 
     setTemporarilySaveTweaks(enabled) {
@@ -134,6 +177,7 @@ export function createBrushPresetStore(repository: PresetRepository) {
       const fetched = await fetchSaved();
       set({
         saved: fetched.saved,
+        adopted: { ...get().adopted, [activeId]: effective },
         warnings: fetched.warnings,
         tweaks: without(get().tweaks, activeId),
       });
@@ -167,11 +211,14 @@ export function createBrushPresetStore(repository: PresetRepository) {
       const renamedSaved = { ...savedPreset, displayName: name };
       await repository.overwrite(renamedSaved);
       const fetched = await fetchSaved();
+      const adopted = get().adopted[id] === undefined
+        ? get().adopted
+        : { ...get().adopted, [id]: { ...get().adopted[id], displayName: name } };
       const tweak = get().tweaks[id];
       const tweaks = tweak === undefined
         ? get().tweaks
-        : withTweak(get().tweaks, fetched.saved, id, { ...tweak, displayName: name });
-      set({ saved: fetched.saved, warnings: fetched.warnings, tweaks });
+        : withTweak(get().tweaks, adopted[id] ?? renamedSaved, id, { ...tweak, displayName: name });
+      set({ saved: fetched.saved, adopted, warnings: fetched.warnings, tweaks });
     },
 
     async remove(id) {
@@ -182,6 +229,7 @@ export function createBrushPresetStore(repository: PresetRepository) {
       const remainingIds = Object.keys(fetched.saved);
       set({
         saved: fetched.saved,
+        adopted: without(state.adopted, id),
         warnings: fetched.warnings,
         tweaks: without(state.tweaks, id),
         activePresetId: wasActive ? (remainingIds[0] ?? null) : state.activePresetId,

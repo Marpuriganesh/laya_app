@@ -222,3 +222,35 @@ describe("brush preset store", () => {
     expect(store.getState().saved).toBe(before.saved);
   });
 });
+
+describe("adopted file versions and stale tweaks", () => {
+  it("adoptLoaded makes the loaded copy the file version and drops the tweak", async () => {
+    const repo = new FakeRepository();
+    repo.files.set("a.kpp", preset("a.kpp"));
+    const store = createBrushPresetStore(repo);
+    await store.getState().load();
+    store.getState().updateSettings({ engineParameters: { baseSizePx: 50 } });
+    expect(selectIsModified(store.getState(), "a.kpp")).toBe(true);
+    store.getState().adoptLoaded({ ...preset("a.kpp"), displayName: "a" });
+    expect(selectIsModified(store.getState(), "a.kpp")).toBe(false);
+    expect(store.getState().adopted["a.kpp"]).toBeDefined();
+  });
+
+  it("adoptLoaded ignores ids that are not listed", async () => {
+    const store = createBrushPresetStore(new FakeRepository());
+    await store.getState().load();
+    store.getState().adoptLoaded(preset("ghost.kpp"));
+    expect(store.getState().adopted).toEqual({});
+  });
+
+  it("load drops stale tweaks that equal the file and keeps real ones", async () => {
+    const repo = new FakeRepository();
+    repo.files.set("a.kpp", preset("a.kpp"));
+    const store = createBrushPresetStore(repo);
+    await store.getState().load();
+    const file = store.getState().saved["a.kpp"];
+    store.setState({ tweaks: { "a.kpp": { ...file, thumbnailPngData: null } } });
+    await store.getState().load();
+    expect(store.getState().tweaks).toEqual({});
+  });
+});

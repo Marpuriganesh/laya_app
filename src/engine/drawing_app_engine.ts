@@ -487,14 +487,16 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (this.nativeLoadedPresetId === null) this.restoreTsBrushNative();
       return;
     }
-    if (result) this.onNativeLoadListener?.(presetId, result);
     if (!result?.engineSupported) {
+      if (result) this.onNativeLoadListener?.(presetId, result);
       // Unsupported or failed: keep the TS brush path, as before this loader existed.
       this.nativeLoadedPresetId = null;
       this.restoreTsBrushNative();
       return;
     }
     this.applyNativeLoadResult(presetId, result);
+    // After the apply, so the listener sees the engine's brush as the file's copy.
+    this.onNativeLoadListener?.(presetId, result);
   }
 
   /** Adopts the values the native engine now holds, so TS state and the engine agree. */

@@ -6,7 +6,7 @@
 
 import { createTauriPresetRepository } from "@/engine/brush/preset_repository";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
-import { followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
+import { adoptLoadedBrush, followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
 import { brushLibraryStore, loadBrushLibrary } from "@/ui/stores/brush_library";
 import { clearBrushPreviewCache } from "@/ui/stores/brush_preview_cache";
@@ -88,6 +88,7 @@ async function loadIntoEngine(): Promise<void> {
   const { isTauri } = await import("@tauri-apps/api/core");
   if (!isTauri()) return;
   globalDrawingEngine.setOnNativeLoadListener((presetId, result) => {
+    if (result.engineSupported) adoptLoadedBrush(brushPresetStore, globalDrawingEngine, presetId);
     brushNoticeStore.getState().setLoadNotice({ presetId, engineSupported: result.engineSupported, ignored: result.ignored });
   });
   globalDrawingEngine.setOnStabilizerChangedListener((presetId, stabilizer) => {

@@ -4,7 +4,7 @@
  */
 
 import type { BrushPreset } from "@/types/brush";
-import type { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
+import { selectFileVersion, type createBrushPresetStore } from "@/ui/stores/brush_preset_store";
 
 type PresetStore = ReturnType<typeof createBrushPresetStore>;
 
@@ -27,8 +27,15 @@ export function followEngine(store: PresetStore, engine: BrushEngine): void {
 
 /** Puts the file's version of the active brush back into the engine. */
 function restoreSaved(store: PresetStore, engine: BrushEngine): void {
-  const { activePresetId, saved } = store.getState();
-  if (activePresetId !== null && saved[activePresetId]) engine.replacePreset(saved[activePresetId]);
+  const state = store.getState();
+  const fileVersion = state.activePresetId === null ? undefined : selectFileVersion(state, state.activePresetId);
+  if (fileVersion) engine.replacePreset(fileVersion);
+}
+
+/** After the native loader reads the active brush from its file, that copy becomes the file's version. */
+export function adoptLoadedBrush(store: PresetStore, engine: BrushEngine, presetId: string): void {
+  const brush = engine.getActiveBrush();
+  if (brush && brush.presetId === presetId) store.getState().adoptLoaded(brush);
 }
 
 export function revertActiveBrush(store: PresetStore, engine: BrushEngine): void {

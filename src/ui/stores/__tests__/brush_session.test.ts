@@ -3,7 +3,7 @@ import { createDefaultPresets, DrawingAppEngine } from "@/engine/drawing_app_eng
 import type { PresetRepository } from "@/engine/brush/preset_repository";
 import type { BrushPreset } from "@/types/brush";
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
-import { followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
+import { adoptLoadedBrush, followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
 
 const ID = "studio_pen.kpp";
 
@@ -106,5 +106,40 @@ describe("save new brush", () => {
     await saveNewActiveBrush(store, engine, "Copy");
 
     expect(ID in store.getState().tweaks).toBe(false);
+  });
+});
+
+describe("selecting a brush does not modify it", () => {
+  it("a native load that adopts dynamics the listing lacks is not an edit, and reset restores the file", async () => {
+    const { store, engine, isModified } = await setup();
+    const adopted: BrushPreset = {
+      ...store.getState().saved[ID],
+      engineParameters: {
+        ...store.getState().saved[ID].engineParameters,
+        multiDynamics: { size: { isEnabled: true, curves: [] } },
+      } as unknown as BrushPreset["engineParameters"],
+    };
+    engine.replacePreset(adopted);
+    adoptLoadedBrush(store, engine, ID);
+    followEngine(store, engine);
+    expect(isModified()).toBe(false);
+
+    engine.setBrushSize(90);
+    followEngine(store, engine);
+    expect(isModified()).toBe(true);
+    revertActiveBrush(store, engine);
+    followEngine(store, engine);
+    expect(isModified()).toBe(false);
+    expect(engine.getBrushSize()).toBe(24);
+  });
+
+  it("the file's version is the adopted copy, so a reload does not re-dirty the brush", async () => {
+    const { store, engine, isModified } = await setup();
+    const copy = { ...store.getState().saved[ID], engineParameters: { ...store.getState().saved[ID].engineParameters, baseSizePx: 24.000001 } } as BrushPreset;
+    engine.replacePreset(copy);
+    adoptLoadedBrush(store, engine, ID);
+    await store.getState().load();
+    followEngine(store, engine);
+    expect(isModified()).toBe(false);
   });
 });
