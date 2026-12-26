@@ -12,6 +12,7 @@ pub mod blend;
 pub mod blitter;
 pub mod canvas;
 pub mod config;
+pub mod config_json;
 pub mod dynamics;
 pub mod fuzzy;
 pub mod engine;

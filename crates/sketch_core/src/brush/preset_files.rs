@@ -44,6 +44,25 @@ impl From<KppError> for PresetFileError {
     }
 }
 
+/// File names of the image assets a preset refers to, as `load_brush_from_files` would look them up.
+/// A recorder copies exactly these files next to the preset so the copy loads without the library.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PresetAssetNames {
+    pub tip: Option<String>,
+    pub pattern: Option<String>,
+}
+
+/// Reads the asset names from preset bytes. Names are reduced to their last path component.
+pub fn preset_asset_names(kpp_bytes: &[u8]) -> Result<PresetAssetNames, PresetFileError> {
+    let settings = KppDocument::parse(kpp_bytes)?.settings()?;
+    let tip = match settings.tip.as_ref().map(|tip| &tip.shape) {
+        Some(TipShape::Predefined { filename, .. }) => safe_asset_name(filename).map(str::to_string),
+        _ => None,
+    };
+    let pattern = settings.texture.as_ref().and_then(|texture| safe_asset_name(&texture.pattern_file).map(str::to_string));
+    Ok(PresetAssetNames { tip, pattern })
+}
+
 /// Reads the preset at `kpp_path`, finds its tip in `brushes_dir` and its pattern in `patterns_dir`
 /// by file name, and maps it onto `base` with `load_brush`.
 pub fn load_brush_from_files(
@@ -235,5 +254,12 @@ mod tests {
             .unwrap();
         assert!(matches!(loaded.config.tip_type, BrushTipType::Predefined { .. }), "tip fell back: {:?}", loaded.ignored);
         assert!(loaded.ignored.iter().all(|line| !line.contains("tip")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn asset_names_reject_garbage_and_read_the_bundled_preset() {
+        assert!(preset_asset_names(b"not a preset").is_err());
+        let names = preset_asset_names(STUDIO_PEN).unwrap();
+        assert!(names.tip.as_deref().map_or(true, |name| !name.contains('/')));
     }
 }

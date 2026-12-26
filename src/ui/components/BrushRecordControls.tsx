@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FC } from "react";
 import { Circle, RotateCcw, Square, Trash2 } from "lucide-react";
-import { brushRecordApi, type RecordingSummary } from "@/engine/brush/brush_record_api";
+import { brushRecordApi, formatBytes, type RecordingSummary } from "@/engine/brush/brush_record_api";
 
 type PendingAction = { id: string; action: "delete" | "rerecord" } | null;
 
@@ -60,8 +60,9 @@ export const BrushRecordControls: FC = () => {
             <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
               <span className="truncate">{new Date(item.started_ms).toLocaleString()}</span>
               <span className="truncate">{item.brush || "unknown brush"}</span>
-              <span>{item.stroke_count} strokes</span>
+              <span>{item.stroke_count} strokes, {formatBytes(item.bytes)}</span>
             </div>
+            {item.notice && <div className="text-amber-600 dark:text-amber-400 break-words">{item.notice}</div>}
             {pending?.id === item.id ? (
               <div className="flex items-center gap-2">
                 <span>{pending.action === "delete" ? "Delete this recording?" : "Replace with a new take?"}</span>

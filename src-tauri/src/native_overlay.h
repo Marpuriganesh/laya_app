@@ -10,7 +10,7 @@ extern "C" {
 
 // Exported by Rust (brush_commands.rs)
 void rust_overlay_init(uint32_t width, uint32_t height);
-void rust_record_pen_event(int32_t phase, float x, float y, float pressure_raw, float tilt_x, float tilt_y, double timestamp);
+void rust_record_pen_event(int32_t phase, float window_x, float window_y, float canvas_x, float canvas_y, float pressure_raw, float tilt_x, float tilt_y, double timestamp, float backing_scale);
 void rust_overlay_begin_stroke(float x, float y, float pressure, double timestamp);
 void rust_overlay_paint_event(float x, float y, float pressure, double timestamp);
 void rust_overlay_end_stroke(void);

@@ -1,48 +1,87 @@
-//! Dev-only pen recorder. While recording it keeps every RAW pen event (pressure as the OS reports it,
-//! before the pressure LUT, curve or stabilizers) and the settings in force at each stroke's pen-down.
-//! Events stay in memory and are written only on Stop, so capture does not slow drawing.
-//! Start is refused in release builds. Stop writes `strokes.json` and `app.png` into
-//! `<repo>/test-brushes/_recordings/<unix-ms>/` (git-ignored).
+//! Dev-only pen recorder. While recording it keeps every pen event (window point, canvas point, raw pressure)
+//! and, per stroke, the brush as the engine held it at pen-down. Everything is kept in memory and written only
+//! on Stop, so capture does not slow drawing. Stop writes `<repo>/test-brushes/_recordings/<unix-ms>/`
+//! (git-ignored): `strokes.json` (compact), `app.png` (cropped to the painted area) and `snapshot/<n>/`
+//! (each preset and its tip/pattern images, copied once per recording). Recordings stop by themselves at
+//! 5 minutes or about 20 MB and say so in `strokes.json` under `notice`.
 
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use serde_json::{Value, json};
+use sketch_core::brush::config_json::config_to_json;
+use sketch_core::brush::preset_files::preset_asset_names;
 
 use crate::brush_commands::GLOBAL_SESSION;
 
 /// Set only while recording. Idle pen events cost one atomic load.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<Recording>> = Mutex::new(None);
-/// Preset folder of the brush loaded last. Kept even while idle, so a recording started later still knows it.
-static LOADED_PRESET_PATH: Mutex<Option<String>> = Mutex::new(None);
+/// Preset loaded last, with its files. Kept while idle, so a recording started later still has it.
+static LOADED_PRESET: Mutex<Option<PresetCopy>> = Mutex::new(None);
+/// Latest artboard rect and backing scale, kept while idle so a recording starts with the current view.
+static VIEW: Mutex<Option<ViewState>> = Mutex::new(None);
 
 /// Pen phase codes sent from `native_overlay.m`.
 const PHASE_DOWN: i32 = 0;
 const PHASE_MOVE: i32 = 1;
 const PHASE_UP: i32 = 2;
 
+/// A take stops itself at these limits. Events are about 110 bytes each in JSON.
+pub const MAX_RECORDING_MS: u128 = 5 * 60 * 1000;
+pub const MAX_RECORDING_BYTES: usize = 20 * 1024 * 1024;
+const EVENT_BYTES_ESTIMATE: usize = 110;
+/// Order of the values in each event array of `strokes.json`. Listed in the file too.
+const EVENT_FIELDS: [&str; 10] = ["phase", "t", "window_x", "window_y", "canvas_x", "canvas_y", "pressure_raw", "tilt_x", "tilt_y", "view"];
+
+/// Paper colour of the app canvas. Pixels of this colour are unpainted and cropped away from `app.png`.
+const PAPER_RGBA: [u8; 4] = [255, 255, 255, 255];
+
+/// One preset as loaded: its `.kpp` bytes and the tip and pattern files it names. Read when loaded, so the
+/// copy survives the library preset being edited or deleted during the take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresetCopy {
+    pub kpp_name: String,
+    pub kpp: Vec<u8>,
+    pub tip: Option<(String, Vec<u8>)>,
+    pub pattern: Option<(String, Vec<u8>)>,
+}
+
+/// Artboard rect in window points, and the window's backing scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewState {
+    pub artboard: [f32; 4],
+    pub backing_scale: f32,
+}
+
 struct Recording {
     started_ms: u128,
+    started: Instant,
     width: u32,
     height: u32,
-    /// Preset folder of the brush in effect. Set by `rust_brush_load_preset`.
-    preset_path: Option<String>,
-    /// Dynamics overrides sent since the last preset load, in order. Replayed in order.
-    dynamics_ops: Vec<Value>,
+    bytes_estimate: usize,
+    /// Distinct presets in use, each stored once.
+    presets: Vec<PresetCopy>,
+    /// Distinct effective brush configs, each stored once. Strokes refer to them by index.
+    configs: Vec<Value>,
+    /// Distinct views. A new entry is added only when the view changes.
+    views: Vec<ViewState>,
     strokes: Vec<Value>,
     open: Option<OpenStroke>,
     /// Folder id of the take this one replaces. Deleted only after the new folder is written.
     replace_id: Option<String>,
+    notice: Option<String>,
 }
 
-/// A stroke between pen-down and pen-up. The settings are fixed at pen-down.
+/// A stroke between pen-down and pen-up. Its brush is fixed at pen-down.
 struct OpenStroke {
     seed: u64,
-    settings: Value,
+    preset: Option<usize>,
+    config: Option<usize>,
     events: Vec<Value>,
 }
 
@@ -54,6 +93,17 @@ pub fn phase_name(code: i32) -> Option<&'static str> {
         PHASE_UP => Some("up"),
         _ => None,
     }
+}
+
+/// Why a take must stop now, if it must. `None` while both limits hold.
+pub fn limit_reached(elapsed_ms: u128, bytes: usize) -> Option<&'static str> {
+    if elapsed_ms >= MAX_RECORDING_MS {
+        return Some("stopped automatically: reached the 5 minute limit");
+    }
+    if bytes >= MAX_RECORDING_BYTES {
+        return Some("stopped automatically: reached the 20 MB limit");
+    }
+    None
 }
 
 /// Starts recording on the current document. Debug builds only.
@@ -69,16 +119,22 @@ pub fn start(replace_id: Option<String>) -> Result<(), String> {
     if state.is_some() {
         return Err("already recording".into());
     }
-    *state = Some(Recording {
+    let mut recording = Recording {
         started_ms: unix_millis(),
+        started: Instant::now(),
         width,
         height,
-        preset_path: LOADED_PRESET_PATH.lock().unwrap().clone(),
-        dynamics_ops: Vec::new(),
+        bytes_estimate: 0,
+        presets: Vec::new(),
+        configs: Vec::new(),
+        views: Vec::new(),
         strokes: Vec::new(),
         open: None,
         replace_id,
-    });
+        notice: None,
+    };
+    record_view(&mut recording);
+    *state = Some(recording);
     ACTIVE.store(true, Ordering::Release);
     Ok(())
 }
@@ -92,10 +148,11 @@ pub fn stop() -> Result<String, String> {
     let id = recording.started_ms.to_string();
     let folder = root.join(&id);
     fs::create_dir_all(&folder).map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
-    let document = finish_document(recording);
-    let json = serde_json::to_string_pretty(&document.json).map_err(|error| error.to_string())?;
+    let finished = finish_document(recording);
+    write_snapshot(&folder, &finished.presets)?;
+    let json = serde_json::to_string(&finished.json).map_err(|error| error.to_string())?;
     fs::write(folder.join("strokes.json"), json).map_err(|error| error.to_string())?;
-    write_png(&folder.join("app.png"), document.width, document.height, &document.pixels)?;
+    write_cropped_png(&folder.join("app.png"), &finished)?;
     // The old take goes only after the new one is complete.
     if let Some(old) = replace_id.filter(|old| *old != id) {
         delete_in(&root, &old)?;
@@ -107,26 +164,27 @@ pub fn is_recording() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-/// Records one raw pen event. Called from the native pen handlers before any LUT or fallback.
-pub fn record_pen(phase: i32, x: f32, y: f32, pressure_raw: f32, tilt_x: f32, tilt_y: f32, timestamp: f64) {
+/// Records one pen event. Called from the native pen handlers before any LUT or fallback.
+/// `window_x/y` are the event's window point; `canvas_x/y` the mapped canvas point the engine received.
+pub fn record_pen(phase: i32, window: (f32, f32), canvas: (f32, f32), pressure_raw: f32, tilt: (f32, f32), timestamp: f64, backing_scale: f32) {
     if !is_recording() {
         return;
     }
     let Some(name) = phase_name(phase) else { return };
-    // Settings are read before taking the recorder lock: the session lock is never held inside it.
-    let settings = if phase == PHASE_DOWN { current_settings() } else { None };
-    let event = json!({
-        "phase": name, "t": timestamp, "x": x, "y": y,
-        "pressure_raw": pressure_raw, "tilt_x": tilt_x, "tilt_y": tilt_y,
-    });
+    // The engine config is read before taking the recorder lock: the session lock is never held inside it.
+    let config = if phase == PHASE_DOWN { current_config() } else { None };
     let mut guard = STATE.lock().unwrap();
     let Some(recording) = guard.as_mut() else { return };
+    set_backing(backing_scale);
+    record_view(recording);
+    let view = recording.views.len().checked_sub(1).map(Value::from).unwrap_or(Value::Null);
+    let event = json!([name, timestamp, window.0, window.1, canvas.0, canvas.1, pressure_raw, tilt.0, tilt.1, view]);
     match phase {
         PHASE_DOWN => {
             close_open(recording);
-            let settings = settings.unwrap_or(Value::Null);
-            let settings = with_stroke_context(settings, recording);
-            recording.open = Some(OpenStroke { seed: timestamp.to_bits(), settings, events: vec![event] });
+            let config = config.map(|config| store_config(recording, config));
+            let preset = current_preset_index(recording);
+            recording.open = Some(OpenStroke { seed: timestamp.to_bits(), preset, config, events: vec![event] });
         }
         PHASE_UP => {
             if let Some(open) = recording.open.as_mut() {
@@ -140,28 +198,43 @@ pub fn record_pen(phase: i32, x: f32, y: f32, pressure_raw: f32, tilt_x: f32, ti
             }
         }
     }
+    recording.bytes_estimate += EVENT_BYTES_ESTIMATE;
+    if let Some(notice) = limit_reached(recording.started.elapsed().as_millis(), recording.bytes_estimate) {
+        close_open(recording);
+        recording.notice = Some(notice.to_string());
+        ACTIVE.store(false, Ordering::Release);
+    }
 }
 
-/// Remembers the preset folder of the loaded brush. Strokes record it at pen-down, and a recording that is
-/// already running resets its dynamics overrides (a preset load replaces them).
-pub fn note_preset(preset_path: String) {
-    *LOADED_PRESET_PATH.lock().unwrap() = Some(preset_path.clone());
+/// Remembers the preset loaded by `rust_brush_load_preset`. A running take stores it at the next pen-down.
+pub fn note_preset(preset: PresetCopy) {
+    *LOADED_PRESET.lock().unwrap() = Some(preset);
+}
+
+/// Remembers the artboard rect from the webview. A change during a take is stored as a new view.
+pub fn note_artboard(x: f32, y: f32, width: f32, height: f32) {
+    let backing = VIEW.lock().unwrap().as_ref().map(|view| view.backing_scale).unwrap_or(1.0);
+    *VIEW.lock().unwrap() = Some(ViewState { artboard: [x, y, width, height], backing_scale: backing });
     if !is_recording() {
         return;
     }
     if let Some(recording) = STATE.lock().unwrap().as_mut() {
-        recording.preset_path = Some(preset_path);
-        recording.dynamics_ops.clear();
+        record_view(recording);
     }
 }
 
-/// Remembers one dynamics override command (`mapping`, `calc_mode` or `clear`) for later strokes.
-pub fn note_dynamics(op: Value) {
-    if !is_recording() {
-        return;
-    }
-    if let Some(recording) = STATE.lock().unwrap().as_mut() {
-        recording.dynamics_ops.push(op);
+/// Stores the backing scale in the latest view and returns it to the caller for the event.
+fn set_backing(backing_scale: f32) {
+    let mut guard = VIEW.lock().unwrap();
+    let artboard = guard.as_ref().map(|view| view.artboard).unwrap_or([0.0; 4]);
+    *guard = Some(ViewState { artboard, backing_scale });
+}
+
+/// Appends the latest view to the take when it differs from the last stored view.
+fn record_view(recording: &mut Recording) {
+    let Some(view) = *VIEW.lock().unwrap() else { return };
+    if recording.views.last() != Some(&view) {
+        recording.views.push(view);
     }
 }
 
@@ -169,50 +242,41 @@ fn close_open(recording: &mut Recording) {
     if let Some(open) = recording.open.take() {
         recording.strokes.push(json!({
             "seed": open.seed,
-            "settings": open.settings,
+            "preset": open.preset,
+            "config": open.config,
             "events": open.events,
         }));
     }
 }
 
-/// Adds the per-stroke context that lives in the recorder: preset folder and dynamics overrides so far.
-fn with_stroke_context(mut settings: Value, recording: &Recording) -> Value {
-    if let Some(map) = settings.as_object_mut() {
-        // The brush loaded now, not the one a stroke began with: a recording never sees a stale folder.
-        let loaded = LOADED_PRESET_PATH.lock().unwrap().clone();
-        map.insert("preset_path".into(), json!(loaded.or_else(|| recording.preset_path.clone())));
-        map.insert("dynamics_ops".into(), Value::Array(recording.dynamics_ops.clone()));
+/// Index of the loaded preset in the take, adding it on first use. `None` when no preset is loaded.
+fn current_preset_index(recording: &mut Recording) -> Option<usize> {
+    let loaded = LOADED_PRESET.lock().unwrap().clone()?;
+    match recording.presets.iter().position(|known| *known == loaded) {
+        Some(index) => Some(index),
+        None => {
+            recording.presets.push(loaded);
+            Some(recording.presets.len() - 1)
+        }
     }
-    settings
 }
 
-/// Brush settings in force now, as the engine holds them. `None` when no document is open.
-fn current_settings() -> Option<Value> {
+/// Index of the config in the take, adding it on first use. Equal configs share one entry.
+fn store_config(recording: &mut Recording, config: Value) -> usize {
+    match recording.configs.iter().position(|known| *known == config) {
+        Some(index) => index,
+        None => {
+            recording.configs.push(config);
+            recording.configs.len() - 1
+        }
+    }
+}
+
+/// Brush config in force now, as JSON. `None` when no document is open.
+fn current_config() -> Option<Value> {
     let guard = GLOBAL_SESSION.lock().unwrap();
     let session = guard.as_ref()?;
-    let config = &session.engine.config;
-    Some(json!({
-        "diameter": config.diameter,
-        "opacity": config.opacity,
-        "flow": config.flow,
-        "moving_average": {
-            "enabled": config.moving_average.enabled,
-            "window_ms": config.moving_average.window_ms,
-            "velocity_multiplier": config.moving_average.velocity_multiplier,
-            "weight": config.moving_average.weight,
-        },
-        "pull_string": {
-            "enabled": config.pull_string.enabled,
-            "max_string_length": config.pull_string.max_string_length,
-            "velocity_multiplier": config.pull_string.velocity_multiplier,
-            "catch_up_speed": config.pull_string.catch_up_speed,
-            "base_deadzone": config.pull_string.base_deadzone,
-            "connect_to_tip_on_release": config.pull_string.connect_to_tip_on_release,
-            "pressure_smoothing": config.pull_string.pressure_smoothing,
-            "weight": config.pull_string.weight,
-        },
-        "pressure_lut": config.pressure_lut.as_ref().map(|lut| lut.to_vec()),
-    }))
+    Some(config_to_json(&session.engine.config))
 }
 
 fn canvas_size() -> Result<(u32, u32), String> {
@@ -221,8 +285,10 @@ fn canvas_size() -> Result<(u32, u32), String> {
     Ok((session.stack.width, session.stack.height))
 }
 
+/// A take ready to write: its JSON, the presets to copy, and the canvas pixels.
 struct FinishedDocument {
     json: Value,
+    presets: Vec<PresetCopy>,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -234,13 +300,86 @@ fn finish_document(mut recording: Recording) -> FinishedDocument {
         Some(session) => (session.stack.get_display_pixels().to_vec(), session.stack.width, session.stack.height),
         None => (Vec::new(), recording.width, recording.height),
     };
+    let presets: Vec<Value> = recording
+        .presets
+        .iter()
+        .enumerate()
+        .map(|(index, preset)| json!({"id": index, "name": preset.kpp_name, "file": format!("snapshot/{index}/preset.kpp")}))
+        .collect();
+    let views: Vec<Value> = recording.views.iter().map(|view| json!([view.artboard, view.backing_scale])).collect();
     let json = json!({
+        "version": 2,
         "started_ms": recording.started_ms,
         "width": recording.width,
         "height": recording.height,
+        "event_fields": EVENT_FIELDS,
+        "views": views,
+        "presets": presets,
+        "configs": recording.configs,
         "strokes": recording.strokes,
+        "notice": recording.notice,
     });
-    FinishedDocument { json, width, height, pixels }
+    FinishedDocument { json, presets: recording.presets, width, height, pixels }
+}
+
+/// Writes each preset and its tip/pattern files to `snapshot/<n>/`, laid out as `load_brush_from_files` expects.
+fn write_snapshot(folder: &Path, presets: &[PresetCopy]) -> Result<(), String> {
+    for (index, preset) in presets.iter().enumerate() {
+        let dir = folder.join("snapshot").join(index.to_string());
+        fs::create_dir_all(dir.join("brushes")).map_err(|error| error.to_string())?;
+        fs::create_dir_all(dir.join("patterns")).map_err(|error| error.to_string())?;
+        fs::write(dir.join("preset.kpp"), &preset.kpp).map_err(|error| error.to_string())?;
+        if let Some((name, bytes)) = &preset.tip {
+            fs::write(dir.join("brushes").join(name), bytes).map_err(|error| error.to_string())?;
+        }
+        if let Some((name, bytes)) = &preset.pattern {
+            fs::write(dir.join("patterns").join(name), bytes).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Bounding box `(x, y, width, height)` of the pixels that differ from paper. `None` when nothing is painted.
+pub fn painted_bounds(pixels: &[u8], width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = (width as usize, height as usize);
+    if pixels.len() != w * h * 4 {
+        return None;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+        if pixel == PAPER_RGBA {
+            continue;
+        }
+        let (x, y) = (index % w, index / w);
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    (min_x != usize::MAX).then(|| (min_x as u32, min_y as u32, (max_x - min_x + 1) as u32, (max_y - min_y + 1) as u32))
+}
+
+/// Writes `app.png` cropped to the painted area. The crop offset and size go into `strokes.json` as
+/// `app_offset` and `app_size`. A blank canvas writes a 1x1 paper pixel at offset (0, 0).
+fn write_cropped_png(path: &Path, finished: &FinishedDocument) -> Result<(), String> {
+    let bounds = painted_bounds(&finished.pixels, finished.width, finished.height);
+    let (x, y, w, h) = bounds.unwrap_or((0, 0, 1, 1));
+    let cropped = crop_rgba(&finished.pixels, finished.width, (x, y, w, h));
+    write_png(path, w, h, &cropped)
+}
+
+/// Copies the rectangle `(x, y, w, h)` out of an RGBA buffer. Blank canvases give one paper pixel.
+pub fn crop_rgba(pixels: &[u8], width: u32, (x, y, w, h): (u32, u32, u32, u32)) -> Vec<u8> {
+    if pixels.is_empty() {
+        return PAPER_RGBA.repeat(1);
+    }
+    let row_bytes = w as usize * 4;
+    let mut out = Vec::with_capacity(row_bytes * h as usize);
+    for row in y..y + h {
+        let start = (row as usize * width as usize + x as usize) * 4;
+        out.extend_from_slice(&pixels[start..start + row_bytes]);
+    }
+    out
 }
 
 /// `<repo>/test-brushes/_recordings`. The repo root is one level above `src-tauri`.
@@ -274,6 +413,10 @@ pub struct RecordingSummary {
     pub started_ms: u64,
     pub brush: String,
     pub stroke_count: usize,
+    /// Total size of the folder in bytes.
+    pub bytes: u64,
+    /// Set when the take stopped itself at a limit.
+    pub notice: Option<String>,
 }
 
 /// Lists recordings under `root`, newest first. Folders without a readable strokes.json are skipped.
@@ -293,13 +436,26 @@ fn summarize(folder: &Path) -> Option<RecordingSummary> {
     let text = fs::read_to_string(folder.join("strokes.json")).ok()?;
     let document: Value = serde_json::from_str(&text).ok()?;
     let strokes = document.get("strokes")?.as_array()?;
-    let brush = strokes
-        .iter()
-        .find_map(|stroke| stroke.pointer("/settings/preset_path").and_then(Value::as_str))
-        .and_then(|path| Path::new(path).file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Some(RecordingSummary { id, started_ms: document.get("started_ms")?.as_u64()?, brush, stroke_count: strokes.len() })
+    let brush = document
+        .pointer("/presets/0/name")
+        .and_then(Value::as_str)
+        .or_else(|| strokes.iter().find_map(|stroke| stroke.pointer("/settings/preset_path").and_then(Value::as_str)).and_then(|path| Path::new(path).file_name()?.to_str()))
+        .unwrap_or_default()
+        .to_string();
+    let notice = document.get("notice").and_then(Value::as_str).map(str::to_string);
+    Some(RecordingSummary { id, started_ms: document.get("started_ms")?.as_u64()?, brush, stroke_count: strokes.len(), bytes: folder_bytes(folder), notice })
+}
+
+/// Sum of file sizes under `folder`, recursively. Unreadable entries count as zero.
+fn folder_bytes(folder: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(folder) else { return 0 };
+    entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() { folder_bytes(&path) } else { entry.metadata().map(|meta| meta.len()).unwrap_or(0) }
+        })
+        .sum()
 }
 
 fn unix_millis() -> u128 {
@@ -317,6 +473,17 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
     writer.write_image_data(rgba).map_err(|error| error.to_string())
+}
+
+/// Reads a preset and its image assets from the library. Only debug builds call this, on preset load.
+/// A missing or unreadable asset is left out; the replay then reports the preset as incomplete.
+pub fn capture_preset(kpp_path: &Path, brushes_dir: &Path, patterns_dir: &Path) -> Result<PresetCopy, String> {
+    let kpp = fs::read(kpp_path).map_err(|error| format!("{}: {error}", kpp_path.display()))?;
+    let names = preset_asset_names(&kpp).map_err(|error| error.to_string())?;
+    let tip = names.tip.and_then(|name| fs::read(brushes_dir.join(&name)).ok().map(|bytes| (name, bytes)));
+    let pattern = names.pattern.and_then(|name| fs::read(patterns_dir.join(&name)).ok().map(|bytes| (name, bytes)));
+    let kpp_name = kpp_path.file_name().and_then(|name| name.to_str()).unwrap_or("preset.kpp").to_string();
+    Ok(PresetCopy { kpp_name, kpp, tip, pattern })
 }
 
 #[tauri::command]
@@ -347,15 +514,25 @@ pub async fn rust_record_status() -> bool {
     is_recording()
 }
 
-/// Called by `native_overlay.m` with the pen's raw pressure, before any LUT or mouse fallback.
+/// Called by `native_overlay.m` for each pen event. `window` is the event point in window coordinates,
+/// `canvas` the same point mapped to canvas pixels, `pressure_raw` is before any LUT or mouse fallback.
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_record_pen_event(phase: i32, x: f32, y: f32, pressure_raw: f32, tilt_x: f32, tilt_y: f32, timestamp: f64) {
-    record_pen(phase, x, y, pressure_raw, tilt_x, tilt_y, timestamp);
+pub extern "C" fn rust_record_pen_event(phase: i32, window_x: f32, window_y: f32, canvas_x: f32, canvas_y: f32, pressure_raw: f32, tilt_x: f32, tilt_y: f32, timestamp: f64, backing_scale: f32) {
+    record_pen(phase, (window_x, window_y), (canvas_x, canvas_y), pressure_raw, (tilt_x, tilt_y), timestamp, backing_scale);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("brush_record_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("_recordings/100")).unwrap();
+        fs::create_dir_all(root.join("outside")).unwrap();
+        fs::write(root.join("outside/keep.txt"), "x").unwrap();
+        root
+    }
 
     #[test]
     fn phase_codes_map_to_names_and_reject_unknown() {
@@ -372,15 +549,6 @@ mod tests {
         for bad in ["", "../x", "1/2", "..", "12a", " 12", "123456789012345678901"] {
             assert!(validate_id(bad).is_err(), "{bad} should be rejected");
         }
-    }
-
-    fn temp_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("brush_record_{name}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("_recordings/100")).unwrap();
-        fs::create_dir_all(root.join("outside")).unwrap();
-        fs::write(root.join("outside/keep.txt"), "x").unwrap();
-        root
     }
 
     #[test]
@@ -405,19 +573,57 @@ mod tests {
     }
 
     #[test]
-    fn list_reads_summaries_and_skips_broken_folders() {
+    fn list_reads_summaries_sizes_and_skips_broken_folders() {
         let base = temp_root("list");
         let recordings = base.join("_recordings");
-        fs::write(
-            recordings.join("100/strokes.json"),
-            r#"{"started_ms":100,"width":1,"height":1,"strokes":[{"settings":{"preset_path":"/a/Brush X"}},{"settings":{}}]}"#,
-        )
-        .unwrap();
+        let body = r#"{"version":2,"started_ms":100,"presets":[{"id":0,"name":"Ink.kpp","file":"snapshot/0/preset.kpp"}],"strokes":[{},{}],"notice":"stopped automatically: reached the 5 minute limit"}"#;
+        fs::write(recordings.join("100/strokes.json"), body).unwrap();
+        fs::create_dir_all(recordings.join("100/snapshot/0")).unwrap();
+        fs::write(recordings.join("100/snapshot/0/preset.kpp"), [0u8; 40]).unwrap();
         fs::create_dir_all(recordings.join("200")).unwrap();
         fs::write(recordings.join("200/strokes.json"), "not json").unwrap();
         let list = list_in(&recordings);
-        assert_eq!(list, vec![RecordingSummary { id: "100".into(), started_ms: 100, brush: "Brush X".into(), stroke_count: 2 }]);
+        assert_eq!(
+            list,
+            vec![RecordingSummary {
+                id: "100".into(),
+                started_ms: 100,
+                brush: "Ink.kpp".into(),
+                stroke_count: 2,
+                bytes: body.len() as u64 + 40,
+                notice: Some("stopped automatically: reached the 5 minute limit".into()),
+            }]
+        );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn limits_stop_a_take_at_five_minutes_or_twenty_megabytes() {
+        assert_eq!(limit_reached(MAX_RECORDING_MS - 1, MAX_RECORDING_BYTES - 1), None);
+        assert!(limit_reached(MAX_RECORDING_MS, 0).unwrap().contains("5 minute"));
+        assert!(limit_reached(0, MAX_RECORDING_BYTES).unwrap().contains("20 MB"));
+    }
+
+    #[test]
+    fn painted_bounds_ignore_paper_and_crop_exactly() {
+        // 4x3 canvas, paper everywhere except (1,1) and (2,2).
+        let mut pixels = PAPER_RGBA.repeat(12);
+        for (x, y) in [(1usize, 1usize), (2, 2)] {
+            let start = (y * 4 + x) * 4;
+            pixels[start..start + 4].copy_from_slice(&[9, 8, 7, 255]);
+        }
+        assert_eq!(painted_bounds(&pixels, 4, 3), Some((1, 1, 2, 2)));
+        let cropped = crop_rgba(&pixels, 4, (1, 1, 2, 2));
+        assert_eq!(cropped.len(), 2 * 2 * 4);
+        assert_eq!(&cropped[0..4], &[9, 8, 7, 255]);
+        assert_eq!(&cropped[4..8], &PAPER_RGBA);
+    }
+
+    #[test]
+    fn blank_and_malformed_canvases_have_no_bounds() {
+        assert_eq!(painted_bounds(&PAPER_RGBA.repeat(4), 2, 2), None);
+        assert_eq!(painted_bounds(&[0u8; 3], 1, 1), None);
+        assert_eq!(crop_rgba(&[], 0, (0, 0, 1, 1)), PAPER_RGBA.to_vec());
     }
 
     #[test]
@@ -434,27 +640,66 @@ mod tests {
 
     #[test]
     fn idle_recorder_ignores_pen_events() {
-        // Not recording: no state is created and stop reports it.
-        record_pen(PHASE_DOWN, 1.0, 2.0, 0.5, 0.0, 0.0, 1.0);
+        record_pen(PHASE_DOWN, (1.0, 2.0), (1.0, 2.0), 0.5, (0.0, 0.0), 1.0, 2.0);
         assert!(STATE.lock().unwrap().is_none());
         assert!(stop().unwrap_err().contains("not recording"));
     }
 
     #[test]
-    fn stroke_records_the_loaded_preset_folder_even_when_loaded_before_recording() {
-        note_preset("/presets/Ink-1_Precision.kpp".into());
-        let recording = Recording {
+    fn equal_presets_and_configs_are_stored_once() {
+        let preset = PresetCopy { kpp_name: "Ink.kpp".into(), kpp: vec![1, 2], tip: None, pattern: None };
+        let mut recording = empty_recording();
+        *LOADED_PRESET.lock().unwrap() = Some(preset.clone());
+        assert_eq!(current_preset_index(&mut recording), Some(0));
+        assert_eq!(current_preset_index(&mut recording), Some(0));
+        assert_eq!(recording.presets.len(), 1);
+        *LOADED_PRESET.lock().unwrap() = None;
+        assert_eq!(current_preset_index(&mut recording), None);
+        assert_eq!(store_config(&mut recording, json!({"diameter": 3})), 0);
+        assert_eq!(store_config(&mut recording, json!({"diameter": 3})), 0);
+        assert_eq!(store_config(&mut recording, json!({"diameter": 4})), 1);
+    }
+
+    #[test]
+    fn view_is_stored_only_when_it_changes() {
+        let mut recording = empty_recording();
+        *VIEW.lock().unwrap() = Some(ViewState { artboard: [1.0, 2.0, 300.0, 200.0], backing_scale: 2.0 });
+        record_view(&mut recording);
+        record_view(&mut recording);
+        assert_eq!(recording.views.len(), 1);
+        *VIEW.lock().unwrap() = Some(ViewState { artboard: [1.0, 2.0, 600.0, 400.0], backing_scale: 2.0 });
+        record_view(&mut recording);
+        assert_eq!(recording.views.len(), 2);
+        *VIEW.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn capture_reads_the_preset_and_its_assets_at_load_time() {
+        let base = std::env::temp_dir().join(format!("brush_record_capture_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let kpp = base.join("Ink.kpp");
+        fs::write(&kpp, b"not a real preset").unwrap();
+        // An unparsable preset is refused, so nothing half-copied is stored.
+        assert!(capture_preset(&kpp, &base, &base).is_err());
+        assert!(capture_preset(&base.join("missing.kpp"), &base, &base).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn empty_recording() -> Recording {
+        Recording {
             started_ms: 0,
+            started: Instant::now(),
             width: 1,
             height: 1,
-            preset_path: None,
-            dynamics_ops: Vec::new(),
+            bytes_estimate: 0,
+            presets: Vec::new(),
+            configs: Vec::new(),
+            views: Vec::new(),
             strokes: Vec::new(),
             open: None,
             replace_id: None,
-        };
-        let settings = with_stroke_context(json!({"diameter": 3}), &recording);
-        assert_eq!(settings["preset_path"], json!("/presets/Ink-1_Precision.kpp"));
-        *LOADED_PRESET_PATH.lock().unwrap() = None;
+            notice: None,
+        }
     }
 }

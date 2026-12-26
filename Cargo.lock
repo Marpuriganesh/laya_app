@@ -2826,6 +2826,7 @@ dependencies = [
  "flate2",
  "png 0.18.1",
  "roxmltree",
+ "serde_json",
  "wasm-bindgen",
 ]
 

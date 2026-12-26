@@ -149,7 +149,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     if (!isTablet) {
         pressure = 1.0f;
     }
-    rust_record_pen_event(0, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
+    rust_record_pen_event(0, (float)loc.x, (float)loc.y, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
 
     g_last_pressure = pressure;
     g_is_drawing = YES;
@@ -183,7 +183,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     if (!isTablet) {
         pressure = 1.0f;
     }
-    rust_record_pen_event(1, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
+    rust_record_pen_event(1, (float)loc.x, (float)loc.y, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
 
     g_last_pressure = pressure;
     g_canvas_image_needs_update = YES;
@@ -206,7 +206,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
 - (void)handleMouseUp:(NSEvent *)event {
     NSPoint loc = [event locationInWindow];
     NSPoint upPoint = [self canvasPointFromWindowPoint:loc];
-    rust_record_pen_event(2, (float)upPoint.x, (float)upPoint.y, (float)[event pressure], (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
+    rust_record_pen_event(2, (float)loc.x, (float)loc.y, (float)upPoint.x, (float)upPoint.y, (float)[event pressure], (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
     g_cursor_x = (float)loc.x;
     g_cursor_y = (float)loc.y;
 

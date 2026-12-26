@@ -6,6 +6,17 @@ export interface RecordingSummary {
   started_ms: number;
   brush: string;
   stroke_count: number;
+  /** Folder size in bytes. */
+  bytes: number;
+  /** Set when the take stopped itself at the 5 minute or 20 MB limit. */
+  notice: string | null;
+}
+
+/** Human-readable size, e.g. "840 KB". */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const brushRecordApi = {
