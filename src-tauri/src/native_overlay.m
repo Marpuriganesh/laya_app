@@ -156,6 +156,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
 
     float pressure = (float)[event pressure];
+    rust_record_pen_event(0, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
     if (!isTablet && pressure <= 0.001f) {
         pressure = 1.0f;
     }
@@ -192,6 +193,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
 
     float pressure = (float)[event pressure];
+    rust_record_pen_event(1, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
     if (!isTablet && pressure <= 0.001f) {
         pressure = 1.0f;
     }
@@ -220,6 +222,8 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
 
 - (void)handleMouseUp:(NSEvent *)event {
     NSPoint loc = [event locationInWindow];
+    NSPoint upPoint = [self canvasPointFromWindowPoint:loc];
+    rust_record_pen_event(2, (float)upPoint.x, (float)upPoint.y, (float)[event pressure], (float)[event tilt].x, (float)[event tilt].y, [event timestamp]);
     g_cursor_x = (float)loc.x;
     g_cursor_y = (float)loc.y;
 

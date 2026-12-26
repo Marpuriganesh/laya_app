@@ -78,14 +78,26 @@ pub fn paint(brush: &LoadedBrush, stroke: &StrokeFile) -> PaintOutcome {
     if brush.engine_supported {
         let lut = stroke.pressure_curve.as_ref().map(|points| curve_lut(points));
         let mut engine = PixelBrushEngine::new(configure(brush.config.clone(), stroke));
-        engine.set_stroke_seed(stroke.seed);
-        engine.enable_dab_log();
-        let mut run = Run { engine: &mut engine, stack: &mut stack, lut, outcome: &mut outcome };
-        run.paint_stroke(stroke);
-        engine.disable_dab_log();
+        paint_stroke_into(&mut engine, &mut stack, lut, stroke, &mut outcome);
     }
     outcome.pixels = stack.get_display_pixels().to_vec();
     outcome
+}
+
+/// Runs one stroke (begin, paint per event, finish) on an existing engine and stack, with the
+/// seed and dab log handled here. `lut` is applied to each input pressure, as the native overlay does.
+pub fn paint_stroke_into(
+    engine: &mut PixelBrushEngine,
+    stack: &mut CompositeStack,
+    lut: Option<[f32; 256]>,
+    stroke: &StrokeFile,
+    outcome: &mut PaintOutcome,
+) {
+    engine.set_stroke_seed(stroke.seed);
+    engine.enable_dab_log();
+    let mut run = Run { engine, stack, lut, outcome };
+    run.paint_stroke(stroke);
+    run.engine.disable_dab_log();
 }
 
 /// Mutable state for one run. `lut` is the pressure curve, applied once here as `native_overlay.m` does.

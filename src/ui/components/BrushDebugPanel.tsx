@@ -26,6 +26,7 @@ import { FloatingWindowPanel } from "@/ui/components/FloatingWindowPanel";
 import { globalBrushTelemetryStore } from "@/engine/telemetry/brush_telemetry_store";
 import type { PointerTelemetry } from "@/types/telemetry";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
+import { BrushRecordControls } from "@/ui/components/BrushRecordControls";
 
 export interface BrushDebugPanelProps {
   isOpen: boolean;
@@ -386,6 +387,8 @@ export const BrushDebugPanel: FC<BrushDebugPanelProps> = ({ isOpen, onClose }) =
         onPointerDown={(e) => e.stopPropagation()}
         className="flex flex-col p-3 gap-3 overflow-y-auto max-h-[520px] select-none text-xs font-sans"
       >
+        <BrushRecordControls />
+
         {/* Source & Rate Status Banner */}
         <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-white/5">
           <div className="flex items-center gap-1.5">

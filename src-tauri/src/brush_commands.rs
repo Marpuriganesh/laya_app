@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sketch_core::{
     parse_gbr, parse_pat, BrushConfig, BrushTipType, ColorBlendMode, CompositeStack,
     PatternData, PatternRegistry, PixelBrushEngine, PredefinedTipData, StrokeEvent,
@@ -44,7 +45,7 @@ impl Default for BrushEngineState {
 }
 
 // Global reference for native Cocoa C FFI callbacks
-static GLOBAL_SESSION: Mutex<Option<BrushSession>> = Mutex::new(None);
+pub(crate) static GLOBAL_SESSION: Mutex<Option<BrushSession>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StrokeTelemetryDto {
@@ -1138,6 +1139,10 @@ pub async fn rust_brush_set_dynamics_mapping(
     max_output: f32,
     lut: Vec<f32>,
 ) -> Result<(), String> {
+    crate::brush_record::note_dynamics(json!({
+        "op": "mapping", "param": param, "enabled": enabled, "sensor": sensor,
+        "min_output": min_output, "max_output": max_output, "lut": lut,
+    }));
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         let sensor_type = sketch_core::brush::SensorType::from_str(&sensor);
@@ -1173,6 +1178,7 @@ pub async fn rust_brush_set_dynamics_calculation_mode(
     param: String,
     mode: String,
 ) -> Result<(), String> {
+    crate::brush_record::note_dynamics(json!({ "op": "calc_mode", "param": param, "mode": mode }));
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         let calc_mode = sketch_core::brush::DynamicsCalculationMode::from_str(&mode);
@@ -1183,6 +1189,7 @@ pub async fn rust_brush_set_dynamics_calculation_mode(
 
 #[tauri::command]
 pub async fn rust_brush_clear_dynamics() -> Result<(), String> {
+    crate::brush_record::note_dynamics(json!({ "op": "clear" }));
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.engine.config.dynamics.clear();
@@ -1245,6 +1252,7 @@ pub async fn rust_brush_load_preset(app: tauri::AppHandle, preset_id: String) ->
     if loaded.config.is_erase {
         loaded.config.blend_mode = ColorBlendMode::Erase;
     }
+    crate::brush_record::note_preset(presets_dir.join(&preset_id).display().to_string());
     let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored);
     if loaded.engine_supported {
         install_engine_config(loaded.config)?;

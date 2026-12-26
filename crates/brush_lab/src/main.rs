@@ -5,6 +5,8 @@
 
 mod args;
 mod paint;
+mod recording;
+mod replay;
 mod report;
 mod stroke_file;
 
@@ -34,6 +36,10 @@ fn main() -> ExitCode {
 
 /// Runs one brush on one stroke and returns the stdout summary.
 fn run<I: IntoIterator<Item = String>>(raw_args: I) -> Result<String, String> {
+    let raw_args: Vec<String> = raw_args.into_iter().collect();
+    if raw_args.first().map(String::as_str) == Some("--replay") {
+        return replay::run(&raw_args[1..]);
+    }
     let args = parse_args(raw_args)?;
     let stroke = read_stroke(&args)?;
     let base = BrushConfig::native_app_default();

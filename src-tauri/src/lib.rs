@@ -1,6 +1,7 @@
 use tauri::Manager;
 
 pub mod brush_commands;
+pub mod brush_record;
 pub mod brush_library;
 pub mod brush_preview;
 pub mod preset_apply;
@@ -158,6 +159,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            brush_record::rust_record_start,
+            brush_record::rust_record_stop,
+            brush_record::rust_record_status,
+            brush_record::rust_record_list,
+            brush_record::rust_record_delete,
             detach_panel,
             set_always_on_top,
             close_window,

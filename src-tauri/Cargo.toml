@@ -25,3 +25,4 @@ log = "0.4"
 tauri = { version = "2.12.4", features = [] }
 sketch_core = { path = "../crates/sketch_core" }
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
+png = "0.18"
