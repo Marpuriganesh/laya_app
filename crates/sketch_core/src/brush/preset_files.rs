@@ -93,6 +93,7 @@ mod tests {
     use super::*;
     use crate::brush::kpp::Tip;
     use crate::brush::tip::BrushTipType;
+    use crate::brush::BrushConfig;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -219,5 +220,20 @@ mod tests {
         assert_eq!(safe_asset_name("a/"), None);
         assert_eq!(safe_asset_name("..\\..\\x"), Some("x"));
         assert_eq!(safe_asset_name("dir/tip.gbr"), Some("tip.gbr"));
+    }
+
+    const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_2b_pencil.kpp");
+    const OIL_BRISTLE: &[u8] = include_bytes!("../../../../resources/presets/sketch_v2_oil_bristle.png");
+
+    #[test]
+    fn bundled_pencil_finds_its_tip_after_import_layout() {
+        // Krita's SK2-02 names `oil_bristle.png`. Import stores bundle tips flat in the brushes folder.
+        let scratch = Scratch::new();
+        fs::write(scratch.path("pencil.kpp"), SKETCH_2B_PENCIL).unwrap();
+        fs::write(scratch.path("brushes").join("oil_bristle.png"), OIL_BRISTLE).unwrap();
+        let loaded = load_brush_from_files(&scratch.path("pencil.kpp"), &scratch.path("brushes"), &scratch.path("patterns"), &BrushConfig::default())
+            .unwrap();
+        assert!(matches!(loaded.config.tip_type, BrushTipType::Predefined { .. }), "tip fell back: {:?}", loaded.ignored);
+        assert!(loaded.ignored.iter().all(|line| !line.contains("tip")), "{:?}", loaded.ignored);
     }
 }
