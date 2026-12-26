@@ -350,6 +350,7 @@ mod tests {
             paintop_id: "paintbrush".into(),
             tip,
             airbrush: false,
+            erase: false,
             scatter_axis_x: true,
             scatter_axis_y: true,
             options: Vec::new(),
