@@ -2,6 +2,9 @@ use super::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::stroke::StrokeEvent;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+/// Krita default `maxAllowedSpeedValue` (30 px/ms) in window points per second.
+pub const KRITA_MAX_SPEED_PX_PER_SEC: f32 = 30_000.0;
+
 /// The physical or synthetic sensor feeding brush modulation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensorType {
@@ -164,8 +167,9 @@ impl SensorDynamicsMapping {
                 ((event.tilt_azimuth() + PI) / TAU).clamp(0.0, 1.0)
             }
             SensorType::Velocity => {
-                // Map 0 to 2500 px/sec to [0.0, 1.0]
-                (velocity_px_sec / 2500.0).clamp(0.0, 1.0)
+                // Krita: speed / maxAllowedSpeedValue, clamped to 1. The default max is 30 px/ms (kis_painting_information_builder.cpp:49,
+                // :137), which is 30000 px/s in our units.
+                (velocity_px_sec / KRITA_MAX_SPEED_PX_PER_SEC).clamp(0.0, 1.0)
             }
             SensorType::Distance => (distance_px / 500.0).fract(),
             SensorType::Random => fuzzy.per_dab_unit(stream),
@@ -549,8 +553,8 @@ mod tests {
     fn test_sensor_dynamics_velocity() {
         let mapping = SensorDynamicsMapping::new(SensorType::Velocity, 0.2, 1.0);
         let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
-        // Half max velocity (1250 / 2500 = 0.5)
-        let out = mapping.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
+        // Half max velocity (15000 / 30000 = 0.5)
+        let out = mapping.evaluate(&event, 15000.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out - 0.6).abs() < 0.05);
     }
 
@@ -617,15 +621,15 @@ mod tests {
         prop.set_sensor_mapping(velocity_map);
 
         let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
-        // Pressure 1.0 -> 1.0; Velocity 1250 (0.5) -> 0.75
+        // Pressure 1.0 -> 1.0; Velocity 15000 (0.5) -> 0.75
         // Multiply: 1.0 * 0.75 = 0.75
         prop.calculation_mode = DynamicsCalculationMode::Multiply;
-        let mult = prop.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
+        let mult = prop.evaluate(&event, 15000.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((mult - 0.75).abs() < 0.05);
 
         // Add: (1.0 + 0.75).min(1.0) = 1.0
         prop.calculation_mode = DynamicsCalculationMode::Add;
-        let add = prop.evaluate(&event, 1250.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
+        let add = prop.evaluate(&event, 15000.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((add - 1.0).abs() < 0.01);
     }
 
@@ -781,7 +785,7 @@ mod tests {
         add.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
         add.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Velocity, 0.0, 1.0));
         let sum_event = StrokeEvent::new(0.0, 0.0, 0.8, 0.0);
-        let parts = add.parts(&sum_event, 2000.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size);
+        let parts = add.parts(&sum_event, 24000.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size);
         assert!((parts.scaling - 1.6).abs() < 1e-5);
     }
 
@@ -791,6 +795,6 @@ mod tests {
         prop.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
         prop.set_sensor_mapping(SensorDynamicsMapping::new(SensorType::Velocity, 0.0, 1.0));
         let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
-        assert_eq!(prop.evaluate(&event, 2500.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
+        assert_eq!(prop.evaluate(&event, 30000.0, 0.0, 0.0, 0.0, fuzzy_at(0), FuzzyStream::Size), 1.0);
     }
 }

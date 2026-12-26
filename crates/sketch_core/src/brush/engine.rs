@@ -6,6 +6,7 @@ use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::brush::rasterizer::MaskRasterizer;
 use crate::brush::rect::Rect;
 use crate::brush::wash::WashStroke;
+use crate::brush::speed_smoother::KritaSpeedSmoother;
 
 /// Krita `checkSizeTooSmall` (kis_paintop_utils.h): dabs under 0.01 px are not painted. Sizes are
 /// not floored at 1 px, so sub-pixel dabs keep their size.
@@ -52,6 +53,11 @@ fn push_dab_record(log: &mut Vec<DabRecord>, record: DabRecord) {
 
 /// Orchestrates stroke stepping along midpoint quadratic Bézier splines,
 /// analytical dab mask generation, and canvas blitting.
+/// Canvas point in window points (the unit Krita speed uses): canvas pixels divided by canvas pixels per window point.
+fn window_point(event: StrokeEvent, canvas_px_per_point: f32) -> (f64, f64) {
+    ((event.x / canvas_px_per_point) as f64, (event.y / canvas_px_per_point) as f64)
+}
+
 #[derive(Debug, Clone)]
 pub struct PixelBrushEngine {
     pub config: BrushConfig,
@@ -67,6 +73,8 @@ pub struct PixelBrushEngine {
     /// Canvas pixels per window point under the current view. Velocity is measured in window points, so
     /// the size and velocity sensors do not depend on zoom (Krita measures speed in view pixels).
     pub canvas_px_per_point: f32,
+    /// Krita-style speed estimate (window points per second). Fed by every raw event.
+    pub speed_smoother: KritaSpeedSmoother,
     pub total_distance: f32,
     pub current_stroke_direction: f32,
     pub initial_stroke_direction: f32,
@@ -98,6 +106,7 @@ impl PixelBrushEngine {
             active_vector_events: Vec::with_capacity(512),
             current_velocity: 0.0,
             canvas_px_per_point: 1.0,
+            speed_smoother: KritaSpeedSmoother::new(),
             total_distance: 0.0,
             current_stroke_direction: 0.0,
             initial_stroke_direction: 0.0,
@@ -172,6 +181,9 @@ impl PixelBrushEngine {
         dab_counter.set(0);
 
         self.current_velocity = 0.0;
+        self.speed_smoother.clear();
+        let start_window_point = window_point(start_event, self.canvas_px_per_point);
+        self.speed_smoother.next_speed(start_window_point, start_event.time as f64);
         self.total_distance = 0.0;
         self.current_stroke_direction = 0.0;
         self.initial_stroke_direction = 0.0;
@@ -192,8 +204,10 @@ impl PixelBrushEngine {
     /// Paints from the current stroke trajectory to `next_event` using continuous
     /// Midpoint Quadratic Bézier Spline interpolation (C¹ smooth tangent continuity).
     pub fn paint_to(&mut self, next_event: StrokeEvent, canvas: &mut impl PixelSurface) -> Option<Rect> {
-        let (velocity, dist_step) = if let Some(p) = self.prev_raw_event {
-            let dt = (next_event.time - p.time).max(0.001);
+        // Speed in window points per second, Krita-smoothed. Window points keep it independent of zoom.
+        let next_window_point = window_point(next_event, self.canvas_px_per_point);
+        let velocity = self.speed_smoother.next_speed(next_window_point, next_event.time as f64) as f32;
+        let dist_step = if let Some(p) = self.prev_raw_event {
             let dist = ((next_event.x - p.x).powi(2) + (next_event.y - p.y).powi(2)).sqrt();
             if dist > 0.01 {
                 let dir = (next_event.y - p.y).atan2(next_event.x - p.x);
@@ -203,11 +217,9 @@ impl PixelBrushEngine {
                     self.has_initial_direction = true;
                 }
             }
-            // Velocity in window points per second: canvas distance divided by the zoom, so a fixed hand speed
-            // gives the same velocity at every zoom level.
-            ((dist / self.canvas_px_per_point / dt).min(5000.0), dist)
+            dist
         } else {
-            (0.0, 0.0)
+            0.0
         };
         self.current_velocity = velocity;
         self.total_distance += dist_step;

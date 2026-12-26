@@ -142,8 +142,8 @@ export const BrushDebugPanel: FC<BrushDebugPanelProps> = ({ isOpen, onClose }) =
       ctx.lineWidth = 1.5;
       ctx.lineJoin = "round";
 
-      // Normalize speed: max clamp at 3000 px/s for scale
-      const MAX_SPEED = 3000;
+      // Normalize speed: Krita max 30 px/ms = 30000 px/s (matches sketch_core KRITA_MAX_SPEED_PX_PER_SEC)
+      const MAX_SPEED = 30000;
       for (let i = 0; i < samples.length; i++) {
         const x = i * stepX;
         const normSpeed = Math.min(1.0, samples[i].speed / MAX_SPEED);
@@ -486,11 +486,11 @@ export const BrushDebugPanel: FC<BrushDebugPanelProps> = ({ isOpen, onClose }) =
               </span>
             </div>
 
-            {/* Velocity Level Bar (Clamped at 2500 px/s) */}
+            {/* Velocity Level Bar (Krita max 30000 px/s) */}
             <div className="w-full h-2 rounded-full bg-zinc-200 dark:bg-zinc-700/60 overflow-hidden">
               <div
                 className="h-full bg-emerald-500 transition-all duration-75"
-                style={{ width: `${Math.min(100, (telemetry.speed / 2500) * 100)}%` }}
+                style={{ width: `${Math.min(100, (telemetry.speed / 30000) * 100)}%` }}
               />
             </div>
 

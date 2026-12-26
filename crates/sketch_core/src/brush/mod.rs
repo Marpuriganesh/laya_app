@@ -30,6 +30,7 @@ pub mod preset_load;
 pub mod rasterizer;
 pub mod rect;
 pub mod scatter;
+pub mod speed_smoother;
 pub mod resource;
 pub mod texture;
 pub mod tail_preview;
