@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
+use crate::brush::pixel_surface::PixelSurface;
 use crate::brush::rect::Rect;
 
 /// Contiguous 1D RGBA8 pixel buffer with row stride.
@@ -161,6 +162,30 @@ impl CanvasView {
         }
 
         Some(out)
+    }
+}
+
+impl PixelSurface for CanvasView {
+    fn surface_width(&self) -> u32 {
+        self.width
+    }
+
+    fn surface_height(&self) -> u32 {
+        self.height
+    }
+
+    #[inline]
+    fn read_pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let idx = (y as usize * self.stride) + (x as usize * 4);
+        let mut pixel = [0u8; 4];
+        pixel.copy_from_slice(&self.buffer[idx..idx + 4]);
+        pixel
+    }
+
+    #[inline]
+    fn write_pixel(&mut self, x: u32, y: u32, color: [u8; 4]) {
+        let idx = (y as usize * self.stride) + (x as usize * 4);
+        self.buffer[idx..idx + 4].copy_from_slice(&color);
     }
 }
 

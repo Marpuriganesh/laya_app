@@ -13,7 +13,7 @@
 //! path (`KoCompositeOpAlphaDarken.h`) is simplified to "move toward the cap by the dab alpha".
 
 use crate::brush::blend::composite_pixel;
-use crate::brush::canvas::CanvasView;
+use crate::brush::pixel_surface::PixelSurface;
 use crate::brush::rect::Rect;
 use crate::brush::ColorBlendMode;
 
@@ -63,12 +63,12 @@ impl WashStroke {
 
     /// Makes the buffers cover `wanted` (already clipped to the canvas). Grows with a margin of half the
     /// new size, so a stroke that keeps going reallocates only a few times, not once per dab.
-    fn cover(&mut self, canvas: &CanvasView, wanted: Rect) {
+    fn cover(&mut self, canvas: &impl PixelSurface, wanted: Rect) {
         if self.bounds.w > 0 && self.contains(&wanted) {
             return;
         }
         let union = if self.bounds.w > 0 { self.bounds.expand_to_include(Some(&wanted)) } else { wanted };
-        let grown = pad_and_clip(union, canvas.width as i32, canvas.height as i32);
+        let grown = pad_and_clip(union, canvas.surface_width() as i32, canvas.surface_height() as i32);
         let mut next = WashStroke {
             bounds: grown,
             original: vec![[0; 4]; (grown.w * grown.h) as usize],
@@ -76,10 +76,8 @@ impl WashStroke {
         };
         for y in grown.y..grown.y + grown.h {
             for x in grown.x..grown.x + grown.w {
-                let canvas_index = (y as usize * canvas.width as usize + x as usize) * 4;
-                let pixel = [canvas.buffer[canvas_index], canvas.buffer[canvas_index + 1], canvas.buffer[canvas_index + 2], canvas.buffer[canvas_index + 3]];
                 let next_index = next.index(x, y);
-                next.original[next_index] = pixel;
+                next.original[next_index] = canvas.read_pixel(x as u32, y as u32);
             }
         }
         // Pixels already covered: the canvas holds stroke output there, so take the saved originals.
@@ -107,7 +105,7 @@ impl WashStroke {
     #[allow(clippy::too_many_arguments)]
     pub fn blit_dab(
         &mut self,
-        canvas: &mut CanvasView,
+        canvas: &mut impl PixelSurface,
         dab_mask: &[u8],
         dab_w: usize,
         dab_h: usize,
@@ -119,7 +117,7 @@ impl WashStroke {
         mode: ColorBlendMode,
         alpha_locked: bool,
     ) -> Option<Rect> {
-        let clipped = clip_to_canvas(&Rect::new(dest_x, dest_y, dab_w as i32, dab_h as i32), canvas.width as i32, canvas.height as i32)?;
+        let clipped = clip_to_canvas(&Rect::new(dest_x, dest_y, dab_w as i32, dab_h as i32), canvas.surface_width() as i32, canvas.surface_height() as i32)?;
         self.cover(canvas, clipped);
         let cap = stroke_opacity.clamp(0.0, 1.0);
         for y in clipped.y..clipped.y + clipped.h {
@@ -133,8 +131,7 @@ impl WashStroke {
                 let coverage = accumulate_coverage(self.coverage[index], step, cap);
                 self.coverage[index] = coverage;
                 let out = wash_pixel(self.original[index], color, coverage, mode, alpha_locked);
-                let canvas_index = (y as usize * canvas.width as usize + x as usize) * 4;
-                canvas.buffer[canvas_index..canvas_index + 4].copy_from_slice(&out);
+                canvas.write_pixel(x as u32, y as u32, out);
             }
         }
         Some(clipped)
@@ -180,6 +177,7 @@ fn clip_to_canvas(rect: &Rect, width: i32, height: i32) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brush::canvas::CanvasView;
 
     fn white_canvas(size: u32) -> CanvasView {
         CanvasView::with_color(size, size, [255, 255, 255, 255])

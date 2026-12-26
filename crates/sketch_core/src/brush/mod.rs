@@ -22,6 +22,7 @@ pub mod krita_gauss_mask;
 pub mod krita_mask;
 pub mod krita_pixel;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pixel_surface;
 pub mod preset_files;
 pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]

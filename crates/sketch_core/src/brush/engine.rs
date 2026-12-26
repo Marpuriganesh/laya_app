@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use crate::brush::blitter::CanvasBlitter;
-use crate::brush::canvas::CanvasView;
+use crate::brush::pixel_surface::PixelSurface;
 use crate::brush::config::BrushConfig;
 use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::brush::rasterizer::MaskRasterizer;
@@ -153,7 +153,7 @@ impl PixelBrushEngine {
     pub fn begin_stroke(
         &mut self,
         start_event: StrokeEvent,
-        canvas: &mut CanvasView,
+        canvas: &mut impl PixelSurface,
     ) -> Option<Rect> {
         let mut dirty: Option<Rect> = None;
         let config = &self.config;
@@ -188,7 +188,7 @@ impl PixelBrushEngine {
 
     /// Paints from the current stroke trajectory to `next_event` using continuous
     /// Midpoint Quadratic Bézier Spline interpolation (C¹ smooth tangent continuity).
-    pub fn paint_to(&mut self, next_event: StrokeEvent, canvas: &mut CanvasView) -> Option<Rect> {
+    pub fn paint_to(&mut self, next_event: StrokeEvent, canvas: &mut impl PixelSurface) -> Option<Rect> {
         let (velocity, dist_step) = if let Some(p) = self.prev_raw_event {
             let dt = (next_event.time - p.time).max(0.001);
             let dist = ((next_event.x - p.x).powi(2) + (next_event.y - p.y).powi(2)).sqrt();
@@ -256,7 +256,7 @@ impl PixelBrushEngine {
     pub fn paint_coalesced_events(
         &mut self,
         events: &[StrokeEvent],
-        canvas: &mut CanvasView,
+        canvas: &mut impl PixelSurface,
     ) -> Option<Rect> {
         let mut combined_dirty: Option<Rect> = None;
 
@@ -274,7 +274,7 @@ impl PixelBrushEngine {
 
     /// Finishes the stroke by stamping the final segment from the last midpoint to the final event.
     /// Resets smoothing filter state and cleanly completes the trajectory without artificial snap artifacts.
-    pub fn finish_stroke(&mut self, canvas: &mut CanvasView) -> Option<Rect> {
+    pub fn finish_stroke(&mut self, canvas: &mut impl PixelSurface) -> Option<Rect> {
         let mut dirty_rect: Option<Rect> = None;
         let config = &self.config;
         let tip_rasterizer = &self.tip_rasterizer;
@@ -548,7 +548,7 @@ impl PixelBrushEngine {
     }
 
     /// Paints a single circular dab at the given event coordinates.
-    pub fn paint_dab_at(&mut self, event: StrokeEvent, canvas: &mut CanvasView) -> Option<Rect> {
+    pub fn paint_dab_at(&mut self, event: StrokeEvent, canvas: &mut impl PixelSurface) -> Option<Rect> {
         let alpha_locked = self.alpha_locked;
         let fuzzy = Self::take_fuzzy(self.stroke_seed, &self.dab_counter);
         Self::paint_dab_impl(
@@ -577,7 +577,7 @@ impl PixelBrushEngine {
         blitter: &CanvasBlitter,
         scratch_mask: &mut Vec<u8>,
         wash: &mut WashStroke,
-        canvas: &mut CanvasView,
+        canvas: &mut impl PixelSurface,
         velocity_px_sec: f32,
         distance_px: f32,
         stroke_direction_rad: f32,
@@ -748,6 +748,7 @@ impl PixelBrushEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brush::canvas::CanvasView;
     use crate::brush::config::BrushConfig;
     use crate::brush::tip::BrushTipType;
     use crate::brush::dynamics::SensorType;

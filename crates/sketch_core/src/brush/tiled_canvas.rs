@@ -5,6 +5,7 @@
 //! whose color differs from the default, so empty canvas costs no pixel memory.
 
 use crate::brush::canvas::CanvasView;
+use crate::brush::pixel_surface::PixelSurface;
 
 /// Tile edge length in pixels (Krita uses 64x64 tiles).
 pub const TILE_SIZE: u32 = 64;
@@ -116,6 +117,24 @@ impl TiledCanvas {
         let tile_x = x / TILE_SIZE;
         let tile_y = y / TILE_SIZE;
         (tile_y as usize) * (self.tiles_x as usize) + (tile_x as usize)
+    }
+}
+
+impl PixelSurface for TiledCanvas {
+    fn surface_width(&self) -> u32 {
+        self.width
+    }
+
+    fn surface_height(&self) -> u32 {
+        self.height
+    }
+
+    fn read_pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        self.get_pixel(x, y).unwrap_or(DEFAULT_PIXEL)
+    }
+
+    fn write_pixel(&mut self, x: u32, y: u32, color: [u8; 4]) {
+        self.set_pixel(x, y, color);
     }
 }
 
