@@ -2,6 +2,19 @@
 
 Last updated: 2026-12-26.
 
+## Start here next session
+1. Brush Studio is not built from the loaded .kpp brush. Two sources of truth: TS preset listing vs Rust engine.
+   Tip shape shows "auto" for image tips; textures and many Krita settings are missing or not reflected.
+   Plan: Studio reads ALL settings for a kpp from a Rust DTO of the loaded file, writes edits back only through Rust,
+   and shows Krita's names (Texture, not Grain).
+2. Stabilizer UI: replace the controls with one dropdown: Off / Moving average / Pull string (exclusive modes).
+   Moving average window (~1050 ms) shrinks loops badly; lift-off catch-up draws straight spikes
+   (recording `test-brushes/_recordings/1798300666358`). Lower range and default; review release tail against Krita.
+   Saved-as-new brush may lack the stabilizer: verify.
+3. Cursor sometimes differs or disappears. Not investigated.
+4. Canvas: tiles were removed (6e4adde). Proper fix: one Metal texture with dirty-rect updates. Verify on screen.
+5. Verify every UI fix by clicking in the running app, not only with unit tests.
+
 ## Fixed today
 - Erase presets (`CompositeOp=erase`) load as the Erase blend: the eraser removes paint.
 - Brush Studio Dynamics section no longer goes blank for presets with partial sensors.
