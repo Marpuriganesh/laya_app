@@ -39,7 +39,9 @@ pub struct Tip {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TipShape {
     /// Krita `auto_brush`. `hfade`/`vfade` are 1 for a hard edge (`softness = 1 - fade`).
-    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32 },
+    /// `mask_id` is the `MaskGenerator` id (`default` = circle, `gauss`, or another Krita shape).
+    /// `antialias` is `antialiasEdges`.
+    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32, mask_id: String, antialias: bool },
     /// A bitmap tip file. Size is `scale * tip width`.
     Predefined { brush_type: String, filename: String, scale: f32 },
 }

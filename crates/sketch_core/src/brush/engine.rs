@@ -6,9 +6,14 @@ use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::brush::rasterizer::MaskRasterizer;
 use crate::brush::rect::Rect;
 use crate::brush::wash::WashStroke;
+
+/// Krita `checkSizeTooSmall` (kis_paintop_utils.h): dabs under 0.01 px are not painted. Sizes are
+/// not floored at 1 px, so sub-pixel dabs keep their size.
+const MIN_DAB_DIAMETER_PX: f32 = 0.01;
 use crate::brush::PaintingMode;
 use crate::composite::{CompositeStack, EditTarget};
 use crate::stroke::event::StrokeEvent;
+use crate::stroke::trajectory::MIN_DAB_SPACING_PX;
 use crate::stroke::moving_average::MovingAverageStabilizer;
 use crate::stroke::pull_string::PullStringStabilizer;
 use crate::stroke::trajectory::StrokeTrajectory;
@@ -477,7 +482,7 @@ impl PixelBrushEngine {
     ) -> f32 {
         if config.dynamics.size.is_active() {
             let out = config.dynamics.size.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Size);
-            (config.diameter * out).max(1.0)
+            (config.diameter * out).max(MIN_DAB_DIAMETER_PX)
         } else if config.size_by_pressure {
             let mapped = event.pressure;
             config.diameter * mapped.max(0.05)
@@ -519,7 +524,8 @@ impl PixelBrushEngine {
         } else {
             config.spacing
         };
-        (base_diameter * spacing_factor).max(1.0)
+        // Krita `MIN_DISTANCE_SPACING`: spacing never drops below half a pixel.
+        (base_diameter * spacing_factor).max(MIN_DAB_SPACING_PX)
     }
 
     /// Paints a single circular dab at the given event coordinates.
@@ -607,6 +613,7 @@ impl PixelBrushEngine {
                     sub_x,
                     sub_y,
                     config.antialias,
+                    config.auto_mask,
                     scratch_mask,
                 )
             }
@@ -725,6 +732,7 @@ mod tests {
     use crate::brush::config::BrushConfig;
     use crate::brush::tip::BrushTipType;
     use crate::brush::dynamics::SensorType;
+    use crate::brush::fuzzy::FuzzyDab;
 
     /// Stamps one dab at the canvas center with a flat, hard, non-pressure ellipse tip.
     /// Returns the red channel of the center pixel offset by `(dx, dy)` (255 = untouched white).
@@ -744,6 +752,18 @@ mod tests {
         let x = (32 + dx) as u32;
         let y = (32 + dy) as u32;
         canvas.get_pixel(x, y).expect("probe inside canvas")[0]
+    }
+
+    #[test]
+    fn test_step_distance_floors_at_half_a_pixel_like_krita() {
+        // Diameter 0.2 px with spacing 0.1 would step 0.02 px. Krita's MIN_DISTANCE_SPACING is 0.5 px.
+        let event = StrokeEvent::new(0.0, 0.0, 1.0, 0.0);
+        let tiny = BrushConfig { diameter: 0.2, spacing: 0.1, size_by_pressure: false, ..BrushConfig::default() };
+        let step = PixelBrushEngine::compute_step_distance_impl(&event, &tiny, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(1, 0));
+        assert_eq!(step, 0.5);
+        // Above the floor the step is unchanged: 10 px * 0.1 = 1 px.
+        let large = BrushConfig { diameter: 10.0, spacing: 0.1, size_by_pressure: false, ..BrushConfig::default() };
+        assert_eq!(PixelBrushEngine::compute_step_distance_impl(&event, &large, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(1, 0)), 1.0);
     }
 
     #[test]
@@ -851,8 +871,8 @@ mod tests {
         let b = fuzzy_stroke_diameters(SensorType::Fuzzy, 8);
         assert_ne!(a, b, "different seeds give different strokes");
         for diameter in a.iter().chain(b.iter()) {
-            // Krita size factor is 0.5 * (1 + fuzzy) in [0, 1], and the engine keeps at least 1 px.
-            assert!(diameter.is_finite() && *diameter >= 1.0 - 1e-4 && *diameter <= 10.0 + 1e-4, "{diameter}");
+            // Krita size factor is 0.5 * (1 + fuzzy) in [0, 1]; the engine floors at Krita's 0.01 px, not 1 px.
+            assert!(diameter.is_finite() && *diameter >= MIN_DAB_DIAMETER_PX && *diameter <= 10.0 + 1e-4, "{diameter}");
         }
         let distinct = a.iter().filter(|d| (**d - a[0]).abs() > 1e-3).count();
         assert!(distinct > a.len() / 2, "per-dab fuzzy varies the size of most dabs");

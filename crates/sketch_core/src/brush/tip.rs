@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::krita_mask::KritaCircleMask;
+use super::krita_mask::{AutoMask, AutoMaskShape};
 
 /// Represents the type and geometry configuration of a brush tip.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,9 +146,10 @@ impl BrushTipRasterizer {
         Self
     }
 
-    /// Renders an AutoBrush circular or elliptical tip matching Krita's `KisCircleMaskGenerator`.
+    /// Renders an AutoBrush circular or elliptical tip matching Krita's `KisCircleMaskGenerator`
+    /// (or `KisGaussCircleMaskGenerator` when `mask_shape` is `Gauss`).
     ///
-    /// The falloff, anti-aliasing and supersampling live in `krita_mask::KritaCircleMask`.
+    /// The falloff, anti-aliasing and supersampling live in `krita_mask::AutoMask`.
     /// Coordinates are rotated into brush space there as
     ///   x_r = dx * cos(θ) + dy * sin(θ)
     ///   y_r = -dx * sin(θ) + dy * cos(θ)
@@ -162,6 +163,7 @@ impl BrushTipRasterizer {
         sub_x: f32,
         sub_y: f32,
         antialias: bool,
+        mask_shape: AutoMaskShape,
         out_mask: &mut Vec<u8>,
     ) -> (usize, usize) {
         let size = (radius * 2.0).ceil() as usize + 2;
@@ -170,7 +172,7 @@ impl BrushTipRasterizer {
             out_mask.resize(total_pixels, 0);
         }
 
-        let mask = KritaCircleMask::new(radius, aspect_ratio, angle_rad, softness, antialias);
+        let mask = AutoMask::new(mask_shape, radius, aspect_ratio, angle_rad, softness, antialias);
 
         for y in 0..size {
             let dy = (y as f32 + 0.5) - sub_y;
@@ -318,11 +320,60 @@ mod tests {
     fn test_render_auto_brush_circle() {
         let rasterizer = BrushTipRasterizer::new();
         let mut mask = Vec::new();
-        let (w, h) = rasterizer.render_auto_brush(10.0, 1.0, 0.0, 0.5, 10.0, 10.0, true, &mut mask);
+        let (w, h) = rasterizer.render_auto_brush(10.0, 1.0, 0.0, 0.5, 10.0, 10.0, true, Default::default(), &mut mask);
         assert_eq!(w, h);
         // Center pixel must be opaque
         let center = 10 * w + 10;
         assert_eq!(mask[center], 255);
+    }
+
+    /// Alpha-weighted centre of a rendered mask, in mask pixel coordinates (pixel `x` has its centre at `x + 0.5`).
+    fn mask_centroid(mask: &[u8], width: usize) -> (f32, f32) {
+        let (mut weight, mut sum_x, mut sum_y) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for (index, &alpha) in mask.iter().enumerate() {
+            let (x, y) = ((index % width) as f32 + 0.5, (index / width) as f32 + 0.5);
+            weight += alpha as f32;
+            sum_x += alpha as f32 * x;
+            sum_y += alpha as f32 * y;
+        }
+        (sum_x / weight, sum_y / weight)
+    }
+
+    #[test]
+    fn test_subpixel_dab_is_centred_on_the_event_without_antialias() {
+        // Krita splits the coordinate into a whole pixel plus a fraction and puts the ellipse centre on the event.
+        let rasterizer = BrushTipRasterizer::new();
+        let mut mask = Vec::new();
+        // Radius 6 so the discrete disc's centroid is accurate to well under 0.05 px.
+        let (w, _) = rasterizer.render_auto_brush(6.0, 1.0, 0.0, 0.5, 6.3, 7.6, false, Default::default(), &mut mask);
+        let (cx, cy) = mask_centroid(&mask, w);
+        assert!((cx - 6.3).abs() < 0.05, "centroid x {cx}");
+        assert!((cy - 7.6).abs() < 0.05, "centroid y {cy}");
+    }
+
+    #[test]
+    fn test_antialiased_small_dab_keeps_krita_sample_offset() {
+        // Radius 2 with AA uses a 3x3 grid at offsets s/3 (Krita scalar applicator), so the
+        // coverage centre sits 1/3 px up-left of the event. This pins that Krita quirk.
+        let rasterizer = BrushTipRasterizer::new();
+        let mut mask = Vec::new();
+        let (w, _) = rasterizer.render_auto_brush(2.0, 1.0, 0.0, 0.5, 3.3, 4.6, true, Default::default(), &mut mask);
+        let (cx, cy) = mask_centroid(&mask, w);
+        assert!((cx - (3.3 - 1.0 / 3.0)).abs() < 0.05, "centroid x {cx}");
+        assert!((cy - (4.6 - 1.0 / 3.0)).abs() < 0.05, "centroid y {cy}");
+    }
+
+    #[test]
+    fn test_gauss_tip_renders_a_different_mask_than_circle() {
+        let rasterizer = BrushTipRasterizer::new();
+        let (mut circle, mut gauss) = (Vec::new(), Vec::new());
+        rasterizer.render_auto_brush(8.0, 1.0, 0.0, 0.5, 9.0, 9.0, true, AutoMaskShape::Circle, &mut circle);
+        rasterizer.render_auto_brush(8.0, 1.0, 0.0, 0.5, 9.0, 9.0, true, AutoMaskShape::Gauss, &mut gauss);
+        assert_ne!(circle, gauss);
+        // Gauss is an erf profile: the centre is opaque (254 or 255, since Krita truncates the float alpha).
+        let centre = 9 * 18 + 9;
+        assert!(gauss[centre] >= 254, "centre alpha {}", gauss[centre]);
+        assert_eq!(gauss[0], 0);
     }
 
     #[test]
@@ -330,7 +381,7 @@ mod tests {
         let rasterizer = BrushTipRasterizer::new();
         let mut mask = Vec::new();
         // Aspect ratio 0.5 (half height)
-        let (w, h) = rasterizer.render_auto_brush(10.0, 0.5, 0.0, 0.0, 10.0, 10.0, true, &mut mask);
+        let (w, h) = rasterizer.render_auto_brush(10.0, 0.5, 0.0, 0.0, 10.0, 10.0, true, Default::default(), &mut mask);
         assert_eq!(w, h);
         assert_eq!(mask[10 * w + 10], 255);
     }

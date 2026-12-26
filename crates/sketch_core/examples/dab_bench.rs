@@ -7,7 +7,7 @@ fn main() {
         let start = Instant::now();
         for _ in 0..dabs {
             let c = radius + 1.0;
-            rasterizer.render_auto_brush(radius, 1.0, 0.0, 0.5, c, c, true, &mut mask);
+            rasterizer.render_auto_brush(radius, 1.0, 0.0, 0.5, c, c, true, Default::default(), &mut mask);
             std::hint::black_box(&mask);
         }
         println!("radius {radius}: {:?}", start.elapsed());

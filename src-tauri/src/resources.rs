@@ -191,7 +191,7 @@ mod tests {
     /// Checks the auto-brush tip and spacing. Krita fade is `1 - softness`.
     fn assert_tip(settings: &KppSettings, diameter: f32, ratio: f32, angle: f32, spacing: f32, softness: f32) {
         let tip = settings.tip.as_ref().expect("tip present");
-        let TipShape::Auto { diameter: actual_diameter, ratio: actual_ratio, hfade, vfade } = tip.shape else {
+        let TipShape::Auto { diameter: actual_diameter, ratio: actual_ratio, hfade, vfade, .. } = tip.shape else {
             panic!("expected an auto brush tip, got {:?}", tip.shape);
         };
         assert_close(actual_diameter, diameter);

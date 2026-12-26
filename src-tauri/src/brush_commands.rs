@@ -972,6 +972,8 @@ impl From<BrushConfigDto> for BrushConfig {
             opacity_by_pressure: dto.opacity_by_pressure.unwrap_or(false),
             is_erase: dto.is_erase,
             antialias: dto.antialias,
+            // The DTO has no mask id. The merge in the command keeps the loaded preset's mask.
+            auto_mask: Default::default(),
             blend_mode,
             tip_type,
             texture: None,
@@ -1012,6 +1014,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let existing_blend_mode = session.engine.config.blend_mode;
         let existing_dynamics = session.engine.config.dynamics.clone();
         let existing_painting_mode = session.engine.config.painting_mode;
+        let existing_auto_mask = session.engine.config.auto_mask;
         let preserve_blend_mode = config.blend_mode.is_none() && !config.is_erase;
         let existing_size_by_pressure = session.engine.config.size_by_pressure;
         let existing_opacity_by_pressure = session.engine.config.opacity_by_pressure;
@@ -1027,6 +1030,7 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         new_config.texture_by_pressure = existing_texture_by_pressure;
         new_config.dynamics = existing_dynamics;
         new_config.painting_mode = existing_painting_mode;
+        new_config.auto_mask = existing_auto_mask;
         new_config.size_by_pressure = size_by_pressure.unwrap_or(existing_size_by_pressure);
         new_config.opacity_by_pressure = opacity_by_pressure.unwrap_or(existing_opacity_by_pressure);
 

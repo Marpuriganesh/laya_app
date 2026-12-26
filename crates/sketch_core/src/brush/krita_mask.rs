@@ -4,10 +4,22 @@
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Port of Krita's `KisCircleMaskGenerator` edge falloff for auto-brush dabs.
+//! Port of Krita's auto-brush mask generators: `KisCircleMaskGenerator` (id "default") and
+//! `KisGaussCircleMaskGenerator` (id "gauss", see `krita_gauss_mask`).
 //!
 //! Krita stores *transparency* (0 = opaque, 255 = clear) and the alpha is `255 - transparency`.
 //! All geometry here is in brush-local pixel units, with the ellipse centred on the origin.
+
+use super::krita_gauss_mask::KritaGaussMask;
+
+/// Which Krita mask generator shapes the auto-brush edge.
+/// `Circle` is `KisCircleMaskGenerator` (id "default"); `Gauss` is `KisGaussCircleMaskGenerator` (id "gauss").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoMaskShape {
+    #[default]
+    Circle,
+    Gauss,
+}
 
 /// Supersampling grid size per axis (Krita `shouldSupersample` / `shouldSupersample6x6`).
 ///
@@ -41,7 +53,7 @@ fn fade_coefficient(fade: f32, extent: f32) -> f32 {
 }
 
 /// Softness is clamped to [0, 1]. NaN is treated as 0 (hard edge).
-fn clamp_softness(softness: f32) -> f32 {
+pub(super) fn clamp_softness(softness: f32) -> f32 {
     if softness.is_nan() {
         0.0
     } else {
@@ -52,11 +64,13 @@ fn clamp_softness(softness: f32) -> f32 {
 /// Falloff parameters for one auto-brush dab.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KritaCircleMask {
-    /// Full ellipse width in pixels, `w = 2 * radius` (radius clamped to >= 0.5).
+    /// Full ellipse width in pixels, `w = 2 * radius`. Krita does not floor it: a 0.5 px dab stays 0.5 px.
     width: f32,
-    /// Full ellipse height in pixels, `h = w * aspect_ratio` (at least 1 px).
+    /// Full ellipse height in pixels, `h = w * aspect_ratio`.
     height: f32,
     antialias: bool,
+    /// True when the width is zero, negative or not finite. Such a dab paints nothing (Krita `isEmpty`).
+    empty: bool,
     /// Krita `xcoef` / `ycoef`: pixel offset to normalised ellipse space, `2 / w` and `2 / h`.
     x_coef: f32,
     y_coef: f32,
@@ -78,16 +92,17 @@ impl KritaCircleMask {
         softness: f32,
         antialias: bool,
     ) -> Self {
-        let width = 2.0 * radius.max(0.5);
-        // `max` also replaces a NaN aspect with the 1 px minimum.
-        let height = (width * aspect_ratio.clamp(0.01, 1.0)).max(1.0);
+        let width = 2.0 * radius;
+        let height = width * finite_aspect(aspect_ratio);
         let fade = 1.0 - clamp_softness(softness);
+        let empty = !is_usable_extent(width);
         Self {
             width,
             height,
             antialias,
-            x_coef: 2.0 / width,
-            y_coef: 2.0 / height,
+            empty,
+            x_coef: if empty { 1.0 } else { 2.0 / width },
+            y_coef: if empty { 1.0 } else { 2.0 / height },
             x_fade_coef: fade_coefficient(fade, width),
             y_fade_coef: fade_coefficient(fade, height),
             cos_a: angle_rad.cos(),
@@ -104,28 +119,7 @@ impl KritaCircleMask {
     /// canvas pixels. Sub-samples are averaged on the integer transparency, as Krita does.
     #[inline]
     pub fn alpha_at_pixel(&self, dx: f32, dy: f32) -> u8 {
-        let supersample = self.supersample_factor();
-        let sample_count = supersample * supersample;
-        let mut transparency_sum: u32 = 0;
-        for sample_y in 0..supersample {
-            for sample_x in 0..supersample {
-                let (offset_x, offset_y) = sub_sample_offset(sample_x, sample_y, supersample);
-                let (x_local, y_local) = self.rotate_to_local(dx + offset_x, dy + offset_y);
-                transparency_sum += self.transparency_at(x_local, y_local) as u32;
-            }
-        }
-        let transparency = transparency_sum / sample_count as u32;
-        255 - transparency as u8
-    }
-
-    /// Rotates a canvas offset into brush-local space:
-    ///   x_r = dx * cos(θ) + dy * sin(θ)
-    ///   y_r = -dx * sin(θ) + dy * cos(θ)
-    fn rotate_to_local(&self, dx: f32, dy: f32) -> (f32, f32) {
-        (
-            dx * self.cos_a + dy * self.sin_a,
-            -dx * self.sin_a + dy * self.cos_a,
-        )
+        supersampled_alpha(dx, dy, self.supersample_factor(), self.cos_a, self.sin_a, |x, y| self.transparency_at(x, y))
     }
 
     /// Krita `valueAt`: integer transparency (0 = opaque, 255 = clear) at a brush-local point.
@@ -137,6 +131,9 @@ impl KritaCircleMask {
     /// Because `n` and `nf` are both squared, this is linear in `x² + y²` along a ray.
     #[inline]
     fn transparency_at(&self, x_local: f32, y_local: f32) -> u8 {
+        if self.empty {
+            return 255;
+        }
         let n = squared_norm(x_local * self.x_coef, y_local * self.y_coef);
         if n > 1.0 {
             return 255;
@@ -163,14 +160,83 @@ impl KritaCircleMask {
     }
 }
 
-/// Offset of sub-sample `(sample_x, sample_y)` from the pixel centre, in pixels.
-/// Sub-samples sit at the centres of an `supersample x supersample` grid: `(s + 0.5) / n - 0.5`.
+/// Krita scalar supersampling: the sub-sample offset from the pixel centre, in pixels.
+/// Krita's `kis_brush_mask_scalar_applicator.h` samples at `x + s / n` in mask space, while the
+/// ellipse centre sits half a pixel further on. That leaves the offset from the pixel centre at
+/// `s / n` (not centred). The port keeps this offset so edges match Krita.
 fn sub_sample_offset(sample_x: usize, sample_y: usize, supersample: usize) -> (f32, f32) {
     let grid = supersample as f32;
-    (
-        (sample_x as f32 + 0.5) / grid - 0.5,
-        (sample_y as f32 + 0.5) / grid - 0.5,
-    )
+    (sample_x as f32 / grid, sample_y as f32 / grid)
+}
+
+/// Krita scalar applicator loop: averages the integer transparency over a `supersample x supersample`
+/// grid, then returns alpha (255 = opaque). `transparency_at` takes brush-local coordinates.
+#[inline]
+pub(super) fn supersampled_alpha(
+    dx: f32,
+    dy: f32,
+    supersample: usize,
+    cos_a: f32,
+    sin_a: f32,
+    transparency_at: impl Fn(f32, f32) -> u8,
+) -> u8 {
+    let sample_count = (supersample * supersample) as u32;
+    let mut transparency_sum: u32 = 0;
+    for sample_y in 0..supersample {
+        for sample_x in 0..supersample {
+            let (offset_x, offset_y) = sub_sample_offset(sample_x, sample_y, supersample);
+            let (x_local, y_local) = rotate_to_local(cos_a, sin_a, dx + offset_x, dy + offset_y);
+            transparency_sum += transparency_at(x_local, y_local) as u32;
+        }
+    }
+    255 - (transparency_sum / sample_count) as u8
+}
+
+/// Rotates a canvas offset into brush-local space:
+///   x_r = dx * cos(θ) + dy * sin(θ)
+///   y_r = -dx * sin(θ) + dy * cos(θ)
+pub(super) fn rotate_to_local(cos_a: f32, sin_a: f32, dx: f32, dy: f32) -> (f32, f32) {
+    (dx * cos_a + dy * sin_a, -dx * sin_a + dy * cos_a)
+}
+
+/// A dab extent is usable when it is finite and positive. Anything else paints nothing.
+pub(super) fn is_usable_extent(extent: f32) -> bool {
+    extent.is_finite() && extent > 0.0
+}
+
+/// Krita aspect ratio clamped to [0.01, 1]. NaN becomes a round dab (1.0).
+pub(super) fn finite_aspect(aspect_ratio: f32) -> f32 {
+    if aspect_ratio.is_nan() {
+        1.0
+    } else {
+        aspect_ratio.clamp(0.01, 1.0)
+    }
+}
+
+/// Either Krita mask generator, chosen by the preset's `MaskGenerator` id.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AutoMask {
+    Circle(KritaCircleMask),
+    Gauss(KritaGaussMask),
+}
+
+impl AutoMask {
+    /// Builds the mask generator for `shape`. Arguments are as in `KritaCircleMask::new`.
+    pub fn new(shape: AutoMaskShape, radius: f32, aspect_ratio: f32, angle_rad: f32, softness: f32, antialias: bool) -> Self {
+        match shape {
+            AutoMaskShape::Circle => Self::Circle(KritaCircleMask::new(radius, aspect_ratio, angle_rad, softness, antialias)),
+            AutoMaskShape::Gauss => Self::Gauss(KritaGaussMask::new(radius, aspect_ratio, angle_rad, softness, antialias)),
+        }
+    }
+
+    /// Alpha (255 = opaque) at canvas offset `(dx, dy)` from the dab centre.
+    #[inline]
+    pub fn alpha_at_pixel(&self, dx: f32, dy: f32) -> u8 {
+        match self {
+            Self::Circle(mask) => mask.alpha_at_pixel(dx, dy),
+            Self::Gauss(mask) => mask.alpha_at_pixel(dx, dy),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -274,11 +340,38 @@ mod tests {
         for sample_y in 0..3 {
             for sample_x in 0..3 {
                 let (ox, oy) = sub_sample_offset(sample_x, sample_y, 3);
-                let (xl, yl) = mask.rotate_to_local(dx + ox, dy + oy);
+                let (xl, yl) = rotate_to_local(mask.cos_a, mask.sin_a, dx + ox, dy + oy);
                 sum += mask.transparency_at(xl, yl) as u32;
             }
         }
         assert_eq!(mask.alpha_at_pixel(dx, dy), 255 - (sum / 9) as u8);
+    }
+
+    #[test]
+    fn sub_pixel_dab_keeps_its_own_size() {
+        // Krita does not floor the ellipse at 1 px: a 0.5 px hard dab covers |x| <= 0.25 only.
+        let mask = circle(0.25, 0.0, false);
+        assert_eq!(mask.alpha_at_pixel(0.2, 0.0), 255);
+        assert_eq!(mask.alpha_at_pixel(0.3, 0.0), 0);
+    }
+
+    #[test]
+    fn krita_scalar_grid_offsets_are_s_over_n() {
+        // Krita scalar applicator: sub-sample at x + s/n, so the offset from the pixel centre is s/n.
+        assert_eq!(sub_sample_offset(0, 0, 3), (0.0, 0.0));
+        assert_eq!(sub_sample_offset(1, 2, 3), (1.0 / 3.0, 2.0 / 3.0));
+        assert_eq!(sub_sample_offset(0, 0, 1), (0.0, 0.0));
+    }
+
+    #[test]
+    fn auto_mask_dispatches_to_the_chosen_shape() {
+        let circle_mask = AutoMask::new(AutoMaskShape::Circle, 10.0, 1.0, 0.0, 0.5, false);
+        let gauss_mask = AutoMask::new(AutoMaskShape::Gauss, 10.0, 1.0, 0.0, 0.5, false);
+        assert!(matches!(circle_mask, AutoMask::Circle(_)));
+        assert!(matches!(gauss_mask, AutoMask::Gauss(_)));
+        assert_eq!(circle_mask.alpha_at_pixel(0.0, 0.0), 255);
+        // Gauss at 9.5 px is 251 transparency (alpha 4), while the circle is clear beyond 10 px only.
+        assert_eq!(gauss_mask.alpha_at_pixel(9.5, 0.0), 4);
     }
 
     #[test]

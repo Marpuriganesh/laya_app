@@ -2,7 +2,8 @@
 //!
 //! Pure mapping: the caller reads the tip and pattern files and passes their bytes in.
 //! Everything the preset describes is overwritten. Only the app-level settings from the
-//! base config (color, pressure LUT, smoothing, erase, antialias) carry over.
+//! base config (color, pressure LUT, smoothing, erase) carry over. An Auto tip's `antialiasEdges`
+//! and mask id come from the preset, as in Krita.
 //! Anything in the preset that is not applied is listed in `LoadedBrush::ignored`.
 
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use super::dynamics::{
     SensorDynamicsMapping, SensorType,
 };
 use super::kpp::{CurveOption, KppSettings, OptionKind, Texture, Tip, TipShape};
+use super::krita_mask::AutoMaskShape;
 use super::resource::{parse_gbr, parse_pat};
 use super::tip::{BrushTipType, PredefinedTipData};
 use super::texture::{PatternData, TextureConfig};
@@ -144,8 +146,8 @@ fn apply_tip(tip: Option<&Tip>, asset: Option<&AssetFile>, config: &mut BrushCon
         return round_fallback(config, 0.0, FALLBACK_SPACING, "no brush tip; shown as round", ignored);
     };
     match &tip.shape {
-        TipShape::Auto { diameter, ratio, hfade, vfade } => {
-            apply_auto_tip(tip, (*diameter, *ratio, *hfade, *vfade), config, ignored)
+        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias } => {
+            apply_auto_tip(tip, (*diameter, *ratio, *hfade, *vfade), mask_id, *antialias, config, ignored)
         }
         TipShape::Predefined { filename, scale, .. } => {
             apply_image_tip(tip, filename, *scale, asset, config, ignored)
@@ -155,8 +157,10 @@ fn apply_tip(tip: Option<&Tip>, asset: Option<&AssetFile>, config: &mut BrushCon
 
 /// Auto tip: a generated ellipse. `hfade` is Krita's edge fade, so `softness = 1 - hfade`.
 /// Only the horizontal fade is used, because the engine has a single softness value.
-fn apply_auto_tip(tip: &Tip, shape: (f32, f32, f32, f32), config: &mut BrushConfig, ignored: &mut Vec<String>) {
+fn apply_auto_tip(tip: &Tip, shape: (f32, f32, f32, f32), mask_id: &str, antialias: bool, config: &mut BrushConfig, ignored: &mut Vec<String>) {
     let (diameter, ratio, hfade, vfade) = shape;
+    config.auto_mask = auto_mask_for_id(mask_id, ignored);
+    config.antialias = antialias;
     let fade = unit(hfade, 1.0);
     config.diameter = clamp_diameter(diameter);
     config.tip_type = BrushTipType::Auto {
@@ -167,6 +171,19 @@ fn apply_auto_tip(tip: &Tip, shape: (f32, f32, f32, f32), config: &mut BrushConf
     config.spacing = clamp_spacing(tip.spacing);
     if (hfade - vfade).abs() > 1e-6 {
         ignored.push("vertical fade differs from horizontal; only horizontal fade is used".to_string());
+    }
+}
+
+/// Krita `MaskGenerator` id to the engine's edge profile. `default` is the circle and `gauss` is the
+/// erf profile. Other ids (for example `soft`, a curve) are not ported yet, so they are drawn as a circle and listed as ignored.
+fn auto_mask_for_id(mask_id: &str, ignored: &mut Vec<String>) -> AutoMaskShape {
+    match mask_id {
+        "default" => AutoMaskShape::Circle,
+        "gauss" => AutoMaskShape::Gauss,
+        other => {
+            ignored.push(format!("mask id \"{other}\" is not supported; drawn as a circle"));
+            AutoMaskShape::Circle
+        }
     }
 }
 
@@ -664,7 +681,7 @@ mod tests {
     }
 
     fn auto_tip(diameter: f32, ratio: f32, hfade: f32, vfade: f32, spacing: f32, angle: f32) -> Tip {
-        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade }, spacing, angle }
+        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade, mask_id: "default".into(), antialias: true }, spacing, angle }
     }
 
     fn image_tip(filename: &str, scale: f32) -> Tip {
@@ -922,6 +939,31 @@ mod tests {
     }
 
     #[test]
+    fn gauss_mask_id_and_antialias_come_from_the_preset() {
+        let tip = Tip {
+            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 0.5, vfade: 0.5, mask_id: "gauss".into(), antialias: false },
+            spacing: 0.1,
+            angle: 0.0,
+        };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(tip)), &BrushConfig::default(), &BrushAssets::default());
+        assert_eq!(loaded.config.auto_mask, AutoMaskShape::Gauss);
+        assert!(!loaded.config.antialias);
+        assert!(loaded.ignored.is_empty());
+    }
+
+    #[test]
+    fn unsupported_mask_id_is_drawn_as_circle_and_reported() {
+        let tip = Tip {
+            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "soft".into(), antialias: true },
+            spacing: 0.1,
+            angle: 0.0,
+        };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(tip)), &BrushConfig::default(), &BrushAssets::default());
+        assert_eq!(loaded.config.auto_mask, AutoMaskShape::Circle);
+        assert!(loaded.ignored.iter().any(|reason| reason.contains("\"soft\"")), "{:?}", loaded.ignored);
+    }
+
+    #[test]
     fn base_preset_fields_do_not_leak_into_loaded_brush() {
         let mut base = BrushConfig::default();
         base.color = [1, 2, 3, 4];
@@ -942,7 +984,7 @@ mod tests {
         let config = loaded.config;
         assert_eq!(config.color, [1, 2, 3, 4]);
         assert!(config.is_erase);
-        assert!(!config.antialias);
+        assert!(config.antialias, "antialiasEdges from the preset wins over the base config");
         assert!(!config.size_by_pressure && !config.opacity_by_pressure && !config.texture_by_pressure);
         assert_eq!(config.blend_mode, ColorBlendMode::Normal);
         assert!(config.texture.is_none());

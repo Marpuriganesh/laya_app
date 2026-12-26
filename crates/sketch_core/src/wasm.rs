@@ -357,6 +357,7 @@ impl WasmBrushEngine {
             opacity_by_pressure,
             is_erase,
             antialias,
+            auto_mask: Default::default(),
             blend_mode: if is_erase {
                 crate::brush::ColorBlendMode::Erase
             } else {

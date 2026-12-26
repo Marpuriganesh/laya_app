@@ -74,10 +74,12 @@ fn tip_attributes(tip: &Tip) -> Vec<(&'static str, &'static str, String)> {
         push_number(&mut attributes, "Brush", name, value);
     }
     match &tip.shape {
-        TipShape::Auto { diameter, ratio, hfade, vfade } => {
+        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias } => {
             for (name, value) in [("diameter", diameter), ("ratio", ratio), ("hfade", hfade), ("vfade", vfade)] {
                 push_number(&mut attributes, "MaskGenerator", name, *value);
             }
+            attributes.push(("MaskGenerator", "id", mask_id.clone()));
+            attributes.push(("MaskGenerator", "antialiasEdges", u8::from(*antialias).to_string()));
         }
         TipShape::Predefined { brush_type, filename, scale } => {
             attributes.push(("Brush", "type", brush_type.clone()));
@@ -116,9 +118,11 @@ fn build_tip(tip: &Tip) -> String {
             .collect()
     };
     match tip.shape {
-        TipShape::Auto { .. } => format!(
-            "<Brush type=\"auto_brush\" BrushVersion=\"2\"{}><MaskGenerator type=\"circle\" id=\"default\" spikes=\"2\" antialiasEdges=\"1\"{}/></Brush>",
+        TipShape::Auto { ref mask_id, antialias, .. } => format!(
+            "<Brush type=\"auto_brush\" BrushVersion=\"2\"{}><MaskGenerator type=\"circle\" id=\"{}\" spikes=\"2\" antialiasEdges=\"{}\"{}/></Brush>",
             attributes("Brush"),
+            escape(mask_id),
+            u8::from(antialias),
             attributes("MaskGenerator")
         ),
         TipShape::Predefined { .. } => format!("<Brush BrushVersion=\"2\"{}/>", attributes("Brush")),

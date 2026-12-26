@@ -28,8 +28,10 @@ pub struct BrushConfig {
     pub opacity_by_pressure: bool,
     /// Whether the brush operates in destination-out erase mode.
     pub is_erase: bool,
-    /// Whether analytical subpixel edge anti-aliasing is applied to brush tips.
+    /// Whether analytical subpixel edge anti-aliasing is applied to brush tips (Krita `antialiasEdges`).
     pub antialias: bool,
+    /// Edge profile of an Auto tip: Krita circle (id "default") or gauss (id "gauss").
+    pub auto_mask: crate::brush::krita_mask::AutoMaskShape,
     /// Color compositing blend mode (Normal, Multiply, Screen, Overlay, etc.)
     pub blend_mode: crate::brush::ColorBlendMode,
     /// Tip shape configuration: Auto (circle/ellipse with aspect ratio/angle) or Predefined (.gbr image).
@@ -65,6 +67,7 @@ impl BrushConfig {
             opacity_by_pressure: false,
             is_erase: false,
             antialias: true,
+            auto_mask: Default::default(),
             blend_mode: crate::brush::ColorBlendMode::Normal,
             tip_type: crate::brush::tip::BrushTipType::default(),
             texture: None,
@@ -91,6 +94,7 @@ impl Default for BrushConfig {
             opacity_by_pressure: false,
             is_erase: false,
             antialias: true,
+            auto_mask: Default::default(),
             blend_mode: crate::brush::ColorBlendMode::Normal,
             tip_type: crate::brush::tip::BrushTipType::default(),
             texture: None,

@@ -321,7 +321,7 @@ mod tests {
     }
 
     fn auto_tip(diameter: f32, ratio: f32, hfade: f32, spacing: f32, angle: f32) -> Tip {
-        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade: hfade }, spacing, angle }
+        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade: hfade, mask_id: "default".into(), antialias: true }, spacing, angle }
     }
 
     fn curve_option(checked: bool, use_curve: bool, strength: f32, sensors: Vec<Sensor>) -> CurveOption {

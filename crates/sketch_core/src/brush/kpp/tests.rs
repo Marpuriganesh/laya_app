@@ -41,7 +41,7 @@ fn reads_tip_and_options() {
     let settings = load().settings().unwrap();
     assert_eq!(settings.name, "Ink");
     let tip = settings.tip.clone().unwrap();
-    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0 });
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false });
     assert_eq!(tip.spacing, 0.1);
     let size = settings.option(OptionKind::Size).unwrap();
     assert!(size.checked && size.use_curve);
@@ -80,7 +80,7 @@ fn every_edit_survives_a_reload_and_keeps_unknown_data() {
     settings.airbrush = true;
     let tip = settings.tip.as_mut().unwrap();
     tip.spacing = 0.25;
-    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3 };
+    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3, mask_id: "default".into(), antialias: true };
     let size = &mut settings.options[0].1;
     size.mode = 2;
     size.sensors = vec![
@@ -119,7 +119,7 @@ fn zero_negative_and_non_finite_values_are_clamped_or_ignored() {
     let mut document = KppDocument::parse(&kpp(b"tEXt", &xml)).unwrap();
     let mut settings = document.settings().unwrap();
     let tip = settings.tip.clone().unwrap();
-    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0 });
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false });
     assert_eq!(tip.spacing, 0.1);
 
     settings.options[0].1.strength = f32::NAN;

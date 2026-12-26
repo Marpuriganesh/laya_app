@@ -1,6 +1,9 @@
 use crate::stroke::event::StrokeEvent;
 use crate::stroke::stepper::{QuadArcTable, StrokeStepper};
 
+/// Krita `MIN_DISTANCE_SPACING` (kis_distance_information.cpp): the smallest step between dabs, in px.
+pub const MIN_DAB_SPACING_PX: f32 = 0.5;
+
 /// Coordinates smooth Midpoint Quadratic Bézier Spline trajectory generation.
 /// Decouples curve interpolation, subpixel arc-length stepping, and distance preservation
 /// from specific brush payload stamping (pixel brushes, smudge/wet mixers, vector lines).
@@ -77,7 +80,7 @@ impl StrokeTrajectory {
                 let mut current_dab = p_prev;
 
                 while current_t < 1.0 {
-                    let required_spacing = spacing_fn(&current_dab).max(1.0);
+                    let required_spacing = spacing_fn(&current_dab).max(MIN_DAB_SPACING_PX);
                     if let Some(next_t) = self.stepper.get_next_linear_step(seg_len, current_t, required_spacing) {
                         current_t = next_t;
                         current_dab = StrokeEvent::lerp(&p_prev, &m0, current_t);
@@ -105,7 +108,7 @@ impl StrokeTrajectory {
                 let mut current_dab = m_prev;
 
                 while current_t < 1.0 {
-                    let required_spacing = spacing_fn(&current_dab).max(1.0);
+                    let required_spacing = spacing_fn(&current_dab).max(MIN_DAB_SPACING_PX);
                     if let Some(next_t) = self.stepper.get_next_arc_step(&arc_table, current_t, required_spacing) {
                         current_t = next_t;
                         current_dab = StrokeEvent::quad_bezier(&m_prev, &p_prev, &m_next, current_t);
@@ -137,7 +140,7 @@ impl StrokeTrajectory {
             let mut current_dab = m_prev;
 
             while current_t < 1.0 {
-                let required_spacing = spacing_fn(&current_dab).max(1.0);
+                let required_spacing = spacing_fn(&current_dab).max(MIN_DAB_SPACING_PX);
                 if let Some(next_t) = self.stepper.get_next_linear_step(seg_len, current_t, required_spacing) {
                     current_t = next_t;
                     current_dab = StrokeEvent::lerp(&m_prev, &p_last, current_t);
