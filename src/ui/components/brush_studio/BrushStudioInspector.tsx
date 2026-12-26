@@ -505,7 +505,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
   if (category === "stroke_path") {
     const spacingPercent = Math.round((params?.spacingFraction ?? 0.08) * 100);
     const scatterAmp = params?.scatterAmplitude ?? 0;
-    // A .kpp brush's spacing is in the Shape panel (KppSpacingControls), with Krita's own ranges.
+    // A .kpp brush's spacing uses KppSpacingControls (Krita's own ranges) instead of the legacy slider.
     const isKpp = isDiskPresetId(draftPreset.presetId);
 
     return (
@@ -514,6 +514,9 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
           <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Stroke properties</h3>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Control dab stamp pacing and stroke jitter</p>
         </div>
+
+        {/* .kpp brushes get Krita's Auto/Spacing/Coefficient controls here instead of the legacy slider. */}
+        {isKpp && params && <KppSpacingControls params={params} onUpdateEngineParams={onUpdateEngineParams} />}
 
         {/* Spacing (legacy control; hidden for .kpp brushes) */}
         {!isKpp && (
@@ -821,10 +824,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
 
     return (
       <div className="flex flex-col gap-6 p-6">
-        {isDiskPresetId(draftPreset.presetId) && params && (
-          <KppSpacingControls params={params} onUpdateEngineParams={onUpdateEngineParams} />
-        )}
-
         {/* Shape Source Header */}
         <div className="flex items-center justify-between">
           <div>
