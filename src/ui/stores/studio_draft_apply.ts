@@ -15,7 +15,8 @@ function applyEngineParams(draftPreset: BrushPreset, draftSmoothing: StrokeSmoot
   if (draftPreset.engineParameters.engineId !== "pixelbrush") return;
   const params = draftPreset.engineParameters;
 
-  globalDrawingEngine.updateActivePreset?.(params, draftSmoothing);
+  // Normalized first: the engine derives its mode from the stabilizer flags, so they must match the draft's mode.
+  globalDrawingEngine.updateActivePreset?.(params, normalizeStabilizerConfig(draftSmoothing));
 
   // Size and opacity go through the document store: it updates the engine and the brush store.
   if (typeof params.baseSizePx === "number") {

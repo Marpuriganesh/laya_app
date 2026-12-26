@@ -225,18 +225,45 @@ export function withEngineParams(draft: StudioDraft, updates: Partial<PixelBrush
   return { ...draft, preset: { ...draft.preset, engineParameters: { ...params, ...updates } } };
 }
 
-/** Returns the draft with smoothing updates merged into its nested move-average and pull-string settings. */
+/**
+ * Mode after an `enabled` toggle: ticking a stabilizer makes it the active mode,
+ * unticking the active one falls back to "none". Other toggles leave the mode alone.
+ */
+function modeAfterToggle(
+  prevMode: StrokeSmoothingConfig["mode"],
+  stabilizer: "streamline" | "movingAverage",
+  enabled: boolean | undefined
+): StrokeSmoothingConfig["mode"] {
+  if (enabled === undefined) return prevMode;
+  if (enabled) return stabilizer;
+  return prevMode === stabilizer ? "none" : prevMode;
+}
+
+/**
+ * Returns the draft with smoothing updates merged into its nested move-average and pull-string settings.
+ * The mode is the source of truth for which stabilizer is on, so the `enabled` flags follow it.
+ */
 export function withSmoothing(draft: StudioDraft, updates: Partial<StrokeSmoothingConfig>): StudioDraft {
   const prev = draft.smoothing;
+  const mode = modeAfterToggle(
+    modeAfterToggle(prev.mode, "streamline", updates.pullString?.enabled),
+    "movingAverage",
+    updates.movingAverage?.enabled
+  );
   const smoothing: StrokeSmoothingConfig = {
     ...prev,
     ...updates,
-    movingAverage: updates.movingAverage
-      ? { ...(prev.movingAverage ?? DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage!), ...updates.movingAverage }
-      : prev.movingAverage,
-    pullString: updates.pullString
-      ? { ...(prev.pullString ?? DEFAULT_STROKE_SMOOTHING_CONFIG.pullString!), ...updates.pullString }
-      : prev.pullString,
+    mode,
+    movingAverage: {
+      ...(prev.movingAverage ?? DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage!),
+      ...updates.movingAverage,
+      enabled: mode === "movingAverage",
+    },
+    pullString: {
+      ...(prev.pullString ?? DEFAULT_STROKE_SMOOTHING_CONFIG.pullString!),
+      ...updates.pullString,
+      enabled: mode === "streamline",
+    },
   };
   return { ...draft, smoothing };
 }
