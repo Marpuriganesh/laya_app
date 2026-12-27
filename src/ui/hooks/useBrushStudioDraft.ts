@@ -115,6 +115,7 @@ export interface UseBrushStudioDraftReturn {
   isDirty: boolean;
   selectedCategory: BrushStudioCategoryId;
   setSelectedCategory: (cat: BrushStudioCategoryId) => void;
+  updateDraftEngineParams: (params: Partial<PixelBrushParameters>) => void;
   updateDraftSmoothing: (smoothing: Partial<StrokeSmoothingConfig>) => void;
   updateDraftPressureCurve: (curve: CurvePoint[]) => void;
   updateDraftMetadata: (meta: { displayName?: string; tags?: string[] }) => void;
@@ -313,7 +314,7 @@ export function useBrushStudioDraft(
   const baselineRef = useRef<StudioDraft>(baseline);
   const [draft, setDraftState] = useState<StudioDraft>(() => cloneDraft(baseline));
   const draftRef = useRef<StudioDraft>(draft);
-  const [selectedCategory, setSelectedCategory] = useState<BrushStudioCategoryId>("krita_tip");
+  const [selectedCategory, setSelectedCategory] = useState<BrushStudioCategoryId>("stroke_path");
   const isDirty = useMemo(() => !isSameDraft(draft, baseline), [draft, baseline]);
 
   /** Stores the draft in state without touching the live brush. */
@@ -345,6 +346,11 @@ export function useBrushStudioDraft(
     setBaselineState(nextBaseline);
     storeDraft(withExternalLevels(draftRef.current, externalLevels));
   }, [externalLevels, storeDraft]);
+
+  const updateDraftEngineParams = useCallback(
+    (updates: Partial<PixelBrushParameters>) => updateDraft((d) => withEngineParams(d, updates)),
+    [updateDraft]
+  );
 
   const updateDraftSmoothing = useCallback(
     (updates: Partial<StrokeSmoothingConfig>) => updateDraft((d) => withSmoothing(d, updates)),
@@ -380,6 +386,7 @@ export function useBrushStudioDraft(
     isDirty,
     selectedCategory,
     setSelectedCategory,
+    updateDraftEngineParams,
     updateDraftSmoothing,
     updateDraftPressureCurve,
     updateDraftMetadata,
