@@ -110,7 +110,13 @@ describe("disk preset loads through the native loader", () => {
     expect(engine.getBrushSize()).toBe(7);
     expect(engine.getBrushSoftness()).toBe(0.2);
     expect(engine.getBrushSpacing()).toBe(0.3);
-    expect(lastConfigSent()).toMatchObject({ diameter: 7, opacity: 0.5, flow: 0.8, softness: 0.2, spacing: 0.3 });
+    // A disk preset's size, opacity, flow and spacing stay in the native engine: the config does not send them.
+    const config = lastConfigSent();
+    expect(config).toMatchObject({ softness: 0.2 });
+    expect(config).not.toHaveProperty("diameter");
+    expect(config).not.toHaveProperty("opacity");
+    expect(config).not.toHaveProperty("flow");
+    expect(config).not.toHaveProperty("spacing");
   });
 
   it("keeps the loaded tip and dynamics when the size slider moves", async () => {
@@ -123,7 +129,7 @@ describe("disk preset loads through the native loader", () => {
     await flush();
 
     const config = lastConfigSent();
-    expect(config).toMatchObject({ diameter: 12 });
+    expect(config).not.toHaveProperty("diameter");
     expect(config).not.toHaveProperty("aspect_ratio");
     expect(config).not.toHaveProperty("size_by_pressure");
     expect(callsTo("rust_resource_set_active_tip")).toEqual([]);

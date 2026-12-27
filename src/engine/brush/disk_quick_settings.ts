@@ -5,49 +5,62 @@ import { studioClient, type StudioQuickChange, type StudioSnapshot } from "@/eng
 export type QuickField = StudioQuickChange["field"];
 
 export interface QuickSettingQueue {
-  /** Queues `change` for `presetId`. Replaces an unsent value of the same field. */
+  /** Queues `change` for `presetId`. Replaces an unsent value of the same field (and, for options, the same option). */
   enqueue: (presetId: string, change: StudioQuickChange) => void;
   /** True while a value of `field` for `presetId` is queued and not yet sent. */
   hasUnsent: (presetId: string, field: QuickField) => boolean;
+  /** True while anything is queued or in flight. Snapshots read during this time may be older than the queue. */
+  isBusy: () => boolean;
   /** Resolves when nothing is queued or in flight. */
   settled: () => Promise<void>;
 }
 
 type SendFn = (presetId: string, change: StudioQuickChange) => Promise<unknown>;
 
+/**
+ * Key of one edit slot. Each option, and each scatter axis, is its own slot, so a drag on one curve
+ * never replaces an unsent edit of another option.
+ */
+export function changeSlot(change: StudioQuickChange): string {
+  if (change.field === "scatterAxis") return `${change.field}\u0000${change.axis}`;
+  if ("kind" in change) return `${change.field}\u0000${change.kind}`;
+  return change.field;
+}
+
 /** Builds a queue that sends one change at a time through `send`. Failures are logged and the queue moves on. */
 export function createQuickSettingQueue(send: SendFn): QuickSettingQueue {
   const unsent = new Map<string, { presetId: string; change: StudioQuickChange }>();
   let drain: Promise<void> | null = null;
 
-  const keyOf = (presetId: string, field: QuickField) => `${presetId}\u0000${field}`;
+  const keyOf = (presetId: string, slot: string) => `${presetId}\u0000${slot}`;
 
-  async function runDrain(): Promise<void> {
-    while (unsent.size > 0) {
-      const [key, next] = unsent.entries().next().value as [string, { presetId: string; change: StudioQuickChange }];
-      unsent.delete(key);
-      try {
-        await send(next.presetId, next.change);
-      } catch (error) {
-        console.warn("Failed to set brush quick setting in Rust:", error);
-      }
-    }
-  }
-
+  /** Sends queued changes until none is left. `drain` is cleared in the same step as the last check, so no enqueue is lost. */
   function startDrain(): void {
     if (drain !== null) return;
-    drain = runDrain().finally(() => {
+    drain = (async () => {
+      while (unsent.size > 0) {
+        const [key, next] = unsent.entries().next().value as [string, { presetId: string; change: StudioQuickChange }];
+        unsent.delete(key);
+        try {
+          await send(next.presetId, next.change);
+        } catch (error) {
+          console.warn("Failed to set brush quick setting in Rust:", error);
+        }
+      }
       drain = null;
-    });
+    })();
   }
 
   return {
     enqueue(presetId, change) {
-      unsent.set(keyOf(presetId, change.field), { presetId, change });
+      unsent.set(keyOf(presetId, changeSlot(change)), { presetId, change });
       startDrain();
     },
     hasUnsent(presetId, field) {
       return unsent.has(keyOf(presetId, field));
+    },
+    isBusy() {
+      return drain !== null || unsent.size > 0;
     },
     async settled() {
       while (drain !== null) await drain;

@@ -505,7 +505,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
   // 1. Stroke Path Inspector
   if (category === "stroke_path") {
     const spacingPercent = Math.round((params?.spacingFraction ?? 0.08) * 100);
-    const scatterAmp = params?.scatterAmplitude ?? 0;
     // A .kpp brush's spacing uses KppSpacingControls (Krita's own ranges) instead of the legacy slider.
     const isKpp = isDiskPresetId(draftPreset.presetId);
 
@@ -537,39 +536,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
           </div>
         )}
 
-        {/* Spacing Jitter */}
-        <div className="flex flex-col gap-2">
-          <div className="flex justify-between items-center text-xs">
-            <span className="font-medium text-zinc-700 dark:text-zinc-300">Spacing Jitter</span>
-            <span className="font-mono text-zinc-500">{scatterAmp > 0 ? `${Math.round(scatterAmp * 100)}%` : "None"}</span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={1.0}
-            step={0.02}
-            value={scatterAmp}
-            onChange={(e) => onUpdateEngineParams({ scatterAmplitude: Number(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
-          />
-        </div>
-
-        {/* Jitter Lateral (Scatter) */}
-        <div className="flex flex-col gap-2">
-          <div className="flex justify-between items-center text-xs">
-            <span className="font-medium text-zinc-700 dark:text-zinc-300">Jitter Lateral</span>
-            <span className="font-mono text-zinc-500">{scatterAmp > 0 ? `${Math.round(scatterAmp * 50)}px` : "None"}</span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={1.0}
-            step={0.02}
-            value={scatterAmp}
-            onChange={(e) => onUpdateEngineParams({ scatterAmplitude: Number(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
-          />
-        </div>
       </div>
     );
   }
@@ -790,7 +756,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
     const isPredefined = params?.brushTip?.tipType === "predefined";
     const currentAngle = params?.brushTip ? ((params.brushTip as any).angleRadians ?? 0) : 0;
     const currentAspectRatio = params?.brushTip?.tipType === "generated" ? (params.brushTip.aspectRatio ?? 1.0) : 1.0;
-    const scatterAmp = params?.scatterAmplitude ?? 0;
 
     const handleAngleChange = (newAngleRad: number) => {
       if (params?.brushTip?.tipType === "generated") {
@@ -928,43 +893,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
             Shape properties
           </h4>
 
-          {/* Scatter */}
-          <div className="flex flex-col gap-1.5">
-            <div className="flex justify-between items-center text-xs">
-              <span className="font-medium text-zinc-700 dark:text-zinc-300">Scatter</span>
-              <span className="font-mono text-zinc-500">{scatterAmp > 0 ? `${Math.round(scatterAmp * 100)}%` : "None"}</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1.0}
-              step={0.02}
-              value={scatterAmp}
-              onChange={(e) => onUpdateEngineParams({ scatterAmplitude: Number(e.target.value) })}
-              className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
-            />
-            <div className="flex items-center gap-4 text-xs text-zinc-600 dark:text-zinc-400">
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={params?.scatterX ?? true}
-                  onChange={(e) => onUpdateEngineParams({ scatterX: e.target.checked })}
-                  className="accent-blue-600"
-                />
-                X (along stroke)
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={params?.scatterY ?? true}
-                  onChange={(e) => onUpdateEngineParams({ scatterY: e.target.checked })}
-                  className="accent-blue-600"
-                />
-                Y (across stroke)
-              </label>
-            </div>
-          </div>
-
           {/* Count */}
           <div className="flex flex-col gap-1.5">
             <div className="flex justify-between items-center text-xs">
@@ -976,22 +904,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
               min={1}
               max={16}
               defaultValue={1}
-              className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
-            />
-          </div>
-
-          {/* Count Jitter */}
-          <div className="flex flex-col gap-1.5">
-            <div className="flex justify-between items-center text-xs">
-              <span className="font-medium text-zinc-700 dark:text-zinc-300">Count jitter</span>
-              <span className="font-mono text-zinc-500">None</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1.0}
-              step={0.02}
-              defaultValue={0}
               className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
             />
           </div>
@@ -1370,6 +1282,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
         <div className="w-full max-w-full overflow-hidden">
           <ErrorBoundary fallbackTitle="Brush Dynamics Studio failed to render">
           <BrushDynamicsPanel
+            diskPresetId={isDiskPresetId(draftPreset.presetId) ? draftPreset.presetId : null}
             initialState={Object.keys(initialDynState).length > 0 ? initialDynState : undefined}
             onChange={(state) => {
               // Convert multiDynamics state into engine config

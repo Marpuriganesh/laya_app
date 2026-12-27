@@ -26,6 +26,8 @@ export interface StudioOptionDto {
   /** Krita combine mode: 0 multiply, 1 add, 2 max, 3 min, 4 difference. */
   curveMode: number;
   sensors: StudioSensorDto[];
+  /** True when the engine applies this option to the dabs. Says what is painted, not what is stored. */
+  painted: boolean;
 }
 
 export type StudioTipShapeDto =
@@ -64,10 +66,22 @@ export interface StudioTextureDto {
   patternMissing: boolean;
 }
 
-/** One quick-setting edit, as `rust_studio_set` takes it. Rust clamps the value. */
+/** One sensor of a curve option as `rust_studio_set` takes it. No points means linear. */
+export interface StudioSensorEdit {
+  id: string;
+  points: { input: number; output: number; isCorner: boolean }[];
+}
+
+/** One quick-setting or dynamics edit, as `rust_studio_set` takes it. Rust clamps the value. */
 export type StudioQuickChange =
   | { field: "size" | "opacity" | "flow"; value: number }
-  | { field: "spacing"; value: number; auto: boolean };
+  | { field: "spacing"; value: number; auto: boolean }
+  | { field: "scatterAxis"; axis: "x" | "y"; value: boolean }
+  | { field: "optionEnabled"; kind: string; value: boolean }
+  | { field: "optionStrength"; kind: string; value: number }
+  | { field: "optionUseCurve"; kind: string; value: boolean }
+  | { field: "optionCurveMode"; kind: string; value: number }
+  | { field: "optionSensors"; kind: string; sensors: StudioSensorEdit[] };
 
 /** Unsaved values of one preset. `null` means the file's value is in use. */
 export interface StudioQuickEdits {

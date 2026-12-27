@@ -1,4 +1,4 @@
-import { useState, useCallback, useId, useRef, type FC } from "react";
+import { useState, useCallback, useEffect, useId, useRef, type FC } from "react";
 import {
   Activity,
   Maximize2,
@@ -30,28 +30,26 @@ import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { useBrushStore } from "@/ui/stores/brush_store";
 import { useHorizontalWheelBinder } from "@/ui/hooks/useHorizontalWheelScroll";
+import type { SensorInputName } from "@/types/brush";
+import { useDiskOptions } from "@/ui/hooks/useDiskDynamicsSnapshot";
+import {
+  curveModeName,
+  curveModeNumber,
+  diskSensorLabel,
+  enqueueDiskOptionChanges,
+  type DiskOptionState,
+  type DiskOptionValues,
+} from "@/engine/brush/disk_dynamics";
 
-export type DynamicsParameterId =
-  | "size"
-  | "ratio"
-  | "spacing"
-  | "opacity"
-  | "flow"
-  | "softness"
-  | "angle"
-  | "jitter";
+/** Krita option name (disk presets) or a TS parameter id. */
+export type DynamicsParameterId = string;
 
-export type SensorTypeId =
-  | "pressure"
-  | "tilt_elevation"
-  | "tilt_azimuth"
-  | "stroke_direction"
-  | "initial_stroke_direction"
-  | "velocity"
-  | "distance"
-  | "random";
+/** A sensor id: a TS sensor id, or the Krita sensor id of a disk preset. */
+export type SensorTypeId = string;
 
+/** TS parameters use these four. A disk preset also has Krita's "difference", which the TS engine does not apply. */
 export type CalculationMode = "multiply" | "add" | "max" | "min";
+export type DiskCalculationMode = CalculationMode | "difference";
 
 export interface SensorDynamicsState {
   enabled: boolean;
@@ -64,13 +62,19 @@ export interface ParameterMultiDynamicsState {
   enabled: boolean;
   strength?: number; // 0.0 to 1.0 (Krita dynamic strength)
   selectedSensor: SensorTypeId;
-  calculationMode: CalculationMode;
+  calculationMode: DiskCalculationMode;
   sensors: Record<SensorTypeId, SensorDynamicsState>;
+  /** Disk presets only: Krita's checkbox state, the "Use curve" box and the Scatter axes. */
+  checkable?: boolean;
+  useCurve?: boolean;
+  axes?: { x: boolean; y: boolean };
 }
 
 export interface BrushDynamicsPanelProps {
   initialState?: Partial<Record<DynamicsParameterId, ParameterMultiDynamicsState>>;
   onChange?: (state: Record<DynamicsParameterId, ParameterMultiDynamicsState>) => void;
+  /** A disk (.kpp) preset id. Its options come from Rust and every edit goes to `rust_studio_set`; TS state is not used. */
+  diskPresetId?: string | null;
   className?: string;
 }
 
@@ -81,6 +85,71 @@ interface ParameterMeta {
   icon: FC<{ className?: string }>;
   defaultSensor: SensorTypeId;
   defaultCurve: () => CurvePoint[];
+  /** Disk presets: false when the engine does not apply this option yet. */
+  painted?: boolean;
+}
+
+/** Icons of the Krita options on a disk preset. The TS parameter icons are used for the same options where they exist. */
+const DISK_OPTION_ICONS: Record<string, FC<{ className?: string }>> = {
+  Size: Maximize2,
+  Ratio: Compass,
+  Spacing: Ruler,
+  Opacity: Eye,
+  Flow: Droplet,
+  Softness: CircleDot,
+  Rotation: RotateCw,
+  Scatter: Shuffle,
+  "Texture/Strength": CircleDot,
+};
+
+/** Builds the panel's parameter entry for one Krita option of a disk preset. */
+function diskParameterMeta(option: DiskOptionState): ParameterMeta {
+  return {
+    id: option.kind,
+    label: option.label,
+    description: option.painted ? "Krita option" : "Not painted yet",
+    icon: DISK_OPTION_ICONS[option.kind] ?? CircleDot,
+    defaultSensor: "pressure",
+    defaultCurve: createLinearCurve,
+    painted: option.painted,
+  };
+}
+
+/** The panel's state for one disk option, built from the snapshot. The selected sensor is kept when it still exists. */
+function paramStateFromDisk(option: DiskOptionState, previous?: ParameterMultiDynamicsState): ParameterMultiDynamicsState {
+  const sensors: Record<SensorTypeId, SensorDynamicsState> = {};
+  for (const sensor of option.sensors) {
+    sensors[sensor.id] = { enabled: sensor.checked, minOutput: 0, maxOutput: 1, curvePoints: sensor.curvePoints };
+  }
+  const keepSelected = previous && sensors[previous.selectedSensor] ? previous.selectedSensor : undefined;
+  return {
+    enabled: option.checkable ? option.checked : true,
+    checkable: option.checkable,
+    strength: option.strength,
+    useCurve: option.useCurve,
+    selectedSensor: keepSelected ?? option.sensors[0]?.id ?? "",
+    calculationMode: curveModeName(option.curveMode) as DiskCalculationMode,
+    sensors,
+    axes: option.axes,
+  };
+}
+
+/** The panel state as the disk queue compares it. */
+function diskValuesOf(state: ParameterMultiDynamicsState): DiskOptionValues {
+  return {
+    checkable: state.checkable ?? true,
+    checked: state.enabled,
+    useCurve: state.useCurve ?? false,
+    strength: state.strength ?? 1,
+    curveMode: curveModeNumber(state.calculationMode),
+    sensors: Object.entries(state.sensors).map(([id, sensor]) => ({ id, checked: sensor.enabled, curvePoints: sensor.curvePoints })),
+    axes: state.axes,
+  };
+}
+
+/** The sensor tabs of a disk option: every sensor in its state, with Krita's names. */
+function diskSensorMetas(state: ParameterMultiDynamicsState): SensorMeta[] {
+  return Object.keys(state.sensors).map((id) => ({ id, label: diskSensorLabel(id), icon: Activity, description: diskSensorLabel(id) }));
 }
 
 /**
@@ -285,13 +354,17 @@ function completeParamState(state: ParameterMultiDynamicsState): ParameterMultiD
 export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
   initialState,
   onChange,
+  diskPresetId = null,
   className = "",
 }) => {
+  const isDisk = diskPresetId !== null;
+  const diskOptions = useDiskOptions(diskPresetId);
   const [dynamicsState, setDynamicsState] = useState<Record<DynamicsParameterId, ParameterMultiDynamicsState>>(() => {
     const base = createDefaultDynamicsState();
+    if (isDisk) return {};
     if (initialState) {
       const completed = Object.fromEntries(
-        Object.entries(initialState).map(([paramId, paramState]) => [paramId, completeParamState(paramState)])
+        Object.entries(initialState).map(([paramId, paramState]) => [paramId, completeParamState(paramState!)])
       );
       return { ...base, ...completed };
     }
@@ -349,12 +422,13 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
       }
 
       // Sync calculation mode
-      void globalRustBrushBridge.setDynamicsCalculationMode(paramId, paramState.calculationMode);
-      globalWasmBrushBridge.setDynamicsCalculationMode(paramId, paramState.calculationMode);
+      const calculationMode = paramState.calculationMode as CalculationMode;
+      void globalRustBrushBridge.setDynamicsCalculationMode(paramId, calculationMode);
+      globalWasmBrushBridge.setDynamicsCalculationMode(paramId, calculationMode);
 
       // Sync into active preset for storage and live previews
       const anySensorActive = Object.values(paramState.sensors).some((s) => s.enabled);
-      const activeSensorId = paramState.selectedSensor;
+      const activeSensorId = paramState.selectedSensor as SensorInputName;
       const activeSensorConfig = paramState.sensors[activeSensorId];
 
       const multiSensorsMap: Record<string, any> = {};
@@ -376,7 +450,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
         ...existingMulti,
         [paramId]: {
           isEnabled: paramState.enabled,
-          calculationMode: paramState.calculationMode,
+          calculationMode,
           sensors: multiSensorsMap,
         },
       };
@@ -424,6 +498,14 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
     []
   );
 
+  // A disk preset's options come from Rust: the snapshot replaces the panel state, and only edits are sent back.
+  useEffect(() => {
+    if (!diskOptions) return;
+    setDynamicsState((prev) =>
+      Object.fromEntries(diskOptions.map((option) => [option.kind, paramStateFromDisk(option, prev[option.kind])]))
+    );
+  }, [diskOptions]);
+
   const updateParamState = (
     paramId: DynamicsParameterId,
     updater: (prev: ParameterMultiDynamicsState) => ParameterMultiDynamicsState
@@ -433,15 +515,24 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
         ...prev,
         [paramId]: updater(prev[paramId]),
       };
+      if (diskPresetId !== null) {
+        if (prev[paramId] && next[paramId]) {
+          enqueueDiskOptionChanges(diskPresetId, paramId, diskValuesOf(prev[paramId]), diskValuesOf(next[paramId]));
+        }
+        return next;
+      }
       onChange?.(next);
       syncToEngines(paramId, next[paramId]);
       return next;
     });
   };
 
-  const visibleParameters = globalDrawingEngine.hasNativeLoadedPreset?.()
-    ? PARAMETERS.filter((param) => KRITA_VISIBLE_PARAMETER_IDS.includes(param.id))
-    : PARAMETERS;
+  const diskParameters = diskOptions?.map(diskParameterMeta) ?? [];
+  const visibleParameters: readonly ParameterMeta[] = isDisk
+    ? diskParameters
+    : globalDrawingEngine.hasNativeLoadedPreset?.()
+      ? PARAMETERS.filter((param) => KRITA_VISIBLE_PARAMETER_IDS.includes(param.id))
+      : PARAMETERS;
 
   const scrollSensors = (paramId: string, direction: "left" | "right") => {
     const el = scrollContainersRef.current[paramId];
@@ -457,11 +548,14 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
     <div className={`flex flex-col gap-2.5 w-full max-w-full select-none ${className}`}>
       {visibleParameters.map((param) => {
         const paramState = dynamicsState[param.id];
+        if (!paramState) return null;
         const isExpanded = expandedParams.has(param.id);
         const isMasterEnabled = paramState.enabled;
         const activeSensorsCount = Object.values(paramState.sensors).filter((s) => s.enabled).length;
         const selectedSensorState = paramState.sensors[paramState.selectedSensor];
-        const selectedSensorMeta = SENSORS.find((s) => s.id === paramState.selectedSensor) ?? SENSORS[0];
+        const sensorList = isDisk ? diskSensorMetas(paramState) : SENSORS;
+        const selectedSensorMeta = sensorList.find((s) => s.id === paramState.selectedSensor) ?? sensorList[0];
+        const isCheckable = paramState.checkable ?? true;
         const ParamIcon = param.icon;
 
         return (
@@ -496,6 +590,11 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                   <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                     {param.label} Dynamics
                   </span>
+                  {param.painted === false && (
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 shrink-0">
+                      not painted yet
+                    </span>
+                  )}
                   {isMasterEnabled && activeSensorsCount > 0 && (
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 font-bold shrink-0">
                       {activeSensorsCount} {activeSensorsCount === 1 ? "Sensor" : "Sensors"}
@@ -509,7 +608,8 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                 className="flex items-center gap-2"
                 onClick={(e) => e.stopPropagation()}
               >
-                <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100">
+                {!isCheckable && <span className="text-[11px] text-zinc-500 dark:text-zinc-400">Always on</span>}
+                {isCheckable && <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100">
                   <span className="text-[11px] hidden xs:inline">{isMasterEnabled ? "Enabled" : "Disabled"}</span>
                   <input
                     type="checkbox"
@@ -524,7 +624,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                     title={`Enable or disable ${param.label} dynamics`}
                     aria-label={`Enable or disable ${param.label} dynamics`}
                   />
-                </label>
+                </label>}
               </div>
             </div>
 
@@ -562,7 +662,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                     onChange={(e) =>
                       updateParamState(param.id, (prev) => ({
                         ...prev,
-                        calculationMode: e.target.value as CalculationMode,
+                        calculationMode: e.target.value as DiskCalculationMode,
                       }))
                     }
                     className="bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs rounded-lg px-2.5 py-1 border border-zinc-200 dark:border-zinc-700 cursor-pointer focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -572,8 +672,44 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                     <option value="add">Addition</option>
                     <option value="max">Maximum</option>
                     <option value="min">Minimum</option>
+                    {isDisk && <option value="difference">Difference</option>}
                   </select>
                 </div>
+
+                {/* Disk presets: Krita's "Use curve" box, and the Scatter axes */}
+                {isDisk && (
+                  <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={paramState.useCurve ?? false}
+                      onChange={(e) =>
+                        updateParamState(param.id, (prev) => ({ ...prev, useCurve: e.target.checked }))
+                      }
+                      className="accent-blue-600 w-3.5 h-3.5 rounded cursor-pointer"
+                    />
+                    Use curve
+                  </label>
+                )}
+                {paramState.axes && (
+                  <div className="flex items-center gap-4 text-xs text-zinc-600 dark:text-zinc-400">
+                    {(["x", "y"] as const).map((axis) => (
+                      <label key={axis} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={paramState.axes?.[axis] ?? false}
+                          onChange={(e) =>
+                            updateParamState(param.id, (prev) => ({
+                              ...prev,
+                              axes: { x: prev.axes?.x ?? false, y: prev.axes?.y ?? false, [axis]: e.target.checked },
+                            }))
+                          }
+                          className="accent-blue-600"
+                        />
+                        {axis === "x" ? "X (along stroke)" : "Y (across stroke)"}
+                      </label>
+                    ))}
+                  </div>
+                )}
 
                 {/* Sensor Tabs Carousel Row */}
                 <div className="relative flex items-center w-full max-w-full">
@@ -594,7 +730,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                     }}
                     className="studio-scrollbar flex items-center gap-1.5 overflow-x-auto scroll-smooth flex-1 py-1"
                   >
-                    {SENSORS.map((s) => {
+                    {sensorList.map((s) => {
                       const isSelected = paramState.selectedSensor === s.id;
                       const isChecked = paramState.sensors[s.id].enabled;
                       const Icon = s.icon;

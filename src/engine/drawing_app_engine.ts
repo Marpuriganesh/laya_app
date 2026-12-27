@@ -894,13 +894,15 @@ export class DrawingAppEngine implements IDrawingEngine {
     const nativeOwned = this.nativeLoadedPresetId !== null;
     const { aspectRatio, angleRadians } = nativeTipGeometry(this.activeBrush);
 
+    // A disk preset's size, spacing, opacity and flow are in the native engine already (quick settings go through
+    // rust_studio_set), so they are not sent here. Omitted fields keep the engine's value.
     globalRustBrushBridge.setBrushConfig({
-      diameter: this.brushSize,
-      spacing: this.brushSpacing,
+      diameter: nativeOwned ? undefined : this.brushSize,
+      spacing: nativeOwned ? undefined : this.brushSpacing,
       softness: this.brushSoftness,
       color: rgb,
-      opacity: this.brushOpacity,
-      flow: this.brushFlow,
+      opacity: nativeOwned ? undefined : this.brushOpacity,
+      flow: nativeOwned ? undefined : this.brushFlow,
       size_by_pressure: nativeOwned ? undefined : this.sizeByPressure,
       opacity_by_pressure: nativeOwned ? undefined : this.opacityByPressure,
       is_erase: isErase,

@@ -7,12 +7,14 @@
 import type { StrokeTelemetryDto } from "@/types/telemetry";
 
 export interface BrushConfigDto {
-  diameter: number;
-  spacing: number;
+  /** Omitted for a disk preset: its size lives in the native engine (Rust `Option`). */
+  diameter?: number;
+  spacing?: number;
   softness: number;
   color: [number, number, number, number];
-  opacity: number;
-  flow: number;
+  /** Omitted for a disk preset, as `diameter`. */
+  opacity?: number;
+  flow?: number;
   /** Omitted when a preset loaded from disk owns the flag; the engine keeps its current value. */
   size_by_pressure?: boolean;
   /** Omitted when a preset loaded from disk owns the flag; the engine keeps its current value. */

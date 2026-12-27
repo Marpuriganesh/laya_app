@@ -18,6 +18,10 @@ import { BrushStudioCategories } from "@/ui/components/brush_studio/BrushStudioC
 import { BrushStudioInspector } from "@/ui/components/brush_studio/BrushStudioInspector";
 import { BrushStudioDrawingPad } from "@/ui/components/brush_studio/BrushStudioDrawingPad";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
+import { isDiskPresetId } from "@/engine/drawing_app_engine";
+import { captureDiskDynamicsBaseline, restoreDiskDynamicsBaseline } from "@/engine/brush/disk_dynamics";
+import { useBrushStore } from "@/ui/stores/brush_store";
+import { useDiskDynamicsSnapshot } from "@/ui/hooks/useDiskDynamicsSnapshot";
 
 export interface BrushStudioContentProps {
   sourcePreset?: BrushPreset | null;
@@ -131,7 +135,10 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
 
   // The attached studio checks the file's dirty state; a detached one only knows its own draft.
   const storeModified = useStore(brushPresetStore, (s) => selectIsModified(s, draftPreset.presetId));
-  const canSaveFile = isDetached ? isDirty : storeModified;
+  // A disk preset's dynamics are unsaved in Rust, not in the TS draft, so Rust's dirty flag counts too.
+  const diskPresetId = isDiskPresetId(draftPreset.presetId) ? draftPreset.presetId : null;
+  const diskDirty = useDiskDynamicsSnapshot(diskPresetId)?.dirty ?? false;
+  const canSaveFile = (isDetached ? isDirty : storeModified) || diskDirty;
   const [newBrushName, setNewBrushName] = useState<string | null>(null);
 
   // Changes are already live, so Done only closes.
@@ -139,16 +146,43 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
     onClose?.();
   }, [onClose]);
 
+  // A disk preset's dynamics live in Rust: they are baselined when the studio opens and after each save.
+  useEffect(() => {
+    if (diskPresetId === null) return;
+    captureDiskDynamicsBaseline(diskPresetId).catch((error: unknown) => console.warn("Failed to read brush dynamics:", error));
+  }, [diskPresetId]);
+
+  /** Sends the opening dynamics back to Rust (disk presets only). Resolves when Rust holds them. */
+  const revertDiskDynamics = useCallback(async () => {
+    if (diskPresetId === null) return;
+    await restoreDiskDynamicsBaseline(diskPresetId).catch((error: unknown) => console.warn("Failed to restore brush dynamics:", error));
+    useBrushStore.getState().bumpBrushSettingsRevision();
+  }, [diskPresetId]);
+
   const handleSave = useCallback(async () => {
     const written = await (onSave ?? saveBrush)();
-    if (written) markSaved();
-  }, [onSave, markSaved]);
+    if (!written) return;
+    markSaved();
+    if (diskPresetId !== null) {
+      await captureDiskDynamicsBaseline(diskPresetId).catch((error: unknown) => console.warn("Failed to read brush dynamics:", error));
+    }
+  }, [onSave, markSaved, diskPresetId]);
+
+  const handleReset = useCallback(() => {
+    revertToInitial();
+    void revertDiskDynamics();
+  }, [revertToInitial, revertDiskDynamics]);
 
   // Cancel, Cmd+W and the window's close button put the opening brush back before closing.
+  // A disk preset closes once Rust holds the opening dynamics, so the restore is not cut off.
   const handleCancel = useCallback(() => {
     revertToInitial();
-    onClose?.();
-  }, [revertToInitial, onClose]);
+    if (diskPresetId === null) {
+      onClose?.();
+      return;
+    }
+    void revertDiskDynamics().finally(() => onClose?.());
+  }, [revertToInitial, revertDiskDynamics, diskPresetId, onClose]);
 
   useEffect(() => {
     if (!cancelRef) return;
@@ -203,8 +237,8 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
 
           <button
             type="button"
-            onClick={revertToInitial}
-            disabled={!isDirty}
+            onClick={handleReset}
+            disabled={!isDirty && !diskDirty}
             title="Reset tweaks to baseline"
             aria-label="Reset tweaks to baseline"
             className={TOOLBAR_BUTTON_CLASS}
