@@ -69,7 +69,8 @@ pub enum TipShape {
     /// Krita `auto_brush`. `hfade`/`vfade` are 1 for a hard edge (`softness = 1 - fade`).
     /// `mask_id` is the `MaskGenerator` id (`default` = circle, `gauss`, or another Krita shape).
     /// `antialias` is `antialiasEdges`. `spikes` is the star point count (Krita `MaskGenerator spikes`, default 2).
-    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32, mask_id: String, antialias: bool, spikes: f32 },
+    /// `shape_type` is the `MaskGenerator type` (`circle`, or `rect` for a square; Krita writes `rect`). The engine draws only circles.
+    Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32, mask_id: String, shape_type: String, antialias: bool, spikes: f32 },
     /// A bitmap tip file. Size is `scale * tip width`.
     Predefined { brush_type: String, filename: String, scale: f32 },
 }

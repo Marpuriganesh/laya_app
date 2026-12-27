@@ -30,6 +30,18 @@ export interface StudioOptionDto {
   painted: boolean;
 }
 
+/** Which auto-tip choices the engine paints. A choice outside these lists, or a `false` flag, is shown as not painted yet. */
+export interface StudioAutoPaintedDto {
+  /** Mask ids the engine draws (`default`, `gauss`). */
+  masks: string[];
+  /** Shape types the engine draws (`circle`). */
+  shapes: string[];
+  verticalFade: boolean;
+  spikes: boolean;
+  density: boolean;
+  randomness: boolean;
+}
+
 export type StudioTipShapeDto =
   | {
       kind: "auto";
@@ -42,6 +54,9 @@ export type StudioTipShapeDto =
       spikes: number;
       density: number;
       randomness: number;
+      /** Krita `MaskGenerator type`: `circle`, or `rect` for a square. */
+      shapeType: string;
+      painted: StudioAutoPaintedDto;
     }
   | {
       kind: "predefined";
@@ -52,7 +67,8 @@ export type StudioTipShapeDto =
       fileMissing: boolean;
     };
 
-export type StudioTipDto = { angleRadians: number } & StudioTipShapeDto;
+/** The tip's angle and size (`diameter`, or `scale * image width`; `null` when the image width is unknown) and shape. */
+export type StudioTipDto = { angleRadians: number; size: number | null } & StudioTipShapeDto;
 
 /** The file's `Texture/Pattern` values. The strength is the `Texture/Strength` option. */
 export interface StudioTextureDto {
@@ -100,7 +116,10 @@ export type StudioQuickChange =
   | { field: "textureEnabled" | "textureInvert" | "textureAutoInvertOnErase" | "textureSoftTexturing" | "textureRandomOffsetX" | "textureRandomOffsetY"; value: boolean }
   | { field: "textureMode" | "textureCutoffPolicy"; value: number }
   | { field: "textureScale" | "textureBrightness" | "textureContrast" | "textureNeutralPoint" | "textureCutoffLeft" | "textureCutoffRight"; value: number }
-  | { field: "textureOffsetX" | "textureOffsetY"; value: number };
+  | { field: "textureOffsetX" | "textureOffsetY"; value: number }
+  | { field: "tipMaskId" | "tipShapeType"; value: string }
+  | { field: "tipAntialias"; value: boolean }
+  | { field: "tipRatio" | "tipFadeHorizontal" | "tipFadeVertical" | "tipAngle" | "tipSpikes" | "tipDensity" | "tipRandomness"; value: number };
 
 /** Unsaved values of one preset. `null` means the file's value is in use. */
 export interface StudioQuickEdits {
@@ -151,6 +170,7 @@ export const studioClient = {
   /** Subscribes to `brush-changed`, the full snapshot Rust sends after every change, in every window. */
   onBrushChanged: (handler: (snapshot: StudioSnapshot) => void): Promise<UnlistenFn> =>
     listen<StudioSnapshot>("brush-changed", (event) => handler(event.payload)),
+  /** PNG of the tip: the generated shape for an auto tip, the image for a predefined one. */
   tipImage: async (presetId: string) =>
     toImageBytes(await invoke<number[] | null>("rust_studio_tip_image", { presetId })),
   patternImage: async (presetId: string) =>

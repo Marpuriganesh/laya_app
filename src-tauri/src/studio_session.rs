@@ -16,6 +16,12 @@ pub const UNIT_RANGE: (f32, f32) = (0.0, 1.0);
 pub const SCATTER_STRENGTH_RANGE: (f32, f32) = (0.0, 5.0);
 /// Krita combine modes: 0 multiply, 1 add, 2 max, 3 min, 4 difference.
 pub const MAX_CURVE_MODE: u8 = 4;
+/// Krita auto-brush ratio (`KisMaskGenerator`), 0.01 to 1. Zero would divide by zero in the engine.
+pub const TIP_RATIO_RANGE: (f32, f32) = (0.01, 1.0);
+/// Krita star point count (`MaskGenerator spikes`). The loader never reads fewer than 2.
+pub const TIP_SPIKES_RANGE: (f32, f32) = (2.0, 20.0);
+/// Krita tip angle in degrees. Stored as radians in the file.
+pub const TIP_ANGLE_DEGREES_RANGE: (f32, f32) = (0.0, 360.0);
 /// Krita texture scale slider (`kis_texture_chooser.cpp`, 0 to 2). Zero would divide by zero in the engine.
 pub const TEXTURE_SCALE_RANGE: (f32, f32) = (0.01, 2.0);
 /// Krita texture brightness slider, -1 to 1.
@@ -99,6 +105,19 @@ pub enum StudioChange {
     OptionCurveMode { kind: KindName, value: u8 },
     /// Replaces the whole sensor list of the option. Unknown ids already in the file are kept.
     OptionSensors { kind: KindName, sensors: Vec<SensorEdit> },
+    /// Auto tip `MaskGenerator id`: `default` (Default), `soft` (Soft) or `gauss` (Gaussian).
+    TipMaskId { value: String },
+    /// Auto tip `MaskGenerator type`: `circle` or `rect` (Square).
+    TipShapeType { value: String },
+    TipAntialias { value: bool },
+    TipRatio { value: f32 },
+    TipFadeHorizontal { value: f32 },
+    TipFadeVertical { value: f32 },
+    /// Degrees, as Krita's angle box shows them. Stored as radians.
+    TipAngle { value: f32 },
+    TipSpikes { value: f32 },
+    TipDensity { value: f32 },
+    TipRandomness { value: f32 },
     TextureEnabled { value: bool },
     TextureMode { value: u8 },
     TextureScale { value: f32 },
@@ -138,6 +157,30 @@ pub struct OptionEdit {
 
 impl OptionEdit {
     fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Unsaved values of the preset's tip (`brush_definition`). `None` means the file's value is kept. Size and spacing
+/// are not here: they are `PresetEdits::size` and `spacing`. `angle` is in radians, as the file stores it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TipEdit {
+    pub mask_id: Option<String>,
+    pub shape_type: Option<String>,
+    pub antialias: Option<bool>,
+    pub ratio: Option<f32>,
+    pub fade_horizontal: Option<f32>,
+    pub fade_vertical: Option<f32>,
+    pub angle: Option<f32>,
+    pub spikes: Option<f32>,
+    pub density: Option<f32>,
+    pub randomness: Option<f32>,
+}
+
+impl TipEdit {
+    /// True when no tip field is unsaved.
+    pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 }
@@ -184,6 +227,7 @@ pub struct PresetEdits {
     pub scatter_axis_x: Option<bool>,
     pub scatter_axis_y: Option<bool>,
     pub options: BTreeMap<&'static str, OptionEdit>,
+    pub tip: TipEdit,
     pub texture: TextureEdit,
 }
 
@@ -209,6 +253,16 @@ impl PresetEdits {
             StudioChange::OptionUseCurve { kind, value } => self.option_mut(kind.0).use_curve = Some(value),
             StudioChange::OptionCurveMode { kind, value } => self.option_mut(kind.0).curve_mode = Some(value),
             StudioChange::OptionSensors { kind, sensors } => self.option_mut(kind.0).sensors = Some(sensors),
+            StudioChange::TipMaskId { value } => self.tip.mask_id = Some(value),
+            StudioChange::TipShapeType { value } => self.tip.shape_type = Some(value),
+            StudioChange::TipAntialias { value } => self.tip.antialias = Some(value),
+            StudioChange::TipRatio { value } => self.tip.ratio = Some(value),
+            StudioChange::TipFadeHorizontal { value } => self.tip.fade_horizontal = Some(value),
+            StudioChange::TipFadeVertical { value } => self.tip.fade_vertical = Some(value),
+            StudioChange::TipAngle { value } => self.tip.angle = Some(value.to_radians()),
+            StudioChange::TipSpikes { value } => self.tip.spikes = Some(value),
+            StudioChange::TipDensity { value } => self.tip.density = Some(value),
+            StudioChange::TipRandomness { value } => self.tip.randomness = Some(value),
             StudioChange::TextureEnabled { value } => self.texture.enabled = Some(value),
             StudioChange::TextureMode { value } => self.texture.mode = Some(value),
             StudioChange::TextureScale { value } => self.texture.scale = Some(value),
@@ -313,6 +367,25 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         StudioChange::OptionSensors { kind, sensors } => {
             StudioChange::OptionSensors { kind, sensors: sanitize_sensors(sensors)? }
         }
+        StudioChange::TipMaskId { value } => {
+            if !matches!(value.as_str(), "default" | "soft" | "gauss") {
+                return Err(format!("mask id {value} is not Default, Soft or Gaussian"));
+            }
+            StudioChange::TipMaskId { value }
+        }
+        StudioChange::TipShapeType { value } => {
+            if !matches!(value.as_str(), "circle" | "rect") {
+                return Err(format!("shape {value} is not Circle or Square"));
+            }
+            StudioChange::TipShapeType { value }
+        }
+        StudioChange::TipRatio { value } => StudioChange::TipRatio { value: clamp_finite(value, TIP_RATIO_RANGE)? },
+        StudioChange::TipFadeHorizontal { value } => StudioChange::TipFadeHorizontal { value: clamp_finite(value, UNIT_RANGE)? },
+        StudioChange::TipFadeVertical { value } => StudioChange::TipFadeVertical { value: clamp_finite(value, UNIT_RANGE)? },
+        StudioChange::TipAngle { value } => StudioChange::TipAngle { value: clamp_finite(value, TIP_ANGLE_DEGREES_RANGE)? },
+        StudioChange::TipSpikes { value } => StudioChange::TipSpikes { value: clamp_finite(value, TIP_SPIKES_RANGE)? },
+        StudioChange::TipDensity { value } => StudioChange::TipDensity { value: clamp_finite(value, UNIT_RANGE)? },
+        StudioChange::TipRandomness { value } => StudioChange::TipRandomness { value: clamp_finite(value, UNIT_RANGE)? },
         StudioChange::TextureMode { value } => {
             if value > MAX_TEXTURE_MODE {
                 return Err(format!("texture mode {value} is not one of 0 to {MAX_TEXTURE_MODE}"));
@@ -336,7 +409,8 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         StudioChange::TextureOffsetX { value } => StudioChange::TextureOffsetX { value: value.clamp(TEXTURE_OFFSET_RANGE.0, TEXTURE_OFFSET_RANGE.1) },
         StudioChange::TextureOffsetY { value } => StudioChange::TextureOffsetY { value: value.clamp(TEXTURE_OFFSET_RANGE.0, TEXTURE_OFFSET_RANGE.1) },
         // Flags need no clamp: any boolean is a valid value.
-        flag @ (StudioChange::TextureEnabled { .. }
+        flag @ (StudioChange::TipAntialias { .. }
+        | StudioChange::TextureEnabled { .. }
         | StudioChange::TextureInvert { .. }
         | StudioChange::TextureAutoInvertOnErase { .. }
         | StudioChange::TextureSoftTexturing { .. }
@@ -625,5 +699,61 @@ mod tests {
         edits.options.insert("Flow", OptionEdit::default());
         edits.drop_empty_options();
         assert_eq!(edits.options.len(), 1);
+    }
+
+    #[test]
+    fn tip_numbers_clamp_into_their_ranges_and_reject_non_finite() {
+        let ratio = sanitize_change(StudioChange::TipRatio { value: 0.0 }).unwrap();
+        assert_eq!(ratio, StudioChange::TipRatio { value: TIP_RATIO_RANGE.0 });
+        let fade = sanitize_change(StudioChange::TipFadeVertical { value: 3.0 }).unwrap();
+        assert_eq!(fade, StudioChange::TipFadeVertical { value: 1.0 });
+        let spikes = sanitize_change(StudioChange::TipSpikes { value: 99.0 }).unwrap();
+        assert_eq!(spikes, StudioChange::TipSpikes { value: TIP_SPIKES_RANGE.1 });
+        let angle = sanitize_change(StudioChange::TipAngle { value: -30.0 }).unwrap();
+        assert_eq!(angle, StudioChange::TipAngle { value: 0.0 });
+        for value in [f32::NAN, f32::INFINITY] {
+            assert!(sanitize_change(StudioChange::TipRatio { value }).is_err());
+            assert!(sanitize_change(StudioChange::TipAngle { value }).is_err());
+            assert!(sanitize_change(StudioChange::TipDensity { value }).is_err());
+        }
+    }
+
+    #[test]
+    fn tip_mask_and_shape_accept_only_krita_names() {
+        for id in ["default", "soft", "gauss"] {
+            assert!(sanitize_change(StudioChange::TipMaskId { value: id.to_string() }).is_ok());
+        }
+        assert!(sanitize_change(StudioChange::TipMaskId { value: "star".to_string() }).is_err());
+        assert!(sanitize_change(StudioChange::TipShapeType { value: "circle".to_string() }).is_ok());
+        assert!(sanitize_change(StudioChange::TipShapeType { value: "rect".to_string() }).is_ok());
+        assert!(sanitize_change(StudioChange::TipShapeType { value: "../x".to_string() }).is_err());
+    }
+
+    #[test]
+    fn tip_angle_is_kept_in_degrees_on_the_wire_and_stored_as_radians() {
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::TipAngle { value: 90.0 });
+        assert!((edits.tip.angle.unwrap() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert!(!edits.is_empty());
+    }
+
+    #[test]
+    fn tip_change_json_uses_field_names() {
+        let mask: StudioChange = serde_json::from_str(r#"{"field":"tipMaskId","value":"gauss"}"#).unwrap();
+        assert_eq!(mask, StudioChange::TipMaskId { value: "gauss".to_string() });
+        let fade: StudioChange = serde_json::from_str(r#"{"field":"tipFadeHorizontal","value":0.25}"#).unwrap();
+        assert_eq!(fade, StudioChange::TipFadeHorizontal { value: 0.25 });
+        let antialias: StudioChange = serde_json::from_str(r#"{"field":"tipAntialias","value":false}"#).unwrap();
+        assert_eq!(antialias, StudioChange::TipAntialias { value: false });
+    }
+
+    #[test]
+    fn tip_changes_land_in_the_tip_edit_only() {
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::TipSpikes { value: 3.0 });
+        edits.record(StudioChange::TipSpikes { value: 5.0 });
+        edits.record(StudioChange::TipRandomness { value: 0.5 });
+        assert_eq!((edits.tip.spikes, edits.tip.randomness), (Some(5.0), Some(0.5)));
+        assert!(edits.size.is_none() && edits.options.is_empty());
     }
 }

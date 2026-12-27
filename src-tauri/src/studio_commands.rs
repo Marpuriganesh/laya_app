@@ -4,7 +4,7 @@
 use crate::brush_commands::{install_engine_config, live_config_of_loaded};
 use crate::studio_dto::{studio_snapshot, StudioSnapshotDto, StudioSource};
 use crate::studio_edit::{apply_edits, drop_unchanged, edited_load, save_edits};
-use crate::studio_images::{pattern_png_for_file, tip_png_for_file};
+use crate::studio_images::{auto_tip_png, pattern_png_for_file, tip_png_for_file};
 use crate::studio_session::{sanitize_change, PresetEdits, StudioChange, StudioState};
 use crate::{preset_commands, preset_store, resources};
 use sketch_core::brush::kpp::{KppSettings, TipShape};
@@ -146,17 +146,22 @@ fn file_settings(presets_dir: &Path, preset_id: &str) -> Result<KppSettings, Str
     preset_store::load(presets_dir, preset_id).map_err(|error| error.to_string())?.settings().map_err(|error| error.to_string())
 }
 
-/// PNG bytes of the predefined tip image of `preset_id`. `null` when the preset has no image tip, the file is
-/// missing, or it cannot be decoded. Read-only: nothing is installed in the engine.
+/// PNG bytes of the tip of `preset_id`: the generated shape of an auto tip, or the image of a predefined tip. `null`
+/// when the preset has no tip, the image file is missing, or it cannot be decoded. Read-only: nothing is installed.
 #[tauri::command]
 pub async fn rust_studio_tip_image(app: tauri::AppHandle, preset_id: String) -> Result<Option<Vec<u8>>, String> {
     preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(&app)?;
     let settings = preset_store::load(&presets_dir, &preset_id).map_err(|error| error.to_string())?.settings().map_err(|error| error.to_string())?;
-    let Some(TipShape::Predefined { filename, .. }) = settings.tip.as_ref().map(|tip| &tip.shape) else {
+    let Some(tip) = settings.tip.as_ref() else {
         return Ok(None);
     };
-    Ok(read_asset(&brushes_dir, filename).and_then(|(name, bytes)| tip_png_for_file(&name, &bytes).ok()))
+    match &tip.shape {
+        TipShape::Auto { .. } => auto_tip_png(tip).map(Some),
+        TipShape::Predefined { filename, .. } => {
+            Ok(read_asset(&brushes_dir, filename).and_then(|(name, bytes)| tip_png_for_file(&name, &bytes).ok()))
+        }
+    }
 }
 
 /// PNG bytes of the texture pattern image of `preset_id`. `null` when the preset has no texture, the file is
@@ -267,5 +272,23 @@ mod tests {
         assert!(asset_missing(&dir, ".."));
         assert!(asset_missing(&dir, ""));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sk2_10_tip_values_appear_in_the_snapshot() {
+        let Some(dir) = crate::studio_edit::test_support::sketch_v2_dir() else {
+            eprintln!("skipped: test-brushes Sketch_V2 bundle is not on this machine");
+            return;
+        };
+        let snapshot = sk2_10_snapshot(&dir.join("patterns")).unwrap();
+        let tip = snapshot.tip.clone().expect("SK2-10 has a tip");
+        let crate::studio_dto::TipShapeDto::Auto { diameter, ratio, hfade, vfade, mask_id, shape_type, antialias, spikes, painted, .. } = tip.shape.clone() else {
+            panic!("SK2-10 has an auto tip: {:?}", tip);
+        };
+        assert_eq!((diameter, ratio, hfade, vfade), (80.0, 1.0, 0.49, 0.49));
+        assert_eq!((mask_id.as_str(), shape_type.as_str(), antialias, spikes), ("default", "rect", true, 2.0));
+        assert_eq!(tip.size, Some(80.0));
+        assert!(painted.masks.contains(&"default") && !painted.shapes.contains(&shape_type.as_str()), "the engine draws a circle, so a rect is not painted");
+        assert_eq!((tip.angle_radians, snapshot.spacing.auto, snapshot.spacing.fixed), (0.0, false, 0.1));
     }
 }

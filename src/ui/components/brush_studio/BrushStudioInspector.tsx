@@ -30,6 +30,7 @@ import {
 } from "@/engine/brush/procedural_textures";
 import { BrushDynamicsPanel } from "@/ui/components/BrushDynamicsPanel";
 import { DiskTexturePage } from "./DiskTexturePanel";
+import { DiskTipPage } from "./DiskTipPanel";
 import { ErrorBoundary } from "@/ui/components/ErrorBoundary";
 import { CurveEditor } from "@/ui/components/CurveEditor";
 import { BrushStrokePreview } from "@/ui/components/BrushStrokePreview";
@@ -38,79 +39,6 @@ import { isDiskPresetId } from "@/engine/drawing_app_engine";
 import { ShapeRotationDial } from "./ShapeRotationDial";
 import { StylusTiltArcWidget } from "./StylusTiltArcWidget";
 import type { BrushStudioCategoryId } from "./BrushStudioTypes";
-
-/** Krita's range for both spacing values (`KisSpacingSelectionWidget`). Matches `KRITA_SPACING_RANGE` in the engine. */
-const KPP_SPACING_MIN = 0.01;
-const KPP_SPACING_MAX = 10;
-
-/**
- * Spacing for a .kpp tip. Two values exist: the fixed spacing and the auto coefficient. Auto picks which one the
- * engine steps by. The inactive value is shown disabled, so the preset's own numbers are visible either way.
- */
-const KppSpacingControls: FC<{
-  params: PixelBrushParameters;
-  onUpdateEngineParams: (params: Partial<PixelBrushParameters>) => void;
-}> = ({ params, onUpdateEngineParams }) => {
-  const auto = params.autoSpacing ?? false;
-  const fixedValue = params.fixedSpacingFraction ?? params.spacingFraction;
-  const coeffValue = params.autoSpacingCoeff ?? params.spacingFraction;
-
-  const handleAutoToggle = (enabled: boolean) => {
-    onUpdateEngineParams({ autoSpacing: enabled, spacingFraction: enabled ? coeffValue : fixedValue });
-  };
-  const handleValueChange = (raw: string, isCoefficient: boolean) => {
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return;
-    const value = Math.min(KPP_SPACING_MAX, Math.max(KPP_SPACING_MIN, parsed));
-    onUpdateEngineParams(
-      isCoefficient
-        ? { autoSpacingCoeff: value, spacingFraction: value }
-        : { fixedSpacingFraction: value, spacingFraction: value }
-    );
-  };
-
-  return (
-    <div className="flex flex-col gap-3 w-full max-w-full">
-      <label className="flex items-center justify-between gap-2 text-xs">
-        <span className="font-medium text-zinc-700 dark:text-zinc-300">Auto</span>
-        <input
-          type="checkbox"
-          checked={auto}
-          onChange={(e) => handleAutoToggle(e.target.checked)}
-          className="accent-blue-600"
-        />
-      </label>
-      <label className="flex items-center justify-between gap-2 text-xs">
-        <span className={auto ? "text-zinc-400" : "font-medium text-zinc-700 dark:text-zinc-300"}>Spacing</span>
-        <input
-          type="number"
-          aria-label="Spacing"
-          min={KPP_SPACING_MIN}
-          max={KPP_SPACING_MAX}
-          step={0.01}
-          disabled={auto}
-          value={fixedValue}
-          onChange={(e) => handleValueChange(e.target.value, false)}
-          className="w-24 max-w-full rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-1.5 py-0.5 font-mono disabled:opacity-40"
-        />
-      </label>
-      <label className="flex items-center justify-between gap-2 text-xs">
-        <span className={auto ? "font-medium text-zinc-700 dark:text-zinc-300" : "text-zinc-400"}>Coefficient</span>
-        <input
-          type="number"
-          aria-label="Auto spacing coefficient"
-          min={KPP_SPACING_MIN}
-          max={KPP_SPACING_MAX}
-          step={0.01}
-          disabled={!auto}
-          value={coeffValue}
-          onChange={(e) => handleValueChange(e.target.value, true)}
-          className="w-24 max-w-full rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-1.5 py-0.5 font-mono disabled:opacity-40"
-        />
-      </label>
-    </div>
-  );
-};
 
 const BUILTIN_PROCEDURAL_TEXTURES: readonly BrushTextureConfig[] = [
   createDefaultCanvasTextureConfig(),
@@ -506,7 +434,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
   // 1. Stroke Path Inspector
   if (category === "stroke_path") {
     const spacingPercent = Math.round((params?.spacingFraction ?? 0.08) * 100);
-    // A .kpp brush's spacing uses KppSpacingControls (Krita's own ranges) instead of the legacy slider.
+    // A .kpp brush's spacing is edited on the Brush Tip page, with Krita's Auto switch. The legacy slider is not shown for it.
     const isKpp = isDiskPresetId(draftPreset.presetId);
 
     return (
@@ -516,8 +444,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Control dab stamp pacing and stroke jitter</p>
         </div>
 
-        {/* .kpp brushes get Krita's Auto/Spacing/Coefficient controls here instead of the legacy slider. */}
-        {isKpp && params && <KppSpacingControls params={params} onUpdateEngineParams={onUpdateEngineParams} />}
+        {isKpp && <p className="text-xs text-zinc-500 dark:text-zinc-400">Spacing for this Krita preset is on the Brush Tip page.</p>}
 
         {/* Spacing (legacy control; hidden for .kpp brushes) */}
         {!isKpp && (
@@ -751,7 +678,20 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
     );
   }
 
-  // 4. Shape Inspector
+  // 4. Brush Tip page of a disk preset: read and edited in Rust. The shape code below is the legacy path for other brushes.
+  if (category === "shape" && isDiskPresetId(draftPreset.presetId)) {
+    return (
+      <div className="flex flex-col gap-6 p-6">
+        <div>
+          <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Brush Tip</h3>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Tip shape, size, angle and spacing from the Krita preset</p>
+        </div>
+        <DiskTipPage presetId={draftPreset.presetId} />
+      </div>
+    );
+  }
+
+  // 4b. Shape Inspector (legacy, for brushes that are not disk presets)
   if (category === "shape") {
     const softness = params?.softness ?? 0.45;
     const isPredefined = params?.brushTip?.tipType === "predefined";
@@ -1539,6 +1479,8 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
   // 11. Properties Inspector
   if (category === "properties") {
     const size = Math.round(params?.baseSizePx ?? 32);
+    // A disk preset's size is the Brush Tip page's Size (Krita's tip size), so this page has no second size control for it.
+    const isKpp = isDiskPresetId(draftPreset.presetId);
 
     return (
       <div className="flex flex-col gap-6 p-6">
@@ -1547,21 +1489,25 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Sizing limits and preview presentation</p>
         </div>
 
-        {/* Brush Size */}
-        <div className="flex flex-col gap-2">
-          <div className="flex justify-between items-center text-xs">
-            <span className="font-medium text-zinc-700 dark:text-zinc-300">Base Brush Size</span>
-            <span className="font-mono text-zinc-500">{size}px</span>
+        {/* Brush Size (legacy control; a disk preset's size is on the Brush Tip page) */}
+        {isKpp ? (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">Brush size for this Krita preset is on the Brush Tip page.</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <div className="flex justify-between items-center text-xs">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">Base Brush Size</span>
+              <span className="font-mono text-zinc-500">{size}px</span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={300}
+              value={size}
+              onChange={(e) => onUpdateEngineParams({ baseSizePx: Number(e.target.value) })}
+              className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
+            />
           </div>
-          <input
-            type="range"
-            min={1}
-            max={300}
-            value={size}
-            onChange={(e) => onUpdateEngineParams({ baseSizePx: Number(e.target.value) })}
-            className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
-          />
-        </div>
+        )}
 
         {/* Preview Thumbnail */}
         <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-white/5 flex flex-col gap-2">

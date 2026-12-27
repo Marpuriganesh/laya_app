@@ -49,11 +49,13 @@ export type StudioImageState =
 
 /**
  * Object URL for the tip or pattern image of a preset. `presetId` null means no image is needed.
+ * Fetches again when `version` changes (the tip preview passes the snapshot revision, since its shape follows the edits).
  * Revokes the previous URL when it changes or unmounts.
  */
 export function useStudioImage(
   presetId: string | null,
-  fetchImage: (presetId: string) => Promise<Uint8Array | null>
+  fetchImage: (presetId: string) => Promise<Uint8Array | null>,
+  version = 0
 ): StudioImageState {
   const [result, setResult] = useState<{ presetId: string; state: StudioImageState } | null>(null);
 
@@ -76,7 +78,7 @@ export function useStudioImage(
       active = false;
       if (url !== null) URL.revokeObjectURL(url);
     };
-  }, [presetId, fetchImage]);
+  }, [presetId, fetchImage, version]);
 
   if (presetId === null) return { status: "idle" };
   if (result === null || result.presetId !== presetId) return { status: "loading" };

@@ -1,9 +1,16 @@
 //! PNG previews of a preset's predefined tip and texture pattern for the read-only Brush Studio.
 //! Decoding is sketch_core's (`decode_tip_file`, `decode_pattern_file`); this file only encodes the result as PNG.
 
-use sketch_core::brush::preset_load::{decode_pattern_file, decode_tip_file};
+use sketch_core::brush::kpp::{Tip, TipShape};
+use sketch_core::brush::krita_mask::AutoMask;
+use sketch_core::brush::preset_load::{decode_pattern_file, decode_tip_file, engine_auto_mask};
 use sketch_core::brush::texture::PatternData;
 use sketch_core::brush::tip::PredefinedTipData;
+
+/// Side of the square auto-tip preview, in pixels.
+const AUTO_PREVIEW_SIZE: u32 = 96;
+/// Radius of the preview shape as a fraction of half the preview side, so the edge never touches the border.
+const AUTO_PREVIEW_FILL: f32 = 0.9;
 
 /// Ink colour shown for a tip that has only an alpha mask (no colour pixels to show).
 const MASK_INK_RGB: [u8; 3] = [24, 24, 27];
@@ -28,6 +35,27 @@ pub fn tip_png(tip: &PredefinedTipData) -> Result<Vec<u8>, String> {
         None => mask_to_rgba(&tip.mask),
     };
     encode_png(tip.width, tip.height, png::ColorType::Rgba, &rgba)
+}
+
+/// RGBA PNG of an auto tip's shape, drawn with the same mask generator the engine uses (`krita_mask`). The size is
+/// not shown (the Size field does that), so the shape is fitted into the preview. Errors for a predefined tip.
+pub fn auto_tip_png(tip: &Tip) -> Result<Vec<u8>, String> {
+    let TipShape::Auto { hfade, ratio, mask_id, antialias, .. } = &tip.shape else {
+        return Err("only an auto tip has a generated preview".to_string());
+    };
+    let size = AUTO_PREVIEW_SIZE;
+    let radius = AUTO_PREVIEW_FILL * size as f32 / 2.0;
+    // `softness = 1 - hfade`, as the loader sets it.
+    let mask = AutoMask::new(engine_auto_mask(mask_id), radius, *ratio, tip.angle, 1.0 - hfade, *antialias);
+    let half = size as f32 / 2.0;
+    let alphas: Vec<u8> = (0..size * size)
+        .map(|index| {
+            let dx = (index % size) as f32 + 0.5 - half;
+            let dy = (index / size) as f32 + 0.5 - half;
+            mask.alpha_at_pixel(dx, dy)
+        })
+        .collect();
+    encode_png(size, size, png::ColorType::Rgba, &mask_to_rgba(&alphas))
 }
 
 /// Grayscale PNG of a pattern's luminance bytes.
@@ -125,5 +153,45 @@ mod tests {
         assert!(encode_png(2, 2, png::ColorType::Rgba, &[0; 4]).is_err());
         assert!(encode_png(0, 1, png::ColorType::Grayscale, &[]).is_err());
         assert!(encode_png(2, 1, png::ColorType::Grayscale, &[0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn auto_tip_preview_is_a_square_rgba_shape_with_the_edge_where_the_mask_puts_it() {
+        let tip = Tip {
+            shape: TipShape::Auto {
+                diameter: 12.0,
+                ratio: 1.0,
+                hfade: 1.0,
+                vfade: 1.0,
+                mask_id: "default".to_string(),
+                shape_type: "circle".to_string(),
+                antialias: false,
+                spikes: 2.0,
+            },
+            spacing: 0.1,
+            auto_spacing: false,
+            angle: 0.0,
+            density: 1.0,
+            randomness: 0.0,
+        };
+        let (width, height, color, pixels) = decode(&auto_tip_png(&tip).unwrap());
+        assert_eq!((width, height, color), (AUTO_PREVIEW_SIZE, AUTO_PREVIEW_SIZE, png::ColorType::Rgba));
+        let alpha_at = |x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize];
+        let centre = width / 2;
+        assert_eq!(alpha_at(centre, centre), 255, "the centre is inside a hard circle");
+        assert_eq!(alpha_at(0, 0), 0, "the corner is outside the circle");
+    }
+
+    #[test]
+    fn auto_tip_preview_refuses_a_predefined_tip() {
+        let tip = Tip {
+            shape: TipShape::Predefined { brush_type: "png_brush".to_string(), filename: "tip.png".to_string(), scale: 1.0 },
+            spacing: 0.1,
+            auto_spacing: false,
+            angle: 0.0,
+            density: 1.0,
+            randomness: 0.0,
+        };
+        assert!(auto_tip_png(&tip).is_err());
     }
 }

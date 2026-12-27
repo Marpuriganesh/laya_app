@@ -1,14 +1,14 @@
 // Texture page of a disk (.kpp) preset. Every value comes from the Rust snapshot and every edit goes to `rust_studio_set`.
 // The strength is the Krita `Texture/Strength` option, shown with the Dynamics option panel.
-import { useEffect, useState, type FC, type ReactNode } from "react";
+import { useEffect, useState, type FC } from "react";
 import { BrushDynamicsPanel } from "@/ui/components/BrushDynamicsPanel";
 import { useStudioImage } from "@/ui/hooks/useStudioSnapshot";
 import { useDiskDynamicsSnapshot } from "@/ui/hooks/useDiskDynamicsSnapshot";
 import { diskQuickSettings } from "@/engine/brush/disk_quick_settings";
+import { CheckField, NumberField, Section } from "./disk_field_controls";
 import {
   CUTOFF_POLICY_NAMES,
   TEXTURE_MODE_NAMES,
-  parseTextureNumber,
   textureFieldChange,
   textureModeLabel,
   type TextureFieldKey,
@@ -18,80 +18,8 @@ import { studioClient, type StudioTextureDto } from "@/engine/brush/studio_clien
 /** Krita's texture option names, as the Dynamics panel keys them. */
 const STRENGTH_KIND = "Texture/Strength";
 
-const INPUT_CLASS =
-  "w-24 max-w-full rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-1.5 py-0.5 font-mono disabled:opacity-40";
 const SELECT_CLASS =
   "w-full max-w-full bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs rounded-lg px-2.5 py-1 border border-zinc-200 dark:border-zinc-700 cursor-pointer";
-
-interface NumberFieldProps {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  suffix?: string;
-  onCommit: (value: number) => void;
-}
-
-/** A number box that commits on blur or Enter. Typing "0.5" passes through "0", so it must not commit each keystroke. */
-const NumberField: FC<NumberFieldProps> = ({ label, value, min, max, step, suffix, onCommit }) => {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
-
-  const commit = () => {
-    const parsed = parseTextureNumber(text);
-    if (parsed === null) {
-      setText(String(value));
-      return;
-    }
-    const clamped = Math.min(max, Math.max(min, parsed));
-    setText(String(clamped));
-    if (clamped !== value) onCommit(clamped);
-  };
-
-  return (
-    <label className="flex items-center justify-between gap-2 text-xs">
-      <span className="font-medium text-zinc-700 dark:text-zinc-300">{label}</span>
-      <span className="flex items-center gap-1">
-        <input
-          type="number"
-          aria-label={label}
-          min={min}
-          max={max}
-          step={step}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") commit();
-          }}
-          className={INPUT_CLASS}
-        />
-        {suffix && <span className="text-zinc-500 dark:text-zinc-400">{suffix}</span>}
-      </span>
-    </label>
-  );
-};
-
-const CheckField: FC<{ label: string; checked: boolean; onChange: (value: boolean) => void }> = ({ label, checked, onChange }) => (
-  <label className="flex items-center justify-between gap-2 text-xs">
-    <span className="font-medium text-zinc-700 dark:text-zinc-300">{label}</span>
-    <input
-      type="checkbox"
-      aria-label={label}
-      checked={checked}
-      onChange={(event) => onChange(event.target.checked)}
-      className="accent-blue-600"
-    />
-  </label>
-);
-
-const Section: FC<{ title: string; children: ReactNode }> = ({ title, children }) => (
-  <section className="flex flex-col gap-3 rounded-xl border border-zinc-200 dark:border-white/5 p-4">
-    <h4 className="text-xs font-bold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">{title}</h4>
-    {children}
-  </section>
-);
 
 /** Pattern block: enable box, file name, pixel size and preview. The file name is display only for now. */
 const PatternBlock: FC<{

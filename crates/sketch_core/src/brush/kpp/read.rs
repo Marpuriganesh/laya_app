@@ -62,6 +62,7 @@ fn read_tip(definition: &str) -> Option<Tip> {
             hfade: attribute(mask, "hfade", 1.0).clamp(0.0, 1.0),
             vfade: attribute(mask, "vfade", 1.0).clamp(0.0, 1.0),
             mask_id: mask.attribute("id").unwrap_or("default").to_string(),
+            shape_type: mask.attribute("type").unwrap_or("circle").to_string(),
             // Krita `KisMaskGenerator::fromXML` reads `antialiasEdges` with a default of 0.
             antialias: attribute(mask, "antialiasEdges", 0.0) != 0.0,
             spikes: attribute(mask, "spikes", 2.0).max(2.0),

@@ -41,7 +41,7 @@ fn reads_tip_and_options() {
     let settings = load().settings().unwrap();
     assert_eq!(settings.name, "Ink");
     let tip = settings.tip.clone().unwrap();
-    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false, spikes: 2.0 });
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 5.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), shape_type: "circle".into(), antialias: false, spikes: 2.0 });
     assert_eq!(tip.spacing, 0.1);
     let size = settings.option(OptionKind::Size).unwrap();
     assert!(size.checked && size.use_curve);
@@ -80,7 +80,7 @@ fn every_edit_survives_a_reload_and_keeps_unknown_data() {
     settings.airbrush = true;
     let tip = settings.tip.as_mut().unwrap();
     tip.spacing = 0.25;
-    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3, mask_id: "default".into(), antialias: true, spikes: 2.0 };
+    tip.shape = TipShape::Auto { diameter: 40.0, ratio: 0.5, hfade: 0.3, vfade: 0.3, mask_id: "default".into(), shape_type: "circle".into(), antialias: true, spikes: 2.0 };
     let size = &mut settings.options[0].1;
     size.mode = 2;
     size.sensors = vec![
@@ -119,7 +119,7 @@ fn zero_negative_and_non_finite_values_are_clamped_or_ignored() {
     let mut document = KppDocument::parse(&kpp(b"tEXt", &xml)).unwrap();
     let mut settings = document.settings().unwrap();
     let tip = settings.tip.clone().unwrap();
-    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: false, spikes: 2.0 });
+    assert_eq!(tip.shape, TipShape::Auto { diameter: 0.01, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), shape_type: "circle".into(), antialias: false, spikes: 2.0 });
     assert_eq!(tip.spacing, 0.1);
 
     settings.options[0].1.strength = f32::NAN;
@@ -442,4 +442,29 @@ fn spacing_pair_missing_or_negative_values_fall_back_or_clamp_to_zero() {
     assert_eq!(spacing_pair_for("useAutoSpacing=\"1\""), SpacingPair::default());
     assert_eq!(spacing_pair_for("spacing=\"-2\" autoSpacingCoeff=\"-1\"").fixed, 0.0);
     assert_eq!(spacing_pair_for("spacing=\"-2\" autoSpacingCoeff=\"-1\"").auto_coeff, 0.0);
+}
+
+#[test]
+fn square_shape_and_gaussian_mask_are_written_and_read_back() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    settings.tip.as_mut().unwrap().shape = TipShape::Auto {
+        diameter: 5.0,
+        ratio: 0.5,
+        hfade: 0.25,
+        vfade: 0.25,
+        mask_id: "gauss".into(),
+        shape_type: "rect".into(),
+        antialias: false,
+        spikes: 2.0,
+    };
+    document.apply(&settings).unwrap();
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap();
+    assert_eq!(reloaded.settings().unwrap().tip, settings.tip);
+    let xml = roxmltree::Document::parse(reloaded.xml()).unwrap();
+    let definition = super::splice::param_text(&xml, "brush_definition").unwrap();
+    let definition = roxmltree::Document::parse(&definition).unwrap();
+    let mask = definition.root_element().first_element_child().unwrap();
+    assert_eq!(mask.attribute("type"), Some("rect"));
+    assert_eq!(mask.attribute("id"), Some("gauss"));
 }

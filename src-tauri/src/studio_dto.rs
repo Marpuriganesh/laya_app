@@ -3,9 +3,10 @@
 
 use serde::Serialize;
 use sketch_core::brush::kpp::{CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
-use sketch_core::brush::preset_load::{texture_mode_painted, LoadedBrush};
+use sketch_core::brush::preset_load::{texture_mode_painted, LoadedBrush, PAINTED_AUTO_MASK_IDS, PAINTED_AUTO_SHAPE_TYPES};
 
 use crate::preset_dto::split_tags;
+use crate::studio_edit::file_size;
 use crate::studio_session::{PresetEdits, MAX_TEXTURE_MODE};
 
 /// Snapshot revision. Always 0 in this step; later steps bump it when Studio state changes.
@@ -71,11 +72,13 @@ impl StudioSnapshotDto {
     }
 }
 
-/// The tip angle plus the shape, flattened so `angleRadians` sits beside `kind`.
+/// The tip angle, the size and the shape, flattened so `angleRadians` sits beside `kind`. `size` is the file's size with
+/// the unsaved edits applied (`diameter`, or `scale * image width`). `null` when the image width is unknown.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TipDto {
     pub angle_radians: f32,
+    pub size: Option<f32>,
     #[serde(flatten)]
     pub shape: TipShapeDto,
 }
@@ -94,6 +97,10 @@ pub enum TipShapeDto {
         spikes: f32,
         density: f32,
         randomness: f32,
+        /// `circle` or `rect` (Square), the Krita `MaskGenerator type`.
+        shape_type: String,
+        /// Which of these the engine applies. A field it ignores is shown as not painted yet.
+        painted: AutoPaintedDto,
     },
     #[serde(rename_all = "camelCase")]
     Predefined {
@@ -103,6 +110,22 @@ pub enum TipShapeDto {
         image_width: Option<u32>,
         file_missing: bool,
     },
+}
+
+/// Which auto-tip choices the engine paints. The lists are the ids and shapes it draws; a choice outside them is shown
+/// as not painted yet. The flags are for fields the engine does not read at all.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoPaintedDto {
+    /// Mask ids the engine draws (`default`, `gauss`).
+    pub masks: Vec<&'static str>,
+    /// Shape types the engine draws (`circle`).
+    pub shapes: Vec<&'static str>,
+    /// The engine reads only the horizontal fade.
+    pub vertical_fade: bool,
+    pub spikes: bool,
+    pub density: bool,
+    pub randomness: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -224,12 +247,12 @@ fn painting_mode_name(paint_op_action: Option<i32>) -> &'static str {
 }
 
 fn tip_dto(tip: &Tip, source: &StudioSource) -> TipDto {
-    TipDto { angle_radians: tip.angle, shape: tip_shape_dto(tip, source) }
+    TipDto { angle_radians: tip.angle, size: file_size(source.settings, source.tip_image_width), shape: tip_shape_dto(tip, source) }
 }
 
 fn tip_shape_dto(tip: &Tip, source: &StudioSource) -> TipShapeDto {
     match &tip.shape {
-        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, antialias, spikes } => TipShapeDto::Auto {
+        TipShape::Auto { diameter, ratio, hfade, vfade, mask_id, shape_type, antialias, spikes } => TipShapeDto::Auto {
             diameter: *diameter,
             ratio: *ratio,
             hfade: *hfade,
@@ -239,6 +262,16 @@ fn tip_shape_dto(tip: &Tip, source: &StudioSource) -> TipShapeDto {
             spikes: *spikes,
             density: tip.density,
             randomness: tip.randomness,
+            shape_type: shape_type.clone(),
+            // The engine ignores the vertical fade, spikes, density and randomness: they are shown as not painted yet.
+            painted: AutoPaintedDto {
+                masks: PAINTED_AUTO_MASK_IDS.to_vec(),
+                shapes: PAINTED_AUTO_SHAPE_TYPES.to_vec(),
+                vertical_fade: false,
+                spikes: false,
+                density: false,
+                randomness: false,
+            },
         },
         TipShape::Predefined { brush_type, filename, scale } => TipShapeDto::Predefined {
             brush_type: brush_type.clone(),
@@ -396,6 +429,7 @@ mod tests {
                 hfade: 0.5,
                 vfade: 0.5,
                 mask_id: "default".to_string(),
+                shape_type: "circle".to_string(),
                 antialias: true,
                 spikes: 2.0,
             },
@@ -610,5 +644,40 @@ mod tests {
         let settings = fixture_settings(GRAINY);
         assert_eq!((snapshot.scatter.axis_x, snapshot.scatter.axis_y), (settings.scatter_axis_x, settings.scatter_axis_y));
         assert!(snapshot.spacing.fixed > 0.0 && snapshot.spacing.auto_coeff > 0.0);
+    }
+
+    #[test]
+    fn auto_tip_dto_gives_the_size_the_shape_and_what_the_engine_paints() {
+        let snapshot = snapshot_of(&fixture_settings(GRAINY));
+        let tip = snapshot.tip.expect("grainy has a tip");
+        let TipShapeDto::Auto { diameter, mask_id, shape_type, painted, .. } = tip.shape else {
+            panic!("grainy has an auto tip");
+        };
+        assert_eq!(tip.size, Some(diameter));
+        assert_eq!(shape_type, "circle");
+        // Only the ids the engine draws count as painted masks; any other id is drawn as a circle.
+        assert_eq!(painted.masks.contains(&mask_id.as_str()), matches!(mask_id.as_str(), "default" | "gauss"));
+        assert_eq!(painted.shapes, vec!["circle"]);
+        assert_eq!((painted.vertical_fade, painted.spikes, painted.density, painted.randomness), (false, false, false, false));
+    }
+
+    #[test]
+    fn predefined_tip_dto_size_is_scale_times_image_width() {
+        let mut settings = plain_settings(Some(Tip {
+            shape: TipShape::Predefined { brush_type: "png_brush".to_string(), filename: "tip.png".to_string(), scale: 0.5 },
+            ..auto_tip()
+        }));
+        settings.texture = None;
+        let loaded = loaded_for(&settings);
+        let source = StudioSource {
+            preset_id: "test.kpp",
+            settings: &settings,
+            loaded: &loaded,
+            tip_image_width: Some(64),
+            tip_file_missing: false,
+            pattern_missing: false,
+        };
+        assert_eq!(studio_snapshot(&source).tip.unwrap().size, Some(32.0));
+        assert_eq!(snapshot_of(&settings).tip.unwrap().size, None, "unknown width gives no size");
     }
 }

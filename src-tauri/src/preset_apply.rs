@@ -386,7 +386,7 @@ mod tests {
     }
 
     fn auto_tip() -> Tip {
-        Tip { shape: TipShape::Auto { diameter: 10.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: true, spikes: 2.0 }, spacing: 0.1, auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0 }
+        Tip { shape: TipShape::Auto { diameter: 10.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), shape_type: "circle".into(), antialias: true, spikes: 2.0 }, spacing: 0.1, auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0 }
     }
 
     fn incoming_of(settings: &KppSettings) -> PresetDto {

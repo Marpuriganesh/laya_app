@@ -430,6 +430,21 @@ fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
     }
 }
 
+/// The edge profile the engine draws for a Krita `MaskGenerator` id. Unknown ids draw as a circle, as the loader does.
+pub fn engine_auto_mask(mask_id: &str) -> AutoMaskShape {
+    if mask_id == "gauss" {
+        AutoMaskShape::Gauss
+    } else {
+        AutoMaskShape::Circle
+    }
+}
+
+/// Krita auto-brush `MaskGenerator` ids the engine draws. Any other id (for example `soft`) is drawn as a circle.
+pub const PAINTED_AUTO_MASK_IDS: [&str; 2] = ["default", "gauss"];
+
+/// `MaskGenerator type` values the engine draws. The engine only draws circles, so a square (`rect`) is not painted.
+pub const PAINTED_AUTO_SHAPE_TYPES: [&str; 1] = ["circle"];
+
 /// True when the engine paints this Krita `TexturingMode`. Other modes load as unsupported and are not painted.
 pub fn texture_mode_painted(mode: u8) -> bool {
     texture_blend_mode(mode).is_some()
@@ -794,7 +809,7 @@ mod tests {
     }
 
     fn auto_tip(diameter: f32, ratio: f32, hfade: f32, vfade: f32, spacing: f32, angle: f32) -> Tip {
-        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade, mask_id: "default".into(), antialias: true, spikes: 2.0 }, spacing, auto_spacing: false, angle, density: 1.0, randomness: 0.0 }
+        Tip { shape: TipShape::Auto { diameter, ratio, hfade, vfade, mask_id: "default".into(), shape_type: "circle".into(), antialias: true, spikes: 2.0 }, spacing, auto_spacing: false, angle, density: 1.0, randomness: 0.0 }
     }
 
     fn image_tip(filename: &str, scale: f32) -> Tip {
@@ -1127,7 +1142,7 @@ mod tests {
     #[test]
     fn gauss_mask_id_and_antialias_come_from_the_preset() {
         let tip = Tip {
-            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 0.5, vfade: 0.5, mask_id: "gauss".into(), antialias: false, spikes: 2.0 },
+            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 0.5, vfade: 0.5, mask_id: "gauss".into(), shape_type: "circle".into(), antialias: false, spikes: 2.0 },
             spacing: 0.1,
             auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         };
@@ -1140,7 +1155,7 @@ mod tests {
     #[test]
     fn unsupported_mask_id_is_drawn_as_circle_and_reported() {
         let tip = Tip {
-            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "soft".into(), antialias: true, spikes: 2.0 },
+            shape: TipShape::Auto { diameter: 12.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "soft".into(), shape_type: "circle".into(), antialias: true, spikes: 2.0 },
             spacing: 0.1,
             auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         };
@@ -1603,7 +1618,7 @@ mod painted_tests {
 
     fn auto_tip() -> Tip {
         Tip {
-            shape: TipShape::Auto { diameter: 10.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: true, spikes: 2.0 },
+            shape: TipShape::Auto { diameter: 10.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), shape_type: "circle".into(), antialias: true, spikes: 2.0 },
             spacing: 0.1,
             auto_spacing: false,
             angle: 0.0,
