@@ -14,6 +14,8 @@ pub mod settings;
 pub mod studio_commands;
 pub mod studio_images;
 pub mod studio_dto;
+pub mod studio_edit;
+pub mod studio_session;
 
 use brush_commands::{
     rust_brush_clear, rust_brush_clear_dynamics, rust_brush_get_telemetry, rust_brush_load_preset, rust_brush_set_blend_mode, rust_brush_set_config, rust_brush_set_paint_blocked,
@@ -40,7 +42,8 @@ use preset_commands::{
     rust_preset_delete, rust_preset_import, rust_preset_import_bytes, rust_preset_list, rust_preset_overwrite, rust_preset_save_new,
 };
 use settings::{rust_settings_load, rust_settings_save};
-use studio_commands::{rust_studio_open, rust_studio_pattern_image, rust_studio_tip_image};
+use studio_commands::{rust_studio_open, rust_studio_pattern_image, rust_studio_revert, rust_studio_save, rust_studio_set, rust_studio_tip_image};
+use studio_session::StudioState;
 use brush_library::{
     rust_brush_library_remove_bundle, rust_brush_library_set_collapsed, rust_brush_library_set_favourite, rust_brush_library_set_stabilizer,
     rust_brush_library_clear_stabilizer, rust_brush_library_state,
@@ -125,6 +128,7 @@ async fn close_window(
 pub fn run() {
     tauri::Builder::default()
         .manage(BrushEngineState::default())
+        .manage(StudioState::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -232,6 +236,9 @@ pub fn run() {
             rust_preset_import_bytes,
             // Brush Studio (read-only snapshot)
             rust_studio_open,
+            rust_studio_set,
+            rust_studio_revert,
+            rust_studio_save,
             rust_studio_tip_image,
             rust_studio_pattern_image,
             // Brush Library Commands

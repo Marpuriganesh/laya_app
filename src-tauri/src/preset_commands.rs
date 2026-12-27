@@ -2,10 +2,13 @@
 
 use crate::preset_dto::{parse_tip_width, preset_dto, PresetDto, PresetListDto, PresetWarningDto};
 use crate::preset_import::{self, ImportReport, ImportTargets};
+use crate::studio_commands::finish_save;
+use crate::studio_session::StudioState;
 use crate::{brush_library, preset_apply, preset_store, resources};
 use sketch_core::brush::kpp::TipShape;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tauri::State;
 
 /// The presets folder and the predefined tip (`brushes`) folder, created if missing.
 pub(crate) fn preset_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
@@ -38,18 +41,23 @@ pub async fn rust_preset_list(app: tauri::AppHandle) -> Result<PresetListDto, St
     Ok(PresetListDto { presets, warnings })
 }
 
-/// Writes the edited preset back to its own file.
+/// Writes the edited preset back to its own file. Unsaved Studio edits of the preset win for their fields.
 #[tauri::command]
-pub async fn rust_preset_overwrite(app: tauri::AppHandle, preset: PresetDto) -> Result<(), String> {
+pub async fn rust_preset_overwrite(app: tauri::AppHandle, state: State<'_, StudioState>, preset: PresetDto) -> Result<(), String> {
     let (presets_dir, brushes_dir) = preset_dirs(&app)?;
-    preset_apply::overwrite_preset(&presets_dir, &brushes_dir, &preset)
+    let edits = state.inner.lock().unwrap().edits_of(&preset.preset_id);
+    preset_apply::overwrite_preset(&presets_dir, &brushes_dir, &preset, &edits)?;
+    finish_save(&app, &state, &preset.preset_id)
 }
 
-/// Saves the edited preset as a new file. Returns the new preset id.
+/// Saves the edited preset as a new file. Returns the new preset id. Unsaved Studio edits of the source win for their fields.
 #[tauri::command]
-pub async fn rust_preset_save_new(app: tauri::AppHandle, source_id: String, preset: PresetDto) -> Result<String, String> {
+pub async fn rust_preset_save_new(app: tauri::AppHandle, state: State<'_, StudioState>, source_id: String, preset: PresetDto) -> Result<String, String> {
     let (presets_dir, brushes_dir) = preset_dirs(&app)?;
-    preset_apply::save_new_preset(&presets_dir, &brushes_dir, &source_id, &preset)
+    let edits = state.inner.lock().unwrap().edits_of(&source_id);
+    let new_id = preset_apply::save_new_preset(&presets_dir, &brushes_dir, &source_id, &preset, &edits)?;
+    finish_save(&app, &state, &source_id)?;
+    Ok(new_id)
 }
 
 /// Moves the preset file into `.deleted/`.

@@ -5,6 +5,8 @@
 use crate::preset_commands::predefined_tip_width;
 use crate::preset_dto::{preset_dto, sensor_id_for_input, CurvePointDto, DynamicsDto, EngineParametersDto, PresetDto};
 use crate::preset_store;
+use crate::studio_edit::apply_edits;
+use crate::studio_session::PresetEdits;
 use sketch_core::brush::kpp::{CurveOption, KppSettings, OptionKind, Sensor, Tip, TipShape};
 use std::path::Path;
 
@@ -18,25 +20,40 @@ const DYNAMICS_OPTIONS: [OptionKind; 5] =
 const DEFAULT_SENSOR_ID: &str = "pressure";
 
 /// Writes the edited `preset` back to its own file (`preset.preset_id`).
-pub fn overwrite_preset(presets_dir: &Path, brushes_dir: &Path, preset: &PresetDto) -> Result<(), String> {
-    let settings = edited_settings(presets_dir, brushes_dir, &preset.preset_id, preset)?;
+/// Unsaved Studio `edits` of the preset win over the DTO for their fields.
+pub fn overwrite_preset(presets_dir: &Path, brushes_dir: &Path, preset: &PresetDto, edits: &PresetEdits) -> Result<(), String> {
+    let settings = edited_settings(presets_dir, brushes_dir, &preset.preset_id, preset, edits)?;
     preset_store::overwrite(presets_dir, &preset.preset_id, &settings).map_err(|error| error.to_string())
 }
 
 /// Saves the edited `preset` as a new file named after its display name. The source is not changed.
 /// Returns the new preset id.
-pub fn save_new_preset(presets_dir: &Path, brushes_dir: &Path, source_id: &str, preset: &PresetDto) -> Result<String, String> {
-    let settings = edited_settings(presets_dir, brushes_dir, source_id, preset)?;
+pub fn save_new_preset(
+    presets_dir: &Path,
+    brushes_dir: &Path,
+    source_id: &str,
+    preset: &PresetDto,
+    edits: &PresetEdits,
+) -> Result<String, String> {
+    let settings = edited_settings(presets_dir, brushes_dir, source_id, preset, edits)?;
     let stem = file_stem_for(&preset.display_name);
     preset_store::save_new(presets_dir, source_id, &stem, &settings).map_err(|error| error.to_string())
 }
 
 /// Loads the current settings of `source_id` and applies the edit to them.
-fn edited_settings(presets_dir: &Path, brushes_dir: &Path, source_id: &str, preset: &PresetDto) -> Result<KppSettings, String> {
+fn edited_settings(
+    presets_dir: &Path,
+    brushes_dir: &Path,
+    source_id: &str,
+    preset: &PresetDto,
+    edits: &PresetEdits,
+) -> Result<KppSettings, String> {
     let document = preset_store::load(presets_dir, source_id).map_err(|error| error.to_string())?;
     let current = document.settings().map_err(|error| error.to_string())?;
     let tip_width = predefined_tip_width(brushes_dir, current.tip.as_ref().map(|tip| &tip.shape));
-    apply_dto(&current, preset, tip_width)
+    let mut settings = apply_dto(&current, preset, tip_width)?;
+    apply_edits(&mut settings, edits, tip_width)?;
+    Ok(settings)
 }
 
 /// File stem for a new preset: letters, digits, space, `-` and `_` are kept, anything else
@@ -106,7 +123,7 @@ fn apply_tip(settings: &mut KppSettings, before: &EngineParametersDto, after: &E
 
 /// Auto tips store a diameter. Predefined tips store `scale`, and `size = scale * width`,
 /// so a predefined tip is only resized when its width is known.
-fn set_base_size(tip: &mut Tip, size: f32, tip_width: Option<u32>) {
+pub(crate) fn set_base_size(tip: &mut Tip, size: f32, tip_width: Option<u32>) {
     let size = size.max(MIN_POSITIVE);
     match &mut tip.shape {
         TipShape::Auto { diameter, .. } => *diameter = size,
@@ -192,7 +209,7 @@ fn apply_dynamics(
 }
 
 /// The option of `kind`, added with defaults when the file does not have it.
-fn option_mut(settings: &mut KppSettings, kind: OptionKind) -> &mut CurveOption {
+pub(crate) fn option_mut(settings: &mut KppSettings, kind: OptionKind) -> &mut CurveOption {
     let index = match settings.options.iter().position(|(candidate, _)| *candidate == kind) {
         Some(index) => index,
         None => {
@@ -381,7 +398,7 @@ mod tests {
             let before = current_dto(presets.path(), &id);
             let mut incoming = current_dto(presets.path(), &id);
             edit(&mut incoming);
-            overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+            overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).unwrap();
             let after = current_dto(presets.path(), &id);
             assert_eq!(changed_paths(&to_json(&before), &to_json(&after)), expected_paths, "{name} on {id}");
             assert_eq!(value_at(&to_json(&after), edited_path), value_at(&to_json(&incoming), edited_path), "{name} on {id}");
@@ -396,7 +413,7 @@ mod tests {
             write_preset(presets.path(), &id, &bytes);
             let json = serde_json::to_string(&preset_dto(&id, &settings_of(presets.path(), &id), Vec::new(), None)).unwrap();
             let round_tripped: PresetDto = serde_json::from_str(&json).unwrap();
-            overwrite_preset(presets.path(), brushes.path(), &round_tripped).unwrap();
+            overwrite_preset(presets.path(), brushes.path(), &round_tripped, &PresetEdits::default()).unwrap();
             assert_eq!(fs::read(presets.path().join(&id)).unwrap(), bytes, "{id}");
         }
     }
@@ -456,11 +473,11 @@ mod tests {
         write_preset(presets.path(), &id, &bytes);
         let mut incoming = current_dto(presets.path(), &id);
         incoming.smoothing_config = None;
-        overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+        overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).unwrap();
         assert_eq!(fs::read(presets.path().join(&id)).unwrap(), bytes);
 
         incoming.smoothing_config = Some(serde_json::json!({"mode": "streamline", "amount": 0.4}));
-        overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+        overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).unwrap();
         let smoothing = settings_of(presets.path(), &id).laya_smoothing.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&smoothing).unwrap(), incoming.smoothing_config.unwrap());
     }
@@ -488,7 +505,7 @@ mod tests {
                 let before_dto = current_dto(presets.path(), &id);
                 let mut incoming = current_dto(presets.path(), &id);
                 disable(&mut incoming);
-                overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+                overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).unwrap();
                 let after = settings_of(presets.path(), &id);
                 let option_after = after.option(kind).unwrap();
                 assert!(!option_after.checked, "{id} {kind:?}");
@@ -511,7 +528,7 @@ mod tests {
                     OptionKind::Opacity => incoming.engine_parameters.opacity_dynamics = None,
                     _ => incoming.engine_parameters.flow_dynamics = None,
                 }
-                overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+                overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).unwrap();
                 let after = settings_of(presets.path(), &id);
                 if let Some(option) = after.option(kind) {
                     assert!(option.checked, "{id} {kind:?} must stay on");
@@ -528,7 +545,7 @@ mod tests {
             write_preset(presets.path(), &id, &bytes);
             let mut incoming = current_dto(presets.path(), &id);
             incoming.engine_parameters.size_dynamics = Some(dynamics("tiltX", &[(0.0, 0.2), (0.5, 0.8), (1.0, 1.0)]));
-            overwrite_preset(presets.path(), brushes.path(), &incoming).unwrap();
+            overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).unwrap();
             let after = settings_of(presets.path(), &id);
             let option = after.option(OptionKind::Size).unwrap();
             assert!(option.checked && option.use_curve, "{id}");
@@ -659,13 +676,13 @@ mod tests {
         let mut incoming = current_dto(presets.path(), &id);
         incoming.display_name = "My/Pen".into();
         incoming.engine_parameters.base_opacity = 0.5;
-        let new_id = save_new_preset(presets.path(), brushes.path(), &id, &incoming).unwrap();
+        let new_id = save_new_preset(presets.path(), brushes.path(), &id, &incoming, &PresetEdits::default()).unwrap();
         assert_eq!(new_id, "My_Pen.kpp");
         assert_eq!(fs::read(presets.path().join(&id)).unwrap(), bytes);
         let copy = current_dto(presets.path(), &new_id);
         assert_eq!(copy.display_name, "My/Pen");
         assert_eq!(copy.engine_parameters.base_opacity, 0.5);
-        assert_eq!(save_new_preset(presets.path(), brushes.path(), &id, &incoming).unwrap(), "My_Pen-1.kpp");
+        assert_eq!(save_new_preset(presets.path(), brushes.path(), &id, &incoming, &PresetEdits::default()).unwrap(), "My_Pen-1.kpp");
     }
 
     #[test]
@@ -674,7 +691,7 @@ mod tests {
         let brushes = TestDir::new("missing_brushes");
         let (_, bytes) = resource_presets().remove(0);
         let incoming = incoming_of(&KppDocument::parse(&bytes).unwrap().settings().unwrap());
-        assert!(overwrite_preset(presets.path(), brushes.path(), &incoming).is_err());
+        assert!(overwrite_preset(presets.path(), brushes.path(), &incoming, &PresetEdits::default()).is_err());
         assert!(fs::read_dir(presets.path()).unwrap().next().is_none());
     }
 }

@@ -6,6 +6,7 @@ use sketch_core::brush::kpp::{CurveOption, KppSettings, OptionKind, Sensor, Spac
 use sketch_core::brush::preset_load::LoadedBrush;
 
 use crate::preset_dto::split_tags;
+use crate::studio_session::PresetEdits;
 
 /// Snapshot revision. Always 0 in this step; later steps bump it when Studio state changes.
 const REVISION: u64 = 0;
@@ -26,7 +27,7 @@ pub struct StudioSource<'a> {
     pub pattern_missing: bool,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSnapshotDto {
     pub revision: u64,
@@ -53,10 +54,24 @@ pub struct StudioSnapshotDto {
     pub ignored: Vec<String>,
     /// Missing files and unsupported engines, one line each.
     pub warnings: Vec<String>,
+    /// Unsaved edits of this preset. Empty when the file is the whole truth.
+    pub unsaved: PresetEdits,
+    /// True when `unsaved` has any edit.
+    pub dirty: bool,
+}
+
+impl StudioSnapshotDto {
+    /// Adds the session's revision and unsaved edits to a file snapshot.
+    pub fn with_session(mut self, revision: u64, unsaved: PresetEdits) -> Self {
+        self.revision = revision;
+        self.dirty = !unsaved.is_empty();
+        self.unsaved = unsaved;
+        self
+    }
 }
 
 /// The tip angle plus the shape, flattened so `angleRadians` sits beside `kind`.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TipDto {
     pub angle_radians: f32,
@@ -64,7 +79,7 @@ pub struct TipDto {
     pub shape: TipShapeDto,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum TipShapeDto {
     #[serde(rename_all = "camelCase")]
@@ -89,7 +104,7 @@ pub enum TipShapeDto {
     },
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SpacingDto {
     /// Krita `useAutoSpacing`. False when there is no tip.
@@ -98,14 +113,14 @@ pub struct SpacingDto {
     pub auto_coeff: f32,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScatterDto {
     pub axis_x: bool,
     pub axis_y: bool,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionDto {
     /// Krita option name without the trailing slash, e.g. `Size` or `Texture/Strength`.
@@ -121,7 +136,7 @@ pub struct OptionDto {
     pub sensors: Vec<SensorDto>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SensorDto {
     pub id: String,
@@ -129,14 +144,14 @@ pub struct SensorDto {
     pub curve: Vec<StudioPointDto>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioPointDto {
     pub input: f32,
     pub output: f32,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TextureDto {
     pub enabled: bool,
@@ -172,6 +187,8 @@ pub fn studio_snapshot(source: &StudioSource) -> StudioSnapshotDto {
         texture: settings.texture.as_ref().map(|texture| texture_dto(texture, source.pattern_missing)),
         ignored: source.loaded.ignored.clone(),
         warnings: warnings(source),
+        unsaved: PresetEdits::default(),
+        dirty: false,
     }
 }
 

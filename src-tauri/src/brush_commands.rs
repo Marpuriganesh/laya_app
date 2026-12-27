@@ -5,7 +5,10 @@ use sketch_core::{
     TailPreview, TextureBlendMode, TextureConfig, TipRegistry,
 };
 use sketch_core::brush::preset_load::SensorCurve;
+use crate::studio_edit::apply_edits_to_config;
+use crate::studio_session::{PresetEdits, StudioState};
 use crate::{preset_store, resources};
+use tauri::State;
 
 /// Default artwork size: A4 portrait at 300 DPI. Mirrors DEFAULT_ARTWORK_* in src/types/document.ts.
 const DEFAULT_ARTWORK_WIDTH: u32 = 2480;
@@ -28,6 +31,8 @@ pub struct BrushSession {
     pub stroke_start_timestamp: f64,
     /// Set while the active brush uses an engine Laya cannot paint with. Native strokes are ignored.
     pub paint_blocked: bool,
+    /// Id of the preset whose settings are in `engine.config`, if one was loaded. Studio edits go live only for it.
+    pub loaded_preset_id: Option<String>,
 }
 
 impl Default for BrushEngineState {
@@ -40,6 +45,7 @@ impl Default for BrushEngineState {
                 pattern_registry: PatternRegistry::new(),
                 stroke_start_timestamp: 0.0,
                 paint_blocked: false,
+                loaded_preset_id: None,
             }),
         }
     }
@@ -82,6 +88,7 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     };
 
     let paint_blocked = guard.as_ref().is_some_and(|s| s.paint_blocked);
+    let loaded_preset_id = guard.as_ref().and_then(|s| s.loaded_preset_id.clone());
     let mut engine = PixelBrushEngine::new(config);
     engine.set_canvas_px_per_point(canvas_px_per_point);
     *guard = Some(BrushSession {
@@ -91,6 +98,7 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
         pattern_registry: patterns,
         stroke_start_timestamp: 0.0,
         paint_blocked,
+        loaded_preset_id,
     });
 }
 
@@ -1257,6 +1265,8 @@ pub struct BrushPresetLoadDto {
     pub fixed_spacing: f32,
     /// The `autoSpacingCoeff` the file stores, whether or not it is in use.
     pub auto_spacing_coeff: f32,
+    /// Unsaved Studio edits applied to the values above. Empty when the file is the whole truth.
+    pub unsaved: PresetEdits,
 }
 
 /// One Krita sensor curve for the Studio. `param` is the engine parameter (`size`, `opacity`, ...), and
@@ -1302,7 +1312,7 @@ fn studio_curves(curves: &[SensorCurve]) -> Vec<PresetCurveDto> {
 /// Shared app settings (color, LUT, smoothing, erase, antialias) are kept from the current engine config.
 /// An unsupported engine leaves the engine unchanged and reports `engineSupported: false`.
 #[tauri::command]
-pub async fn rust_brush_load_preset(app: tauri::AppHandle, preset_id: String) -> Result<BrushPresetLoadDto, String> {
+pub async fn rust_brush_load_preset(app: tauri::AppHandle, state: State<'_, StudioState>, preset_id: String) -> Result<BrushPresetLoadDto, String> {
     preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
     let (presets_dir, brushes_dir) = crate::preset_commands::preset_dirs(&app)?;
     let patterns_dir = resources::get_resources_root(&app).join("patterns");
@@ -1312,15 +1322,20 @@ pub async fn rust_brush_load_preset(app: tauri::AppHandle, preset_id: String) ->
     if loaded.config.is_erase {
         loaded.config.blend_mode = ColorBlendMode::Erase;
     }
+    let unsaved = state.inner.lock().unwrap().edits_of(&preset_id);
+    apply_edits_to_config(&mut loaded.config, &unsaved);
     if cfg!(debug_assertions) {
         match crate::brush_record::capture_preset(&presets_dir.join(&preset_id), &brushes_dir, &patterns_dir) {
             Ok(copy) => crate::brush_record::note_preset(copy),
             Err(error) => eprintln!("brush recorder: preset not captured: {error}"),
         }
     }
-    let dto = load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored, &loaded.dynamics_curves, loaded.spacing_pair);
+    let dto = BrushPresetLoadDto {
+        unsaved,
+        ..load_result_dto(&loaded.config, loaded.engine_supported, loaded.ignored, &loaded.dynamics_curves, loaded.spacing_pair)
+    };
     if loaded.engine_supported {
-        install_engine_config(loaded.config)?;
+        install_engine_config(loaded.config, &preset_id)?;
     }
     Ok(dto)
 }
@@ -1331,10 +1346,11 @@ fn current_engine_config() -> Result<BrushConfig, String> {
     Ok(session.engine.config.clone())
 }
 
-fn install_engine_config(config: BrushConfig) -> Result<(), String> {
+fn install_engine_config(config: BrushConfig, preset_id: &str) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let session = guard.as_mut().ok_or("native brush engine is not running")?;
     session.engine.config = config;
+    session.loaded_preset_id = Some(preset_id.to_string());
     #[cfg(target_os = "macos")]
     unsafe {
         trigger_native_overlay_repaint();
@@ -1355,6 +1371,16 @@ fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<St
         auto_spacing: config.auto_spacing,
         fixed_spacing: spacing_pair.fixed,
         auto_spacing_coeff: spacing_pair.auto_coeff,
+        unsaved: PresetEdits::default(),
+    }
+}
+
+/// Applies `edits` to the live engine config, but only when `preset_id` is the preset loaded in the engine.
+/// A preset that is not loaded leaves the engine alone.
+pub(crate) fn apply_edits_if_loaded(preset_id: &str, edits: &PresetEdits) {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    if let Some(session) = guard.as_mut().filter(|session| session.loaded_preset_id.as_deref() == Some(preset_id)) {
+        apply_edits_to_config(&mut session.engine.config, edits);
     }
 }
 
@@ -1445,7 +1471,7 @@ mod tests {
         let config = BrushConfig { diameter: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, ..BrushConfig::default() };
         let pair = SpacingPair { fixed: 0.4, auto_coeff: 2.5 };
         let dto = load_result_dto(&config, false, vec!["note".into()], &[], pair);
-        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, dynamics_curves: Vec::new(), auto_spacing: false, fixed_spacing: 0.4, auto_spacing_coeff: 2.5 });
+        assert_eq!(dto, BrushPresetLoadDto { engine_supported: false, ignored: vec!["note".into()], size: 12.0, opacity: 0.5, flow: 0.25, softness: 0.1, spacing: 0.2, dynamics_curves: Vec::new(), auto_spacing: false, fixed_spacing: 0.4, auto_spacing_coeff: 2.5, unsaved: PresetEdits::default() });
     }
 
     #[test]
