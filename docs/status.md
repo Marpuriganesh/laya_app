@@ -45,3 +45,16 @@ Last updated: 2026-12-26.
 - Tiling: steps 1–2 done; step 3 onward open (`docs/plans/tiled-layers.md`).
 - Credits: third-party brush fixtures in `test-brushes/` (Ink Pro Artist, Krita default resources,
   inkT, WaterC) need attribution before release.
+
+## Open items
+- Tilt check for 'SK2-14 Flat ColPen TILT' (file not yet imported). Plan: import, verify Studio curves, record upright and tilted strokes and log tilt/size/ratio/angle, fix only the wrong stage, replay, user pen test.
+- User reports rotation looks wrong after commit 37e7963. Offer to revert; need details.
+- Missing texture modes.
+- Procreate-style tilt later.
+- Moving average tuning.
+- Grab/pan lag: measure first, then one Metal texture with dirty rects.
+- Tiled layer storage: step 3 onward (`docs/plans/tiled-layers.md`).
+- Krita stroke recorder plugin (idea).
+- Brush folders with tag subfolders (agreed, after Studio test). Verify bundle tags are saved.
+- UI to add/remove tips and textures later.
+- Blend modes: see `docs/plans/blend-modes.md`.
