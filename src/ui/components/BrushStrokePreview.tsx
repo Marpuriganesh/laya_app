@@ -10,6 +10,9 @@ import type { BrushPreset, PredefinedBrushTip } from "@/types/brush";
 import { useTheme } from "@/ui/theme/ThemeProvider";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
+import { isDiskPresetId } from "@/engine/drawing_app_engine";
+import { studioClient } from "@/engine/brush/studio_client";
+import { createLatestRunner } from "@/engine/brush/latest_render";
 
 export interface BrushStrokePreviewProps {
   preset: BrushPreset;
@@ -29,9 +32,38 @@ export const BrushStrokePreview: FC<BrushStrokePreviewProps> = ({
   const brushSettingsRevision = useDocumentStore((s) => s.brushSettingsRevision);
   const activePresetId = useDocumentStore((s) => s.activePresetId);
 
+  // Disk presets are painted by Rust from the edited settings (see the effect below); this TS path is for other brushes.
+  const isDisk = isDiskPresetId(preset.presetId);
+
+  // A disk preset's strip comes from Rust, so unsaved Studio edits show here at once.
+  useEffect(() => {
+    if (!isDisk) return;
+    const presetId = preset.presetId;
+    const paintStrip = async () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      const pixels = await studioClient.stripPreview(presetId, canvas.width, canvas.height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx || pixels.length !== canvas.width * canvas.height * 4) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+    };
+    const runner = createLatestRunner<null>(paintStrip);
+    runner.request(null);
+    const unlisten = studioClient.onBrushChanged((snapshot) => {
+      if (snapshot.presetId === presetId) runner.request(null);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [isDisk, preset.presetId, width, height, brushSettingsRevision]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || isDisk) return;
 
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     canvas.width = Math.round(width * dpr);
@@ -238,7 +270,7 @@ export const BrushStrokePreview: FC<BrushStrokePreviewProps> = ({
     }
 
     ctx.restore();
-  }, [preset, width, height, resolvedTheme, brushSettingsRevision, activePresetId]);
+  }, [preset, width, height, resolvedTheme, brushSettingsRevision, activePresetId, isDisk]);
 
   return (
     <canvas

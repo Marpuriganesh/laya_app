@@ -181,6 +181,21 @@ function toImageBytes(bytes: number[] | null): Uint8Array | null {
   return bytes ? new Uint8Array(bytes) : null;
 }
 
+/** One stylus sample of a pad stroke, as `rust_studio_stroke_preview` takes it. `timeMs` counts from the stroke start. */
+export interface StudioStrokePoint {
+  x: number;
+  y: number;
+  pressure: number;
+  tiltX: number;
+  tiltY: number;
+  timeMs: number;
+}
+
+/** RGBA8 pixels from a raw Tauri response. */
+function toPixels(buffer: ArrayBuffer): Uint8ClampedArray<ArrayBuffer> {
+  return new Uint8ClampedArray(buffer);
+}
+
 export const studioClient = {
   open: (presetId: string) => invoke<StudioSnapshot>("rust_studio_open", { presetId }),
   /** Sets one quick setting as unsaved. Resolves with the new revision. */
@@ -194,4 +209,10 @@ export const studioClient = {
     toImageBytes(await invoke<number[] | null>("rust_studio_tip_image", { presetId })),
   patternImage: async (presetId: string) =>
     toImageBytes(await invoke<number[] | null>("rust_studio_pattern_image", { presetId })),
+  /** RGBA8 of one stroke of the edited preset on a `width` x `height` pad. Does not touch the live engine. */
+  strokePreview: async (presetId: string, width: number, height: number, points: StudioStrokePoint[], ink: [number, number, number]) =>
+    toPixels((await invoke("rust_studio_stroke_preview", { presetId, width, height, points, ink })) as ArrayBuffer),
+  /** RGBA8 of the standard S-curve preview of the edited preset. Does not touch the live engine. */
+  stripPreview: async (presetId: string, width: number, height: number) =>
+    toPixels((await invoke("rust_studio_strip_preview", { presetId, width, height })) as ArrayBuffer),
 };

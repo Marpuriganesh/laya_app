@@ -13,6 +13,7 @@ pub mod resources;
 pub mod settings;
 pub mod studio_commands;
 pub mod studio_images;
+pub mod studio_preview;
 pub mod studio_dto;
 pub mod studio_edit;
 pub mod studio_session;
@@ -43,6 +44,7 @@ use preset_commands::{
 };
 use settings::{rust_settings_load, rust_settings_save};
 use studio_commands::{rust_studio_open, rust_studio_pattern_image, rust_studio_revert, rust_studio_save, rust_studio_set, rust_studio_tip_image};
+use studio_preview::{rust_studio_stroke_preview, rust_studio_strip_preview};
 use studio_session::StudioState;
 use brush_library::{
     rust_brush_library_remove_bundle, rust_brush_library_set_collapsed, rust_brush_library_set_favourite, rust_brush_library_set_stabilizer,
@@ -241,6 +243,8 @@ pub fn run() {
             rust_studio_save,
             rust_studio_tip_image,
             rust_studio_pattern_image,
+            rust_studio_stroke_preview,
+            rust_studio_strip_preview,
             // Brush Library Commands
             rust_brush_library_state,
             rust_brush_library_set_favourite,

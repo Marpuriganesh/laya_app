@@ -32,3 +32,34 @@ describe("studioClient", () => {
     await expect(studioClient.open("Ink.kpp")).rejects.toBe("preset Ink.kpp is not a file");
   });
 });
+
+describe("studioClient previews", () => {
+  beforeEach(() => invokeMock.mockReset());
+
+  it("sends the stroke, pad size and ink to the stroke preview command", async () => {
+    invokeMock.mockResolvedValue(new Uint8Array([0, 0, 0, 0]).buffer);
+    const points = [{ x: 1, y: 2, pressure: 0.5, tiltX: 0, tiltY: 0, timeMs: 0 }];
+    const pixels = await studioClient.strokePreview("Ink.kpp", 440, 600, points, [24, 24, 27]);
+    expect(invokeMock).toHaveBeenLastCalledWith("rust_studio_stroke_preview", {
+      presetId: "Ink.kpp",
+      width: 440,
+      height: 600,
+      points,
+      ink: [24, 24, 27],
+    });
+    expect(pixels).toBeInstanceOf(Uint8ClampedArray);
+    expect(pixels.length).toBe(4);
+  });
+
+  it("sends the strip size to the strip preview command", async () => {
+    invokeMock.mockResolvedValue(new ArrayBuffer(8));
+    const pixels = await studioClient.stripPreview("Ink.kpp", 240, 36);
+    expect(invokeMock).toHaveBeenLastCalledWith("rust_studio_strip_preview", { presetId: "Ink.kpp", width: 240, height: 36 });
+    expect(pixels.length).toBe(8);
+  });
+
+  it("propagates a refused preview so the caller can show it", async () => {
+    invokeMock.mockRejectedValueOnce("preview size 0x600 is outside 1..=4096");
+    await expect(studioClient.strokePreview("Ink.kpp", 0, 600, [], [0, 0, 0])).rejects.toBe("preview size 0x600 is outside 1..=4096");
+  });
+});

@@ -9,6 +9,9 @@ import {
 import { Trash2, Wand2, Paintbrush } from "lucide-react";
 import { useTheme } from "@/ui/theme/ThemeProvider";
 import { WasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
+import { studioClient, type StudioStrokePoint } from "@/engine/brush/studio_client";
+import { createLatestRunner, type LatestRunner } from "@/engine/brush/latest_render";
+import { isDiskPresetId } from "@/engine/drawing_app_engine";
 import { curvePointFromDynamics, generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
 import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
 import type { StrokePoint } from "@/types/stroke";
@@ -21,10 +24,26 @@ export interface BrushStudioDrawingPadProps {
   className?: string;
 }
 
-interface PointWithPressure {
-  x: number;
-  y: number;
-  pressure: number;
+/** One disk-preset stroke for the Rust engine to paint. The ink is RGB. */
+interface DiskStrokeJob {
+  presetId: string;
+  points: StudioStrokePoint[];
+  ink: [number, number, number];
+}
+
+/** Paints one disk stroke from Rust onto the pad. The pixels are the pad size, so they fit the canvas exactly. */
+async function paintDiskStroke(canvas: HTMLCanvasElement | null, job: DiskStrokeJob): Promise<void> {
+  if (!canvas) return;
+  const pixels = await studioClient.strokePreview(job.presetId, canvas.width, canvas.height, job.points, job.ink);
+  const ctx = canvas.getContext("2d");
+  if (!ctx || pixels.length !== canvas.width * canvas.height * 4) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+}
+
+/** Sample points are the same samples as a user stroke: the time is already from the stroke start. */
+function sampleToDiskPoint(point: StrokePoint): StudioStrokePoint {
+  return { x: point.canvasX, y: point.canvasY, pressure: point.pressure, tiltX: point.tiltX, tiltY: point.tiltY, timeMs: point.timeMs };
 }
 
 export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
@@ -44,10 +63,16 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
   const { resolvedTheme } = useTheme();
 
   const isDrawingRef = useRef(false);
-  const pointsRef = useRef<PointWithPressure[]>([]);
+  const pointsRef = useRef<StudioStrokePoint[]>([]);
   const strokeStepCountRef = useRef(0);
   const lastTimeRef = useRef(0);
   const [hasUserDrawn, setHasUserDrawn] = useState(false);
+
+  // A disk preset (.kpp) is painted by Rust from the edited settings; the Wasm bridge is only used for other brushes.
+  const diskMode = isDiskPresetId(draftPreset.presetId);
+  const lastStrokeRef = useRef<StudioStrokePoint[]>([]);
+  // Only the newest stroke waits, so fast pointer moves never queue up Rust calls.
+  const [diskRunner] = useState<LatestRunner<DiskStrokeJob>>(() => createLatestRunner((job) => paintDiskStroke(canvasRef.current, job)));
 
   // Sync canvas size with container dimensions via ResizeObserver
   useEffect(() => {
@@ -80,13 +105,27 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
       bridgeRef.current.clear(0, 0, 0, 0);
     }
     pointsRef.current = [];
+    lastStrokeRef.current = [];
     strokeStepCountRef.current = 0;
     setHasUserDrawn(false);
   }, []);
 
+  // Paints `points` (time from the first point) as the pad's stroke. Only disk presets use Rust; others return here.
+  const requestDiskStroke = useCallback(
+    (points: StudioStrokePoint[]) => {
+      if (!diskMode) return;
+      const startMs = points[0]?.timeMs ?? 0;
+      const ink: [number, number, number] = resolvedTheme === "dark" ? [255, 255, 255] : [24, 24, 27];
+      const relative = points.map((point) => ({ ...point, timeMs: point.timeMs - startMs }));
+      lastStrokeRef.current = relative;
+      diskRunner.request({ presetId: draftPreset.presetId, points: relative, ink });
+    },
+    [diskMode, diskRunner, draftPreset.presetId, resolvedTheme]
+  );
+
   // Synchronize full draft preset parameters, tip geometry, dynamics, and textures to Wasm bridge
   const syncBridgeConfig = useCallback(() => {
-    if (!bridgeRef.current?.ready) return;
+    if (diskMode || !bridgeRef.current?.ready) return;
     const bridge = bridgeRef.current;
     const strokeRgb: [number, number, number] = resolvedTheme === "dark" ? [255, 255, 255] : [24, 24, 27];
 
@@ -216,7 +255,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
     if (draftSmoothing.movingAverage) {
       bridge.setMovingAverageConfig(draftSmoothing.movingAverage);
     }
-  }, [draftPreset, draftSmoothing, draftPressureCurve, resolvedTheme]);
+  }, [draftPreset, draftSmoothing, draftPressureCurve, resolvedTheme, diskMode]);
 
   // Initialize and resize isolated Wasm engine
   useEffect(() => {
@@ -225,7 +264,9 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
     if (width <= 0 || height <= 0) return;
 
     let bridge = bridgeRef.current;
-    if (!bridge) {
+    if (diskMode) {
+      setIsReady(true);
+    } else if (!bridge) {
       bridge = new WasmBrushBridge();
       bridgeRef.current = bridge;
       void bridge.initialize(width, height).then((ready) => {
@@ -245,11 +286,25 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
       canvas.width = width;
       canvas.height = height;
     }
+    // Setting the canvas size cleared it, so a disk stroke is painted again at the new size.
+    if (diskMode) requestDiskStroke(lastStrokeRef.current);
 
     return () => {
       active = false;
     };
-  }, [dimensions, syncBridgeConfig]);
+  }, [dimensions, syncBridgeConfig, diskMode, requestDiskStroke]);
+
+  // Re-paint the stroke when Rust reports a brush change (Studio edit, save, or preset load) for this preset.
+  useEffect(() => {
+    if (!diskMode) return;
+    const presetId = draftPreset.presetId;
+    const unlisten = studioClient.onBrushChanged((snapshot) => {
+      if (snapshot.presetId === presetId) requestDiskStroke(lastStrokeRef.current);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [diskMode, draftPreset.presetId, requestDiskStroke]);
 
   // Sync parameters when draft or ready state changes
   useEffect(() => {
@@ -295,7 +350,9 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
       });
     }
 
-    if (bridgeRef.current?.ready) {
+    if (diskMode) {
+      requestDiskStroke(points.map(sampleToDiskPoint));
+    } else if (bridgeRef.current?.ready) {
       bridgeRef.current.beginStroke(points[0], ctx);
       for (let i = 1; i < points.length; i++) {
         bridgeRef.current.extendStroke(points[i], ctx);
@@ -303,7 +360,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
       bridgeRef.current.finishStroke(ctx);
     }
     setHasUserDrawn(true);
-  }, [clearCanvas]);
+  }, [clearCanvas, diskMode, requestDiskStroke]);
 
   // Automatically draw a sample stroke initially if empty
   useEffect(() => {
@@ -337,10 +394,11 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
 
     isDrawingRef.current = true;
     setHasUserDrawn(true);
-    pointsRef.current = [{ x, y, pressure }];
-    strokeStepCountRef.current = 0;
     const now = performance.now();
+    pointsRef.current = [{ x, y, pressure, tiltX: (e.tiltX || 0) / 90, tiltY: (e.tiltY || 0) / 90, timeMs: now }];
+    strokeStepCountRef.current = 0;
     lastTimeRef.current = now;
+    requestDiskStroke(pointsRef.current);
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -379,8 +437,9 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
     const speed = (dist / dt) * 1000;
     lastTimeRef.current = now;
 
-    pointsRef.current.push({ x, y, pressure });
+    pointsRef.current.push({ x, y, pressure, tiltX: (e.tiltX || 0) / 90, tiltY: (e.tiltY || 0) / 90, timeMs: now });
     strokeStepCountRef.current++;
+    requestDiskStroke(pointsRef.current);
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -407,6 +466,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
     e.preventDefault();
     e.stopPropagation();
     isDrawingRef.current = false;
+    requestDiskStroke(pointsRef.current);
 
     const canvas = canvasRef.current;
     if (canvas && canvas.hasPointerCapture(e.pointerId)) {

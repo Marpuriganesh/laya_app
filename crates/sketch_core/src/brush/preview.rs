@@ -7,6 +7,7 @@ use crate::brush::preset_load::LoadedBrush;
 use crate::brush::{BrushConfig, PixelBrushEngine};
 use crate::composite::CompositeStack;
 use crate::stroke::StrokeEvent;
+use crate::brush::ColorBlendMode;
 
 /// Number of input samples after the first one. The stroke has one more event than this.
 const PREVIEW_STEP_COUNT: usize = 48;
@@ -92,19 +93,65 @@ fn s_curve_point(t: f32, width: u32, height: u32) -> (f32, f32) {
 }
 
 fn paint_s_curve(engine: &mut PixelBrushEngine, stack: &mut CompositeStack, width: u32, height: u32) {
-    for index in 0..=PREVIEW_STEP_COUNT {
-        let t = index as f32 / PREVIEW_STEP_COUNT as f32;
-        let (x, y) = s_curve_point(t, width, height);
-        let time = t * PREVIEW_DURATION_SECONDS;
-        let event = StrokeEvent::new(x, y, taper_pressure(t), time);
+    let events: Vec<StrokeEvent> = (0..=PREVIEW_STEP_COUNT)
+        .map(|index| {
+            let t = index as f32 / PREVIEW_STEP_COUNT as f32;
+            let (x, y) = s_curve_point(t, width, height);
+            StrokeEvent::new(x, y, taper_pressure(t), t * PREVIEW_DURATION_SECONDS)
+        })
+        .collect();
+    paint_events(engine, stack, &events);
+}
+
+/// Feeds `events` to the engine as one stroke: the first begins it, the rest extend it, then it is finished.
+/// Expects at least one event.
+fn paint_events(engine: &mut PixelBrushEngine, stack: &mut CompositeStack, events: &[StrokeEvent]) {
+    for (index, event) in events.iter().enumerate() {
         if index == 0 {
-            engine.begin_stroke_on_stack(event, stack);
+            engine.begin_stroke_on_stack(*event, stack);
         } else {
-            engine.paint_to_stack(event, stack);
+            engine.paint_to_stack(*event, stack);
         }
     }
     engine.finish_stroke_on_stack(stack);
     engine.end_stroke();
+}
+
+/// One input sample of a Studio stroke. A sample with a non-finite x, y or time is dropped. Pressure and tilt
+/// are clamped to their ranges; a non-finite pressure or tilt counts as 0.
+pub fn sanitize_stroke_event(event: StrokeEvent) -> Option<StrokeEvent> {
+    if !(event.x.is_finite() && event.y.is_finite() && event.time.is_finite()) {
+        return None;
+    }
+    let finite_or_zero = |value: f32| if value.is_finite() { value } else { 0.0 };
+    Some(StrokeEvent {
+        pressure: finite_or_zero(event.pressure).clamp(0.0, 1.0),
+        tilt_x: finite_or_zero(event.tilt_x).clamp(-1.0, 1.0),
+        tilt_y: finite_or_zero(event.tilt_y).clamp(-1.0, 1.0),
+        ..event
+    })
+}
+
+/// The config a pad stroke is painted with: the preset as the Studio edits it, drawn as plain ink in `ink`.
+/// An eraser paints ink here, as the drawing pad always has, so its stroke stays visible on the transparent pad.
+pub fn pad_stroke_config(config: &BrushConfig, ink: [u8; 4]) -> BrushConfig {
+    BrushConfig { color: ink, is_erase: false, blend_mode: ColorBlendMode::Normal, ..config.clone() }
+}
+
+/// RGBA8 pixels of one stroke on a `width` x `height` transparent pad, `width * height * 4` bytes, with the stroke at
+/// its real size (no fitting). Empty when either side is zero. Invalid samples are dropped first. A stroke with no
+/// usable sample, or an unsupported engine, gives a blank pad.
+pub fn render_stroke(loaded: &LoadedBrush, width: u32, height: u32, events: &[StrokeEvent], ink: [u8; 4]) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let mut stack = CompositeStack::with_background(width, height, [0, 0, 0, 0], false);
+    let usable: Vec<StrokeEvent> = events.iter().copied().filter_map(sanitize_stroke_event).collect();
+    if loaded.engine_supported && !usable.is_empty() {
+        let config = pad_stroke_config(&loaded.config, ink);
+        paint_events(&mut PixelBrushEngine::new(config), &mut stack, &usable);
+    }
+    stack.get_display_pixels().to_vec()
 }
 
 #[cfg(test)]
@@ -226,5 +273,55 @@ mod tests {
     fn tiny_canvas_paints_without_panicking() {
         let loaded = loaded_with_diameter(64.0, true);
         assert_eq!(render_preview(&loaded, 1, 1).len(), 4);
+    }
+
+    #[test]
+    fn stroke_with_no_samples_or_zero_size_is_blank_or_empty() {
+        let loaded = loaded_with_diameter(12.0, true);
+        assert!(render_stroke(&loaded, 0, 40, &[], [0, 0, 0, 255]).is_empty());
+        let blank = render_stroke(&loaded, 40, 30, &[], [0, 0, 0, 255]);
+        assert_eq!(blank.len(), 40 * 30 * 4);
+        assert_eq!(ink_pixel_count(&blank), 0);
+    }
+
+    #[test]
+    fn stroke_paints_ink_along_the_given_points() {
+        let loaded = loaded_with_diameter(10.0, true);
+        let events: Vec<StrokeEvent> = (0..10).map(|i| StrokeEvent::new(10.0 + i as f32 * 8.0, 30.0, 0.8, i as f32 * 0.02)).collect();
+        let pixels = render_stroke(&loaded, 120, 60, &events, [20, 20, 20, 255]);
+        assert_eq!(pixels.len(), 120 * 60 * 4);
+        assert!(ink_pixel_count(&pixels) > 0);
+    }
+
+    #[test]
+    fn stroke_drops_non_finite_samples_and_keeps_the_rest() {
+        let loaded = loaded_with_diameter(10.0, true);
+        let good = StrokeEvent::new(20.0, 20.0, 1.0, 0.0);
+        let bad = [StrokeEvent::new(f32::NAN, 20.0, 1.0, 0.0), StrokeEvent::new(20.0, f32::INFINITY, 1.0, 0.0), StrokeEvent::new(20.0, 20.0, 1.0, f32::NAN)];
+        let only_bad = render_stroke(&loaded, 40, 40, &bad, [0, 0, 0, 255]);
+        assert_eq!(ink_pixel_count(&only_bad), 0);
+        let mixed = [bad[0], good, bad[1]];
+        assert!(ink_pixel_count(&render_stroke(&loaded, 40, 40, &mixed, [0, 0, 0, 255])) > 0);
+    }
+
+    #[test]
+    fn sanitize_clamps_pressure_and_tilt_and_zeroes_nan_ones() {
+        let clean = sanitize_stroke_event(StrokeEvent::with_tilt(1.0, 2.0, 9.0, 0.5, -4.0, 0.3)).unwrap();
+        assert_eq!((clean.pressure, clean.tilt_x, clean.tilt_y), (1.0, -1.0, 0.3));
+        let nan_pressure = sanitize_stroke_event(StrokeEvent::with_tilt(1.0, 2.0, f32::NAN, 0.5, f32::NAN, -9.0)).unwrap();
+        assert_eq!((nan_pressure.pressure, nan_pressure.tilt_x, nan_pressure.tilt_y), (0.0, 0.0, -1.0));
+        let negative = sanitize_stroke_event(StrokeEvent::new(1.0, 2.0, -0.5, 0.0)).unwrap();
+        assert_eq!(negative.pressure, 0.0);
+    }
+
+    #[test]
+    fn eraser_pad_stroke_paints_ink_in_the_given_color() {
+        let mut eraser = loaded_with_diameter(10.0, true);
+        eraser.config.is_erase = true;
+        eraser.config.blend_mode = ColorBlendMode::Erase;
+        let config = pad_stroke_config(&eraser.config, [9, 8, 7, 255]);
+        assert!(!config.is_erase);
+        assert_eq!(config.blend_mode, ColorBlendMode::Normal);
+        assert_eq!(config.color, [9, 8, 7, 255]);
     }
 }
