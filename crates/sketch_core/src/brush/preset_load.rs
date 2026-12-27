@@ -218,10 +218,22 @@ fn apply_image_tip(tip: &Tip, filename: &str, scale: f32, asset: Option<&AssetFi
 fn load_image_tip(filename: &str, asset: Option<&AssetFile>) -> Result<PredefinedTipData, String> {
     let (name, bytes) = matching_asset(filename, asset)
         .ok_or_else(|| format!("tip file {} is missing; shown as round", base_name(filename)))?;
+    decode_tip_file(name, bytes).map_err(|reason| {
+        if extension(name) == "gbr" || extension(name) == "png" {
+            unreadable(name, &reason)
+        } else {
+            reason
+        }
+    })
+}
+
+/// Decodes a predefined tip file (`.gbr` or `.png`) by its name. Shared by the engine loader and the Studio preview.
+/// Errors name the file's problem only: the loader adds its own "shown as round" wording around it.
+pub fn decode_tip_file(name: &str, bytes: &[u8]) -> Result<PredefinedTipData, String> {
     match extension(name).as_str() {
-        "gbr" => parse_gbr(bytes).map(|(tip, _)| tip).map_err(|reason| unreadable(name, &reason)),
+        "gbr" => parse_gbr(bytes).map(|(tip, _)| tip),
         "png" => {
-            let (width, height, rgba) = decode_png_rgba(bytes).map_err(|reason| unreadable(name, &reason))?;
+            let (width, height, rgba) = decode_png_rgba(bytes)?;
             Ok(PredefinedTipData::from_rgba(width, height, &rgba))
         }
         _ => Err(format!("tip file {} is not supported (only .gbr and .png); shown as round", base_name(name))),
@@ -282,6 +294,11 @@ fn expand_to_rgba(color_type: png::ColorType, data: &[u8]) -> Result<Vec<u8>, St
 fn load_pattern(filename: &str, asset: Option<&AssetFile>) -> Result<PatternData, String> {
     let (name, bytes) = matching_asset(filename, asset)
         .ok_or_else(|| format!("pattern file {} is missing; texture not applied", base_name(filename)))?;
+    decode_pattern_file(name, bytes)
+}
+
+/// Decodes a pattern file (`.pat` or `.png`) by its name to 8-bit luminance. Shared by the engine loader and the Studio preview.
+pub fn decode_pattern_file(name: &str, bytes: &[u8]) -> Result<PatternData, String> {
     match extension(name).as_str() {
         "pat" => parse_pat(bytes).map(|(pattern, _)| pattern).map_err(|reason| pattern_unreadable(name, &reason)),
         "png" => {

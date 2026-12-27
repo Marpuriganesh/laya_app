@@ -2,10 +2,12 @@
 //! It never installs the brush into the engine and never changes global state.
 
 use crate::studio_dto::{studio_snapshot, StudioSnapshotDto, StudioSource};
+use crate::studio_images::{pattern_png_for_file, tip_png_for_file};
 use crate::{preset_commands, preset_store, resources};
 use sketch_core::brush::kpp::TipShape;
 use sketch_core::brush::preset_files::{self, safe_asset_name};
 use sketch_core::brush::BrushConfig;
+use std::fs;
 use std::path::Path;
 
 /// Returns the snapshot of preset `preset_id`. The preset is read from disk and mapped; nothing is installed.
@@ -35,6 +37,41 @@ pub async fn rust_studio_open(app: tauri::AppHandle, preset_id: String) -> Resul
         pattern_missing,
     };
     Ok(studio_snapshot(&source))
+}
+
+/// PNG bytes of the predefined tip image of `preset_id`. `null` when the preset has no image tip, the file is
+/// missing, or it cannot be decoded. Read-only: nothing is installed in the engine.
+#[tauri::command]
+pub async fn rust_studio_tip_image(app: tauri::AppHandle, preset_id: String) -> Result<Option<Vec<u8>>, String> {
+    preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
+    let (presets_dir, brushes_dir) = preset_commands::preset_dirs(&app)?;
+    let settings = preset_store::load(&presets_dir, &preset_id).map_err(|error| error.to_string())?.settings().map_err(|error| error.to_string())?;
+    let Some(TipShape::Predefined { filename, .. }) = settings.tip.as_ref().map(|tip| &tip.shape) else {
+        return Ok(None);
+    };
+    Ok(read_asset(&brushes_dir, filename).and_then(|(name, bytes)| tip_png_for_file(&name, &bytes).ok()))
+}
+
+/// PNG bytes of the texture pattern image of `preset_id`. `null` when the preset has no texture, the file is
+/// missing, or it cannot be decoded. Read-only: nothing is installed in the engine.
+#[tauri::command]
+pub async fn rust_studio_pattern_image(app: tauri::AppHandle, preset_id: String) -> Result<Option<Vec<u8>>, String> {
+    preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
+    let (presets_dir, _) = preset_commands::preset_dirs(&app)?;
+    let patterns_dir = resources::get_resources_root(&app).join("patterns");
+    let settings = preset_store::load(&presets_dir, &preset_id).map_err(|error| error.to_string())?.settings().map_err(|error| error.to_string())?;
+    let Some(texture) = settings.texture.as_ref() else {
+        return Ok(None);
+    };
+    Ok(read_asset(&patterns_dir, &texture.pattern_file).and_then(|(name, bytes)| pattern_png_for_file(&name, &bytes).ok()))
+}
+
+/// Reads `dir/<basename>` for a preset asset name. `None` for unsafe names, missing or unreadable files.
+/// Returns the safe base name too, because the decoder picks the format from its extension.
+fn read_asset(dir: &Path, file_name: &str) -> Option<(String, Vec<u8>)> {
+    let name = safe_asset_name(file_name)?;
+    let bytes = fs::read(dir.join(name)).ok()?;
+    Some((name.to_string(), bytes))
 }
 
 /// True when the asset named by the preset is not a file in `dir`. An unsafe name counts as missing.

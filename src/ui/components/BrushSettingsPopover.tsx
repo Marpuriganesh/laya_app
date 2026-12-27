@@ -16,7 +16,11 @@ import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { useBrushStudioDraft, type StudioExternalLevels } from "@/ui/hooks/useBrushStudioDraft";
 import { BrushStudioCategories } from "@/ui/components/brush_studio/BrushStudioCategories";
 import { BrushStudioInspector } from "@/ui/components/brush_studio/BrushStudioInspector";
+import { BrushStudioKritaPanel } from "@/ui/components/brush_studio/BrushStudioKritaPanel";
 import { BrushStudioDrawingPad } from "@/ui/components/brush_studio/BrushStudioDrawingPad";
+import { isKritaCategory } from "@/ui/components/brush_studio/BrushStudioTypes";
+import { useStudioSnapshot } from "@/ui/hooks/useStudioSnapshot";
+import { isDiskPresetId } from "@/engine/drawing_app_engine";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 
 export interface BrushStudioContentProps {
@@ -121,13 +125,15 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
     isDirty,
     selectedCategory,
     setSelectedCategory,
-    updateDraftEngineParams,
     updateDraftSmoothing,
     updateDraftPressureCurve,
     updateDraftMetadata,
     revertToInitial,
     markSaved,
   } = useBrushStudioDraft(sourcePreset, { applyDraft: onApply, externalLevels });
+
+  // Read-only Krita snapshot of the open .kpp. Only a disk preset has one; it re-fetches when the id changes.
+  const studioSnapshot = useStudioSnapshot(isDiskPresetId(draftPreset.presetId) ? draftPreset.presetId : null);
 
   // The attached studio checks the file's dirty state; a detached one only knows its own draft.
   const storeModified = useStore(brushPresetStore, (s) => selectIsModified(s, draftPreset.presetId));
@@ -280,17 +286,20 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
 
         {/* Middle Settings Inspector */}
         <div className={INSPECTOR_SCROLL_CLASS}>
-          <BrushStudioInspector
-            category={selectedCategory}
-            draftPreset={draftPreset}
-            draftSmoothing={draftSmoothing}
-            draftPressureCurve={draftPressureCurve}
-            onUpdateEngineParams={updateDraftEngineParams}
-            onUpdateSmoothing={updateDraftSmoothing}
-            onUpdatePressureCurve={updateDraftPressureCurve}
-            onUpdateMetadata={updateDraftMetadata}
-            onRevertToInitial={revertToInitial}
-          />
+          {isKritaCategory(selectedCategory) ? (
+            <BrushStudioKritaPanel category={selectedCategory} studio={studioSnapshot} />
+          ) : (
+            <BrushStudioInspector
+              category={selectedCategory}
+              draftPreset={draftPreset}
+              draftSmoothing={draftSmoothing}
+              draftPressureCurve={draftPressureCurve}
+              onUpdateSmoothing={updateDraftSmoothing}
+              onUpdatePressureCurve={updateDraftPressureCurve}
+              onUpdateMetadata={updateDraftMetadata}
+              onRevertToInitial={revertToInitial}
+            />
+          )}
         </div>
 
         {/* Right Interactive Drawing Pad */}
