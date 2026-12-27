@@ -16,7 +16,7 @@ use super::dynamics::{
 };
 use super::kpp::{CurveOption, CurvePoint, KppSettings, OptionKind, SpacingPair, Texture, Tip, TipShape};
 use super::krita_mask::AutoMaskShape;
-use super::resource::{parse_gbr, parse_pat};
+use super::resource::{parse_gbr, parse_gih_width, parse_pat};
 use super::scatter::ScatterConfig;
 use super::tip::{BrushTipType, PredefinedTipData};
 use super::texture::{PatternData, TextureConfig, TextureCutoffPolicy};
@@ -190,7 +190,7 @@ fn strength_or_one(settings: &KppSettings, kind: OptionKind) -> f32 {
 
 fn apply_tip(tip: Option<&Tip>, asset: Option<&AssetFile>, config: &mut BrushConfig, ignored: &mut Vec<String>) {
     let Some(tip) = tip else {
-        return round_fallback(config, 0.0, FALLBACK_SPACING, "no brush tip; shown as round", ignored);
+        return round_fallback(config, 0.0, FALLBACK_SPACING, FALLBACK_DIAMETER, "no brush tip; shown as round", ignored);
     };
     config.auto_spacing = tip.auto_spacing;
     match &tip.shape {
@@ -248,8 +248,22 @@ fn apply_image_tip(tip: &Tip, filename: &str, scale: f32, asset: Option<&AssetFi
             config.softness = 0.0;
             config.spacing = spacing;
         }
-        Err(reason) => round_fallback(config, angle, spacing, &reason, ignored),
+        Err(reason) => {
+            let diameter = gih_round_diameter(filename, asset, scale).unwrap_or(FALLBACK_DIAMETER);
+            round_fallback(config, angle, spacing, diameter, &reason, ignored);
+        }
     }
+}
+
+/// Round diameter for a `.gih` tip the engine cannot paint yet: Krita's `scale * cellwidth`, so the
+/// round stand-in matches the size Krita shows. `None` for other files or when the asset is missing or unreadable.
+fn gih_round_diameter(filename: &str, asset: Option<&AssetFile>, scale: f32) -> Option<f32> {
+    if extension(filename) != "gih" {
+        return None;
+    }
+    let (_, bytes) = matching_asset(filename, asset)?;
+    let width = parse_gih_width(bytes)?;
+    Some(clamp_diameter(positive_or(scale, 1.0) * width as f32))
 }
 
 fn load_image_tip(filename: &str, asset: Option<&AssetFile>) -> Result<PredefinedTipData, String> {
@@ -282,8 +296,8 @@ fn unreadable(name: &str, reason: &str) -> String {
 }
 
 /// Round, unrotated tip used when the preset's tip cannot be shown.
-fn round_fallback(config: &mut BrushConfig, angle: f32, spacing: f32, reason: &str, ignored: &mut Vec<String>) {
-    config.diameter = FALLBACK_DIAMETER;
+fn round_fallback(config: &mut BrushConfig, angle: f32, spacing: f32, diameter: f32, reason: &str, ignored: &mut Vec<String>) {
+    config.diameter = diameter;
     config.tip_type = BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: angle };
     config.softness = 0.0;
     config.spacing = spacing;
@@ -993,6 +1007,45 @@ mod tests {
             assert_close(loaded.config.diameter, FALLBACK_DIAMETER);
             assert!(loaded.ignored[0].contains(expected), "{name}: {:?}", loaded.ignored);
         }
+    }
+
+    const SK2_01_PRESET: &str = "../../test-brushes/_sweep/bundles/Sketch_V2/paintoppresets/c) SK2-01 2B Details.kpp";
+    const SK2_01_TIP: &str = "../../test-brushes/_sweep/bundles/Sketch_V2/brushes/circle_hard_eroded.gih";
+
+    fn gih_bytes(header: &str, cell_width: u32) -> Vec<u8> {
+        let mut bytes = format!("Name\n{header}\n").into_bytes();
+        bytes.extend_from_slice(&28u32.to_be_bytes());
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&cell_width.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn gih_tip_falls_back_to_round_at_krita_size() {
+        // Krita size = scale * cellwidth = 0.0585938 * 256 = 15.
+        let assets = BrushAssets { tip: asset("cells.gih", gih_bytes("3 ncells:3 cellwidth:256", 256)), pattern: None };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip("cells.gih", 0.0585938))), &BrushConfig::default(), &assets);
+        assert_close(loaded.config.diameter, 15.0);
+        assert_eq!(loaded.config.tip_type, BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: 0.0 });
+        assert!(loaded.ignored[0].contains("not supported"), "{:?}", loaded.ignored);
+    }
+
+    #[test]
+    fn corrupt_gih_tip_keeps_the_default_round_size() {
+        let assets = BrushAssets { tip: asset("cells.gih", vec![1, 2, 3]), pattern: None };
+        let loaded = load_brush(&plain_settings("paintbrush", Some(image_tip("cells.gih", 0.0585938))), &BrushConfig::default(), &assets);
+        assert_close(loaded.config.diameter, FALLBACK_DIAMETER);
+    }
+
+    #[test]
+    fn real_sk2_01_gih_tip_loads_as_round_at_15_px() {
+        let (Ok(preset), Ok(tip)) = (std::fs::read(SK2_01_PRESET), std::fs::read(SK2_01_TIP)) else {
+            return; // the test-brushes bundle is optional
+        };
+        let settings = crate::brush::kpp::KppDocument::parse(&preset).unwrap().settings().unwrap();
+        let assets = BrushAssets { tip: asset("circle_hard_eroded.gih", tip), pattern: None };
+        let loaded = load_brush(&settings, &BrushConfig::default(), &assets);
+        assert_close(loaded.config.diameter, 15.0);
     }
 
     #[test]

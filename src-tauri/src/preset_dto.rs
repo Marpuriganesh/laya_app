@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use sketch_core::brush::kpp::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, Tip, TipShape};
+use sketch_core::brush::resource::parse_gih_width;
 
 const ENGINE_ID: &str = "pixelbrush";
 const PAINTOP_PIXEL: &str = "paintbrush";
@@ -270,8 +271,9 @@ fn curve_points(curve: &[CurvePoint]) -> Vec<CurvePointDto> {
 }
 
 /// Reads the pixel width of a predefined tip file from its bytes. PNG: big-endian `u32` at
-/// byte 16 (IHDR width). GBR: big-endian `u32` at byte 8. Returns `None` if the file is too
-/// short, has the wrong signature, or the width is zero.
+/// byte 16 (IHDR width). GBR: big-endian `u32` at byte 8. GIH: the `cellwidth:` text header
+/// (see `parse_gih_width`). Returns `None` if the file is too short, has the wrong signature,
+/// or the width is zero.
 pub fn parse_tip_width(file_name: &str, bytes: &[u8]) -> Option<u32> {
     const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
     let lower = file_name.to_ascii_lowercase();
@@ -282,6 +284,8 @@ pub fn parse_tip_width(file_name: &str, bytes: &[u8]) -> Option<u32> {
         read_be_u32(bytes, 16)?
     } else if lower.ends_with(".gbr") {
         read_be_u32(bytes, 8)?
+    } else if lower.ends_with(".gih") {
+        parse_gih_width(bytes)?
     } else {
         return None;
     };
@@ -444,6 +448,32 @@ mod tests {
         gbr.extend_from_slice(&12u32.to_be_bytes());
         gbr.extend_from_slice(&12u32.to_be_bytes());
         assert_eq!(parse_tip_width("bokey_circle.gbr", &gbr), Some(12));
+    }
+
+    #[test]
+    fn real_sk2_01_gih_tip_maps_to_15_px_everywhere() {
+        let preset_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../test-brushes/_sweep/bundles/Sketch_V2/paintoppresets/c) SK2-01 2B Details.kpp");
+        let tip_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../test-brushes/_sweep/bundles/Sketch_V2/brushes/circle_hard_eroded.gih");
+        let (Ok(preset_bytes), Ok(tip_bytes)) = (std::fs::read(preset_path), std::fs::read(tip_path)) else {
+            return; // the test-brushes bundle is optional
+        };
+        let settings = KppDocument::parse(&preset_bytes).unwrap().settings().unwrap();
+        let width = parse_tip_width("circle_hard_eroded.gih", &tip_bytes);
+        assert_eq!(width, Some(256));
+        // List DTO (base size) and studio snapshot (file size) must both read 15.
+        // The file stores scale as 0.0585938, so the product is 15.000012: allow 1e-3 px.
+        let list_size = preset_dto("sk2-01", &settings, Vec::new(), width).engine_parameters.base_size_px;
+        let studio_size = crate::studio_edit::file_size(&settings, width).unwrap();
+        assert!((list_size - 15.0).abs() < 1e-3, "list {list_size}");
+        assert!((studio_size - 15.0).abs() < 1e-3, "studio {studio_size}");
+    }
+
+    #[test]
+    fn malformed_gih_tip_files_have_no_width() {
+        assert_eq!(parse_tip_width("short.gih", &[0u8; 5]), None);
+        assert_eq!(parse_tip_width("nonewline.gih", b"Name cellwidth:256"), None);
+        assert_eq!(parse_tip_width("zero.gih", b"Name\n3 cellwidth:0\n"), None);
+        assert_eq!(parse_tip_width("binary.gih", &[0xffu8; 64]), None);
     }
 
     #[test]

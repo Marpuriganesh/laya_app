@@ -111,6 +111,35 @@ impl PatternRegistry {
 // File Format Parsers: GBR (GIMP/Krita Brush) and PAT (Pattern)
 // ============================================================================
 
+/// How far into a `.gih` file the text header is searched. Real headers are about 100 bytes.
+const GIH_HEADER_SCAN_LIMIT: usize = 1024;
+
+/// Reads the cell width of a GIMP / Krita `.gih` (multi-cell GBR) brush without decoding its pixels.
+///
+/// Layout: a name line, then a text header such as `3 ncells:3 cellwidth:256 cellheight:256 ...`,
+/// then the GBR cells back to back. The width is the `cellwidth:` value; if the header has none,
+/// it is the width field of the first embedded GBR cell (big-endian `u32` at byte 8 of the cell).
+/// Returns `None` for truncated, non-text or zero-width input.
+pub fn parse_gih_width(bytes: &[u8]) -> Option<u32> {
+    let scanned = &bytes[..bytes.len().min(GIH_HEADER_SCAN_LIMIT)];
+    let header_start = scanned.iter().position(|&byte| byte == b'\n')? + 1;
+    let header_len = scanned.get(header_start..)?.iter().position(|&byte| byte == b'\n')?;
+    let header = std::str::from_utf8(&scanned[header_start..header_start + header_len]).ok()?;
+    let width = gih_cellwidth_from_header(header).or_else(|| gbr_cell_width(bytes.get(header_start + header_len + 1..)?))?;
+    (width > 0).then_some(width)
+}
+
+/// The `cellwidth:N` token of the GIH text header, if present and numeric.
+fn gih_cellwidth_from_header(header: &str) -> Option<u32> {
+    header.split_whitespace().find_map(|token| token.strip_prefix("cellwidth:")?.parse::<u32>().ok())
+}
+
+/// The width field (big-endian `u32` at byte 8) of a GBR cell. `None` if the cell is too short.
+fn gbr_cell_width(cell: &[u8]) -> Option<u32> {
+    let field: [u8; 4] = cell.get(8..12)?.try_into().ok()?;
+    Some(u32::from_be_bytes(field))
+}
+
 /// Parses standard GIMP / Krita `.gbr` brush file bytes.
 ///
 /// GBR v2 Binary Layout (Big-Endian):
@@ -276,6 +305,39 @@ pub fn parse_pat(bytes: &[u8]) -> Result<(PatternData, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gih_with_header(header: &str, cell_width: u32) -> Vec<u8> {
+        let mut bytes = format!("Name\n{header}\n").into_bytes();
+        bytes.extend_from_slice(&28u32.to_be_bytes());
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&cell_width.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn gih_width_comes_from_cellwidth_in_header() {
+        let bytes = gih_with_header("3 ncells:3 cellwidth:256 cellheight:256 step:0", 999);
+        assert_eq!(parse_gih_width(&bytes), Some(256));
+    }
+
+    #[test]
+    fn gih_width_falls_back_to_first_gbr_cell_without_cellwidth() {
+        let bytes = gih_with_header("3 ncells:3 cellheight:64", 64);
+        assert_eq!(parse_gih_width(&bytes), Some(64));
+    }
+
+    #[test]
+    fn gih_width_rejects_truncated_garbage_and_zero_input() {
+        assert_eq!(parse_gih_width(&[]), None);
+        assert_eq!(parse_gih_width(b"Name only, no newline"), None);
+        assert_eq!(parse_gih_width(b"Name\n3 ncells:3 cellwidth:256"), None);
+        assert_eq!(parse_gih_width(b"Name\n3 ncells:3\n"), None, "no cellwidth and no GBR cell");
+        assert_eq!(parse_gih_width(&gih_with_header("cellwidth:0", 0)), None);
+        assert_eq!(parse_gih_width(&gih_with_header("cellwidth:-4", 8)), Some(8));
+        assert_eq!(parse_gih_width(&gih_with_header("cellwidth:abc", 0)), None);
+        assert_eq!(parse_gih_width(&[b'\n', 0xff, b'\n', 0, 0, 0, 0, 0, 0, 0, 1, 0]), None);
+        assert_eq!(parse_gih_width(&[1u8, 2, 3]), None);
+    }
 
     #[test]
     fn test_parse_gbr_synthetic() {
