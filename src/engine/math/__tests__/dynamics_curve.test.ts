@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  sanitizeCurvePoints,
+  type CurvePoint,
   evaluatePiecewiseLinearCurve,
   createLinearDynamicsCurve,
   createEaseInDynamicsCurve,
@@ -175,5 +177,44 @@ describe("Natural Spline Curve & Krita Dynamics Presets", () => {
         expect(lut[i]).toBeLessThanOrEqual(1.0);
       }
     }
+  });
+});
+
+describe("Krita curve flat hold (matches preset_load.rs curve_lut)", () => {
+  // SK2-07 Ghost Lines.kpp curve. No endpoints are added: y stays 0.24623 for x >= 0.44497.
+  const ghostLines: CurvePoint[] = [
+    { x: 0.0, y: 0.0 },
+    { x: 0.161764, y: 0.819096 },
+    { x: 0.44497, y: 0.24623 },
+  ];
+
+  it("holds the last point's y flat past x=0.44497", () => {
+    expect(evaluateNaturalSplineCurve(ghostLines, 0.55)).toBeCloseTo(0.24623, 5);
+    expect(evaluateNaturalSplineCurve(ghostLines, 0.7)).toBeCloseTo(0.24623, 5);
+    expect(evaluateNaturalSplineCurve(ghostLines, 1.0)).toBeCloseTo(0.24623, 5);
+  });
+
+  it("peaks between 0.82 and 0.95 in the LUT", () => {
+    const lut = generateCurveLookupTable256(ghostLines);
+    const peak = Math.max(...lut);
+    expect(peak).toBeGreaterThan(0.82);
+    expect(peak).toBeLessThan(0.95);
+  });
+
+  it("holds the first point's y flat before it when the first x is above 0", () => {
+    const curve: CurvePoint[] = [
+      { x: 0.2, y: 0.5 },
+      { x: 0.8, y: 0.9 },
+    ];
+    expect(evaluateNaturalSplineCurve(curve, 0.0)).toBeCloseTo(0.5, 6);
+    expect(evaluateNaturalSplineCurve(curve, 0.1)).toBeCloseTo(0.5, 6);
+    expect(evaluateNaturalSplineCurve(curve, 1.0)).toBeCloseTo(0.9, 6);
+  });
+
+  it("does not add points to a loaded curve", () => {
+    const curve: CurvePoint[] = [{ x: 0.2, y: 0.5 }];
+    evaluateNaturalSplineCurve(curve, 0.5);
+    expect(curve).toHaveLength(1);
+    expect(sanitizeCurvePoints(curve)).toEqual([{ x: 0.2, y: 0.5 }]);
   });
 });

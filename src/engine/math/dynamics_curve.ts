@@ -25,7 +25,9 @@ export function clampScalar(value: number, minimum: number, maximum: number): nu
 }
 
 /**
- * Sorts and deduplicates curve points by x-coordinate, ensuring endpoints exist.
+ * Sorts, clamps and deduplicates curve points by x-coordinate. Adds no synthetic endpoints:
+ * the stored points are the whole curve, and evaluators hold the first/last y flat outside them
+ * (Krita KisCubicCurve). Empty input gives the linear default.
  */
 export function sanitizeCurvePoints(points: readonly CurvePoint[]): CurvePoint[] {
   if (points.length === 0) {
@@ -49,16 +51,6 @@ export function sanitizeCurvePoints(points: readonly CurvePoint[]): CurvePoint[]
     } else {
       deduped.push(pt);
     }
-  }
-
-  // Ensure first point starts at x=0
-  if (deduped[0].x > 0.0) {
-    deduped.unshift({ x: 0.0, y: deduped[0].y });
-  }
-
-  // Ensure last point ends at x=1
-  if (deduped[deduped.length - 1].x < 1.0) {
-    deduped.push({ x: 1.0, y: deduped[deduped.length - 1].y });
   }
 
   return deduped;
@@ -147,7 +139,10 @@ export function evaluateNaturalSplineCurve(points: readonly CurvePoint[], input:
   const clampedX = clampScalar(input, 0.0, 1.0);
   const n = sanitized.length;
 
-  if (n <= 1) return sanitized[0]?.y ?? clampedX;
+  // Flat hold outside the stored points (Krita KisCubicCurve).
+  if (clampedX <= sanitized[0].x) return sanitized[0].y;
+  if (clampedX >= sanitized[n - 1].x) return sanitized[n - 1].y;
+
   if (n === 2) {
     const h = sanitized[1].x - sanitized[0].x;
     if (h < 1e-6) return sanitized[0].y;

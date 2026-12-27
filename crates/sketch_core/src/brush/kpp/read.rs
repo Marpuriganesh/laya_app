@@ -156,7 +156,10 @@ fn read_sensors(text: &str) -> Vec<Sensor> {
 fn read_curve(text: &str) -> Vec<(f32, f32)> {
     text.split(';')
         .filter_map(|pair| {
-            let (input, output) = pair.split_once(',')?;
+            // Krita writes `x,y,is_corner`; the corner flag is ignored (kept in the file, not rewritten).
+            let mut fields = pair.split(',');
+            let input = fields.next()?;
+            let output = fields.next()?;
             Some((parse_number(input)?.clamp(0.0, 1.0), parse_number(output)?.clamp(0.0, 1.0)))
         })
         .collect()
@@ -173,4 +176,19 @@ fn read_texture(document: &Document) -> Option<Texture> {
         invert: flag(document, "Texture/Pattern/Invert"),
         mode: number(document, "Texture/Pattern/TexturingMode", 0.0).clamp(0.0, 255.0) as u8,
     })
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::read_curve;
+
+    #[test]
+    fn read_curve_keeps_three_field_points_and_ignores_corner_flag() {
+        assert_eq!(read_curve("0.1,0.2,0;0.5,0.6,1"), vec![(0.1, 0.2), (0.5, 0.6)]);
+    }
+
+    #[test]
+    fn read_curve_keeps_first_point_right_of_zero_and_drops_bad_pairs() {
+        assert_eq!(read_curve("0.2,0.5;bad;0.8,0.9;"), vec![(0.2, 0.5), (0.8, 0.9)]);
+    }
 }

@@ -556,7 +556,8 @@ pub fn curve_lut(points: &[(f32, f32)]) -> [f32; 256] {
 }
 
 /// Drops non-finite points, clamps to `[0, 1]`, sorts by x, merges points whose x differs by
-/// less than `1e-4` (the later one wins), and adds endpoints at x=0 and x=1. Empty input is linear.
+/// less than `1e-4` (the later one wins). Adds no endpoints: the spline is held flat outside the
+/// stored points, as Krita's KisCubicCurve does. Empty input is linear.
 fn sanitize_curve(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let mut sorted: Vec<(f32, f32)> = points
         .iter()
@@ -574,20 +575,23 @@ fn sanitize_curve(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
             _ => merged.push(point),
         }
     }
-    if merged[0].0 > 0.0 {
-        merged.insert(0, (0.0, merged[0].1));
-    }
-    if merged[merged.len() - 1].0 < 1.0 {
-        let last_y = merged[merged.len() - 1].1;
-        merged.push((1.0, last_y));
-    }
     merged
 }
 
-/// Natural cubic spline value at `input` for sanitized points (at least two, spanning `[0, 1]`).
+/// Natural cubic spline value at `input` for sanitized points (at least one).
+/// Outside the first/last point the first/last y is held flat.
 /// `moments` are the second derivatives from `spline_second_derivatives` (natural ends, `M = 0`).
 fn natural_spline_at(points: &[(f32, f32)], moments: &[f32], input: f32) -> f32 {
     let x = input.clamp(0.0, 1.0);
+    if x <= points[0].0 {
+        return points[0].1;
+    }
+    if x >= points[points.len() - 1].0 {
+        return points[points.len() - 1].1;
+    }
+    if points.len() == 1 {
+        return points[0].1;
+    }
     let interval = find_interval(points, x);
     let (x0, y0) = points[interval];
     let (x1, y1) = points[interval + 1];
@@ -941,6 +945,34 @@ mod tests {
         assert_close(clamped[0], 0.0);
         assert_close(clamped[255], 1.0);
         assert!(clamped.iter().all(|value| (0.0..=1.0).contains(value)));
+    }
+
+    /// Curve from `SK2-07 Ghost Lines.kpp`: Krita holds y=0.24623 flat for x >= 0.44497.
+    const GHOST_LINES_CURVE: [(f32, f32); 3] = [(0.0, 0.0), (0.161764, 0.819096), (0.44497, 0.24623)];
+
+    #[test]
+    fn curve_lut_holds_first_and_last_point_flat_without_endpoints() {
+        let lut = curve_lut(&GHOST_LINES_CURVE);
+        assert_close(lut[(0.55f32 * 255.0).round() as usize], 0.24623);
+        assert_close(lut[(0.7f32 * 255.0).round() as usize], 0.24623);
+        assert_close(lut[255], 0.24623);
+        let peak = lut.iter().cloned().fold(0.0f32, f32::max);
+        assert!((0.82..=0.95).contains(&peak), "peak {peak}");
+    }
+
+    #[test]
+    fn curve_lut_holds_a_first_point_right_of_zero_flat() {
+        let lut = curve_lut(&[(0.2, 0.5), (0.8, 0.9)]);
+        assert_close(lut[0], 0.5);
+        assert_close(lut[51], 0.5);
+        assert_close(lut[255], 0.9);
+        assert_close(lut[128], 0.5 + (128.0 / 255.0 - 0.2) / 0.6 * 0.4);
+    }
+
+    #[test]
+    fn curve_lut_single_point_is_constant() {
+        let lut = curve_lut(&[(0.3, 0.6)]);
+        assert!(lut.iter().all(|value| (value - 0.6).abs() < 1e-6));
     }
 
     #[test]
@@ -1338,7 +1370,7 @@ mod tests {
         let config = load(&preset(SKETCH_2B_PENCIL)).config;
         let size = [0.303517, 0.458291, 0.613065, 0.767839, 1.0];
         // Opacity uses the common curve (UseSameCurve = true).
-        let opacity = [0.064060, 0.306576, 0.778286, 1.0, 1.0];
+        let opacity = [0.077306, 0.308811, 0.725077, 1.0, 1.0];
         let flow = [0.048748, 0.044228, 0.075565, 0.166665, 0.431457];
         for (index, pressure) in CHECK_PRESSURES.iter().enumerate() {
             assert_close(dab_multiplier(&config, OptionKind::Size, *pressure), size[index]);
