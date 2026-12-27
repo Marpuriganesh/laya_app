@@ -301,6 +301,7 @@ impl WasmBrushEngine {
                 invert,
                 mode,
                 strength: strength.clamp(0.0, 1.0),
+                ..Default::default()
             });
             self.engine.config.texture_by_pressure = by_pressure;
             true

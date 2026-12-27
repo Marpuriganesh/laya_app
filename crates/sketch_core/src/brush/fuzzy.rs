@@ -28,6 +28,10 @@ pub enum FuzzyStream {
     ScatterX,
     /// Scatter's vertical random draw.
     ScatterY,
+    /// Texture's per-stroke random X offset.
+    TextureOffsetX,
+    /// Texture's per-stroke random Y offset.
+    TextureOffsetY,
 }
 
 impl FuzzyStream {
@@ -46,6 +50,8 @@ impl FuzzyStream {
             Self::Scatter => 10,
             Self::ScatterX => 11,
             Self::ScatterY => 12,
+            Self::TextureOffsetX => 13,
+            Self::TextureOffsetY => 14,
         }
     }
 }

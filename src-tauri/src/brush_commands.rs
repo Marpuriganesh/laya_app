@@ -911,6 +911,7 @@ pub async fn rust_resource_set_active_pattern(
                     invert,
                     mode: blend_mode,
                     strength: strength.clamp(0.0, 1.0),
+                    ..Default::default()
                 });
                 session.engine.config.texture_by_pressure = by_pressure;
             } else {

@@ -175,4 +175,20 @@ pub struct Texture {
     pub invert: bool,
     /// Krita `TexturingMode`.
     pub mode: u8,
+    /// Krita `Texture/Pattern/OffsetX` / `OffsetY`, in pixels. Ignored when the matching random flag is set.
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub random_offset_x: bool,
+    pub random_offset_y: bool,
+    /// Krita `NeutralPoint`, in [0, 1] (default 0.5).
+    pub neutral_point: f32,
+    /// Krita `CutoffLeft` / `CutoffRight`, raw 0..255 as Krita stores them (defaults 0 and 255).
+    pub cutoff_left: f32,
+    pub cutoff_right: f32,
+    /// Krita `CutoffPolicy`: 0 none, 1 outside becomes transparent, 2 outside becomes opaque.
+    pub cutoff_policy: u8,
+    /// Krita `UseSoftTexturing`.
+    pub use_soft_texturing: bool,
+    /// Krita `AutoInvertOnErase`: `invert` flips when the brush erases.
+    pub auto_invert_on_erase: bool,
 }

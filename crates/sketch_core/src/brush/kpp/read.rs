@@ -175,6 +175,16 @@ fn read_texture(document: &Document) -> Option<Texture> {
         contrast: number(document, "Texture/Pattern/Contrast", 1.0),
         invert: flag(document, "Texture/Pattern/Invert"),
         mode: number(document, "Texture/Pattern/TexturingMode", 0.0).clamp(0.0, 255.0) as u8,
+        offset_x: number(document, "Texture/Pattern/OffsetX", 0.0).round() as i32,
+        offset_y: number(document, "Texture/Pattern/OffsetY", 0.0).round() as i32,
+        random_offset_x: flag(document, "Texture/Pattern/isRandomOffsetX"),
+        random_offset_y: flag(document, "Texture/Pattern/isRandomOffsetY"),
+        neutral_point: number(document, "Texture/Pattern/NeutralPoint", 0.5).clamp(0.0, 1.0),
+        cutoff_left: number(document, "Texture/Pattern/CutoffLeft", 0.0).clamp(0.0, 255.0),
+        cutoff_right: number(document, "Texture/Pattern/CutoffRight", 255.0).clamp(0.0, 255.0),
+        cutoff_policy: number(document, "Texture/Pattern/CutoffPolicy", 0.0).clamp(0.0, 255.0) as u8,
+        use_soft_texturing: flag(document, "Texture/Pattern/UseSoftTexturing"),
+        auto_invert_on_erase: flag(document, "Texture/Pattern/AutoInvertOnErase"),
     })
 }
 

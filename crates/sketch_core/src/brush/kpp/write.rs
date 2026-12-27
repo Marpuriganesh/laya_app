@@ -204,13 +204,27 @@ fn write_texture(editor: &mut Editor, old: Option<&Texture>, new: &Texture) -> R
         ("Texture/Pattern/Brightness", old.map(|old| old.brightness), new.brightness),
         ("Texture/Pattern/Contrast", old.map(|old| old.contrast), new.contrast),
         ("Texture/Pattern/TexturingMode", old.map(|old| f32::from(old.mode)), f32::from(new.mode)),
+        ("Texture/Pattern/OffsetX", old.map(|old| old.offset_x as f32), new.offset_x as f32),
+        ("Texture/Pattern/OffsetY", old.map(|old| old.offset_y as f32), new.offset_y as f32),
+        ("Texture/Pattern/NeutralPoint", old.map(|old| old.neutral_point), new.neutral_point),
+        ("Texture/Pattern/CutoffLeft", old.map(|old| old.cutoff_left), new.cutoff_left),
+        ("Texture/Pattern/CutoffRight", old.map(|old| old.cutoff_right), new.cutoff_right),
+        ("Texture/Pattern/CutoffPolicy", old.map(|old| f32::from(old.cutoff_policy)), f32::from(new.cutoff_policy)),
     ] {
         if before != Some(after) {
             set_number(editor, name, after)?;
         }
     }
-    if old.map(|old| old.invert) != Some(new.invert) {
-        set_flag(editor, "Texture/Pattern/Invert", new.invert)?;
+    for (name, before, after) in [
+        ("Texture/Pattern/Invert", old.map(|old| old.invert), new.invert),
+        ("Texture/Pattern/isRandomOffsetX", old.map(|old| old.random_offset_x), new.random_offset_x),
+        ("Texture/Pattern/isRandomOffsetY", old.map(|old| old.random_offset_y), new.random_offset_y),
+        ("Texture/Pattern/UseSoftTexturing", old.map(|old| old.use_soft_texturing), new.use_soft_texturing),
+        ("Texture/Pattern/AutoInvertOnErase", old.map(|old| old.auto_invert_on_erase), new.auto_invert_on_erase),
+    ] {
+        if before != Some(after) {
+            set_flag(editor, name, after)?;
+        }
     }
     Ok(())
 }

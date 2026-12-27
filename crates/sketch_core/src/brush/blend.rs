@@ -241,8 +241,9 @@ impl TextureBlendMode {
 ///
 /// # Arguments
 /// * `dab_alpha` - The unmodulated alpha from the brush tip mask [0..255].
-/// * `pattern_sample` - The grayscale texture intensity [0..255] (with brightness/contrast applied).
-/// * `strength` - Texture modulation strength in [0.0..1.0] (often driven by stylus pressure).
+/// * `pattern_sample` - The per-dab table value [0..255] for this pattern gray (see `texture::mode_lut`).
+///   For Multiply and Subtract, strength and soft/non-soft are already in it.
+/// * `strength` - Texture modulation strength in [0.0..1.0]. Used by the other modes only.
 ///
 /// Returns the resulting modulated alpha byte [0..255].
 #[inline]
@@ -252,7 +253,7 @@ pub fn modulate_texture_alpha(
     strength: f32,
     mode: TextureBlendMode,
 ) -> u8 {
-    if dab_alpha == 0 || strength <= 0.001 {
+    if dab_alpha == 0 {
         return dab_alpha;
     }
 
@@ -261,16 +262,10 @@ pub fn modulate_texture_alpha(
     let s = strength.clamp(0.0, 1.0);
 
     let res = match mode {
-        // Multiply: α_out = α_dab * (1.0 - strength * (1.0 - pat / 255.0))
-        TextureBlendMode::Multiply => {
-            let mult_factor = 1.0 - s * (1.0 - pat_f / 255.0);
-            a_f * mult_factor
-        }
-        // Subtract: α_out = clamp(α_dab - (255 - pat) * strength, 0, 255)
-        TextureBlendMode::Subtract => {
-            let cut = (255.0 - pat_f) * s;
-            (a_f - cut).max(0.0)
-        }
+        // Multiply (Krita): α_out = α_dab * factor / 255, where `factor` is the table value m * s (or the soft form).
+        TextureBlendMode::Multiply => a_f * pat_f / 255.0,
+        // Subtract (Krita): α_out = max(0, α_dab - cut), where `cut` is m + (1 - s) (or the soft form m * s).
+        TextureBlendMode::Subtract => (a_f - pat_f).max(0.0),
         // Add: α_out = clamp(α_dab + pat * strength, 0, 255)
         TextureBlendMode::Add => {
             let add = pat_f * s;
@@ -637,16 +632,17 @@ mod tests {
         let res = modulate_texture_alpha(255, 128, 1.0, TextureBlendMode::Multiply);
         assert_eq!(res, 128);
 
-        // At 0 strength, texture has no effect
-        let res_zero = modulate_texture_alpha(255, 128, 0.0, TextureBlendMode::Multiply);
-        assert_eq!(res_zero, 255);
+        // Table value 0 (mask 0, or zero strength in the non-soft form) erases the dab
+        assert_eq!(modulate_texture_alpha(255, 0, 0.0, TextureBlendMode::Multiply), 0);
+        // Table value 255 (white, full strength) keeps it
+        assert_eq!(modulate_texture_alpha(200, 255, 1.0, TextureBlendMode::Multiply), 200);
     }
 
     #[test]
     fn test_texture_modulation_subtract() {
-        // Dab alpha 200, texture 200 (cut = 55), strength 1.0 -> 200 - 55 = 145
-        let res = modulate_texture_alpha(200, 200, 1.0, TextureBlendMode::Subtract);
-        assert_eq!(res, 145);
+        // Dab alpha 200, table cut 55 -> 145. A cut above the alpha clamps to 0.
+        assert_eq!(modulate_texture_alpha(200, 55, 1.0, TextureBlendMode::Subtract), 145);
+        assert_eq!(modulate_texture_alpha(200, 255, 1.0, TextureBlendMode::Subtract), 0);
     }
 
     #[test]

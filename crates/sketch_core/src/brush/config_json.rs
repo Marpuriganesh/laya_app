@@ -67,6 +67,9 @@ pub fn config_to_json(config: &BrushConfig) -> Value {
             "brightness": texture.brightness, "contrast": texture.contrast,
             "cutoff_left": texture.cutoff_left, "cutoff_right": texture.cutoff_right,
             "invert": texture.invert, "mode": texture.mode as u8, "strength": texture.strength,
+            "random_offset_x": texture.random_offset_x, "random_offset_y": texture.random_offset_y,
+            "neutral_point": texture.neutral_point, "cutoff_policy": texture.cutoff_policy as u8,
+            "use_soft_texturing": texture.use_soft_texturing,
             "pattern_width": texture.pattern.width, "pattern_height": texture.pattern.height,
         })),
         "texture_by_pressure": config.texture_by_pressure,
@@ -192,6 +195,11 @@ fn apply_texture(current: Option<crate::brush::texture::TextureConfig>, value: &
     texture.invert = flag(map, "invert")?;
     texture.mode = texture_blend(index(map, "mode", TEXTURE_BLEND_MODES.len())?);
     texture.strength = num(map, "strength")?;
+    texture.random_offset_x = flag(map, "random_offset_x")?;
+    texture.random_offset_y = flag(map, "random_offset_y")?;
+    texture.neutral_point = num(map, "neutral_point")?;
+    texture.cutoff_policy = crate::brush::texture::TextureCutoffPolicy::from_krita(index(map, "cutoff_policy", 3)? as u8);
+    texture.use_soft_texturing = flag(map, "use_soft_texturing")?;
     Ok(Some(texture))
 }
 
@@ -355,7 +363,7 @@ fn index(map: &Map<String, Value>, key: &str, count: usize) -> Result<usize, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brush::texture::{PatternData, TextureConfig};
+    use crate::brush::texture::{PatternData, TextureConfig, TextureCutoffPolicy};
 
     fn rich_config() -> BrushConfig {
         let mut config = BrushConfig::native_app_default();
@@ -368,6 +376,8 @@ mod tests {
             pattern: Arc::new(PatternData::from_grayscale(2, 2, vec![0, 255, 255, 0])),
             scale: 0.5, offset_x: -3, offset_y: 4, brightness: 0.25, contrast: 1.5,
             cutoff_left: 0.1, cutoff_right: 0.9, invert: true, mode: TextureBlendMode::Screen, strength: 0.75,
+            random_offset_x: true, random_offset_y: false, neutral_point: 0.3,
+            cutoff_policy: TextureCutoffPolicy::Opaque, use_soft_texturing: true,
         });
         config.dynamics.size.mappings.push(SensorDynamicsMapping {
             sensor: SensorType::TiltElevation,

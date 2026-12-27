@@ -491,6 +491,16 @@ mod tests {
             contrast: 1.0,
             invert: false,
             mode: 1,
+            offset_x: 0,
+            offset_y: 0,
+            random_offset_x: false,
+            random_offset_y: false,
+            neutral_point: 0.5,
+            cutoff_left: 0.0,
+            cutoff_right: 255.0,
+            cutoff_policy: 0,
+            use_soft_texturing: false,
+            auto_invert_on_erase: false,
         });
         let snapshot = snapshot_of(&settings);
         assert!(snapshot.texture.as_ref().unwrap().pattern_missing);

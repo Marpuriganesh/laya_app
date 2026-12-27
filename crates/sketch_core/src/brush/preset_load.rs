@@ -19,7 +19,7 @@ use super::krita_mask::AutoMaskShape;
 use super::resource::{parse_gbr, parse_pat};
 use super::scatter::ScatterConfig;
 use super::tip::{BrushTipType, PredefinedTipData};
-use super::texture::{PatternData, TextureConfig};
+use super::texture::{PatternData, TextureConfig, TextureCutoffPolicy};
 
 /// The only Krita engine this loader maps. Other engines keep the current brush.
 const PIXEL_PAINTOP: &str = "paintbrush";
@@ -99,7 +99,7 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     let image_tip = matches!(config.tip_type, BrushTipType::Predefined { .. });
     let (dynamics, dynamics_curves) = build_dynamics(settings, image_tip, &mut ignored);
     config.dynamics = dynamics;
-    config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), &mut ignored);
+    config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), settings.erase, &mut ignored);
     config.scatter = build_scatter(settings, &mut ignored);
     note_unapplied(settings, &mut ignored);
     LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves, spacing_pair: SpacingPair::default() }
@@ -330,6 +330,7 @@ fn apply_texture(
     texture: Option<&Texture>,
     strength: Option<&CurveOption>,
     pattern: Option<&AssetFile>,
+    erase: bool,
     ignored: &mut Vec<String>,
 ) -> Option<TextureConfig> {
     let texture = texture?;
@@ -342,7 +343,7 @@ fn apply_texture(
         return None;
     };
     match load_pattern(&texture.pattern_file, pattern) {
-        Ok(pattern_data) => Some(texture_config(texture, mode, pattern_data, texture_strength(strength))),
+        Ok(pattern_data) => Some(texture_config(texture, mode, pattern_data, texture_strength(strength), erase)),
         Err(reason) => {
             ignored.push(reason);
             None
@@ -350,17 +351,24 @@ fn apply_texture(
     }
 }
 
-fn texture_config(texture: &Texture, mode: TextureBlendMode, pattern: PatternData, strength: f32) -> TextureConfig {
+/// Krita `KisTextureMaskInfo::fillProperties`: `Invert` XOR `AutoInvertOnErase` while the brush erases.
+/// Krita stores the cutoffs as 0..255, the engine keeps them as fractions of 1.
+fn texture_config(texture: &Texture, mode: TextureBlendMode, pattern: PatternData, strength: f32, erase: bool) -> TextureConfig {
     TextureConfig {
         pattern: Arc::new(pattern),
         scale: positive_or(texture.scale, 1.0).max(0.01),
-        offset_x: 0,
-        offset_y: 0,
+        offset_x: texture.offset_x,
+        offset_y: texture.offset_y,
+        random_offset_x: texture.random_offset_x,
+        random_offset_y: texture.random_offset_y,
         brightness: finite_or(texture.brightness, 0.0).clamp(-1.0, 1.0),
         contrast: finite_or(texture.contrast, 1.0).clamp(0.0, 2.0),
-        cutoff_left: 0.0,
-        cutoff_right: 1.0,
-        invert: texture.invert,
+        cutoff_left: (texture.cutoff_left / 255.0).clamp(0.0, 1.0),
+        cutoff_right: (texture.cutoff_right / 255.0).clamp(0.0, 1.0),
+        invert: texture.invert != (texture.auto_invert_on_erase && erase),
+        neutral_point: finite_or(texture.neutral_point, 0.5).clamp(0.0, 1.0),
+        cutoff_policy: TextureCutoffPolicy::from_krita(texture.cutoff_policy),
+        use_soft_texturing: texture.use_soft_texturing,
         mode,
         strength,
     }
@@ -1117,7 +1125,7 @@ mod tests {
         base.texture = Some(TextureConfig {
             pattern: Arc::new(PatternData::from_grayscale(1, 1, vec![0])),
             scale: 1.0, offset_x: 0, offset_y: 0, brightness: 0.0, contrast: 1.0,
-            cutoff_left: 0.0, cutoff_right: 1.0, invert: false, mode: TextureBlendMode::Multiply, strength: 1.0,
+            mode: TextureBlendMode::Multiply, strength: 1.0, ..TextureConfig::default()
         });
         base.dynamics.size.mappings.push(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0));
         let loaded = load_brush(&plain_settings("paintbrush", Some(auto_tip(12.0, 1.0, 1.0, 1.0, 0.1, 0.0))), &base, &BrushAssets::default());
@@ -1143,6 +1151,16 @@ mod tests {
             contrast: 1.0,
             invert: false,
             mode,
+            offset_x: 0,
+            offset_y: 0,
+            random_offset_x: false,
+            random_offset_y: false,
+            neutral_point: 0.5,
+            cutoff_left: 0.0,
+            cutoff_right: 255.0,
+            cutoff_policy: 0,
+            use_soft_texturing: false,
+            auto_invert_on_erase: false,
         });
         settings
     }
@@ -1450,5 +1468,46 @@ mod tests {
             let expected = (scaling[index] * 0.5 * (1.0 + parts.additive)).clamp(0.0, 1.0);
             assert_close(dab_multiplier(&config, OptionKind::Size, *pressure), expected);
         }
+    }
+
+    /// `c) SK2-07 Ghost Lines.kpp` texture params, as Krita writes them: Subtract, brightness -0.07,
+    /// contrast 1.47, NeutralPoint 0.62, cutoff 0..254 (policy 0), offsets 45/152 with random flags on.
+    fn ghost_lines_texture() -> Texture {
+        Texture {
+            enabled: true,
+            pattern_file: "Graphite_RealGrain_01.png".into(),
+            scale: 1.0,
+            brightness: -0.07,
+            contrast: 1.47,
+            invert: false,
+            mode: 1,
+            offset_x: 45,
+            offset_y: 152,
+            random_offset_x: true,
+            random_offset_y: true,
+            neutral_point: 0.62,
+            cutoff_left: 0.0,
+            cutoff_right: 254.0,
+            cutoff_policy: 0,
+            use_soft_texturing: false,
+            auto_invert_on_erase: true,
+        }
+    }
+
+    #[test]
+    fn ghost_lines_texture_params_reach_the_engine() {
+        let pattern = PatternData::from_grayscale(2, 2, vec![0, 255, 255, 0]);
+        let config = texture_config(&ghost_lines_texture(), TextureBlendMode::Subtract, pattern.clone(), 1.0, false);
+        assert_eq!((config.offset_x, config.offset_y), (45, 152));
+        assert!(config.random_offset_x && config.random_offset_y);
+        assert_close(config.brightness, -0.07);
+        assert_close(config.contrast, 1.47);
+        assert_close(config.neutral_point, 0.62);
+        assert_close(config.cutoff_right, 254.0 / 255.0);
+        assert_eq!(config.cutoff_policy, TextureCutoffPolicy::Off);
+        assert!(!config.use_soft_texturing && !config.invert);
+        // AutoInvertOnErase flips Invert only while the brush erases.
+        assert!(!texture_config(&ghost_lines_texture(), TextureBlendMode::Subtract, pattern.clone(), 1.0, false).invert);
+        assert!(texture_config(&ghost_lines_texture(), TextureBlendMode::Subtract, pattern, 1.0, true).invert);
     }
 }

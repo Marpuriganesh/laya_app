@@ -690,6 +690,7 @@ impl PixelBrushEngine {
                 dest_y,
                 texture_config,
                 pressure_strength * curve_strength,
+                fuzzy,
             );
         }
 
