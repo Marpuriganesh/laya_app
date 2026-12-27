@@ -58,3 +58,4 @@ Last updated: 2026-12-26.
 - Brush folders with tag subfolders (agreed, after Studio test). Verify bundle tags are saved.
 - UI to add/remove tips and textures later.
 - Blend modes: see `docs/plans/blend-modes.md`.
+- Selection and transform (after Brush Studio, create/delete + tag subfolders, and tiles; design for tiled layers). Priority: 1 Brush Studio, 2 create/delete + tag subfolders, 3 tiles, then selection and transform. Source idea: PhotoCraft (https://github.com/storytold/photocraft, MIT OR Apache-2.0; compatible with our GPL-3.0-or-later if copyright/license notices and the Apache NOTICE are kept, and their name/logo are not used). Their code is CPU Rust (`crates/algo/src/selection*`, `transform*`) tied to their internal crates, so port the math into `crates/sketch_core` and write our own layer/UI glue. Not built or tested by us.
