@@ -52,7 +52,7 @@ function applySmoothingAndCurve(
   draftSmoothingRaw: StrokeSmoothingConfig,
   draftPressureCurve: CurvePoint[]
 ): void {
-  // Only the draft's selected mode is enabled. Moving average goes first so pull string can then take over.
+  // Each stabilizer keeps its own switch, so both can be on. Moving average is set first, then pull string.
   const draftSmoothing = normalizeStabilizerConfig(draftSmoothingRaw);
   globalDrawingEngine.setMovingAverageConfig?.(draftSmoothing.movingAverage!);
   useBrushStore.getState().setMovingAverageConfig(draftSmoothing.movingAverage!);

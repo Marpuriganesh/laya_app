@@ -966,6 +966,47 @@ mod tests {
         assert!(scattered.iter().all(|dab| (dab.y - 60.0).abs() <= 10.0 + 1e-3), "{:?}", scattered.iter().map(|d| d.y).collect::<Vec<_>>());
     }
 
+    /// Strokes a bent path with the given stabilizers on and lifts the pen at its last point.
+    /// Pull string snaps its leash to the lift point (`connect_to_tip_on_release`). Returns how far the last dab is from it.
+    fn lift_gap_with_stabilizers(moving_average: bool, pull_string: bool) -> f32 {
+        use crate::stroke::{moving_average::MovingAverageConfig, pull_string::PullStringConfig};
+        let config = BrushConfig {
+            diameter: 10.0,
+            spacing: 0.2,
+            size_by_pressure: false,
+            moving_average: MovingAverageConfig { enabled: moving_average, ..Default::default() },
+            pull_string: PullStringConfig { enabled: pull_string, connect_to_tip_on_release: true, ..Default::default() },
+            ..BrushConfig::default()
+        };
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(256, 128);
+        let path = [(20.0, 60.0), (60.0, 60.0), (100.0, 70.0), (140.0, 60.0), (180.0, 40.0), (200.0, 60.0)];
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(path[0].0, path[0].1, 1.0, 0.0), &mut canvas);
+        for (index, &(x, y)) in path.iter().enumerate().skip(1) {
+            engine.paint_to(StrokeEvent::new(x, y, 1.0, index as f32 * 0.05), &mut canvas);
+        }
+        engine.finish_stroke(&mut canvas);
+        let dabs = engine.take_dab_log();
+        let last = dabs.last().expect("the stroke stamps dabs");
+        let (lift_x, lift_y) = (200.0, 60.0);
+        ((last.x - lift_x).powi(2) + (last.y - lift_y).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn stroke_with_both_stabilizers_finishes_at_the_lift_point_like_each_alone() {
+        // Each stabilizer alone is the reference. With both on, the stroke must still end at the lift point,
+        // within one dab diameter (10 px), the same as the references. Without the lift snap, pull string alone
+        // ends ~14.6 px short; that is its default behaviour and is not covered here.
+        let gap_none = lift_gap_with_stabilizers(false, false);
+        let gap_average = lift_gap_with_stabilizers(true, false);
+        let gap_string = lift_gap_with_stabilizers(false, true);
+        let gap_both = lift_gap_with_stabilizers(true, true);
+        for (label, gap) in [("none", gap_none), ("moving average", gap_average), ("pull string", gap_string), ("both", gap_both)] {
+            assert!(gap <= 10.0, "{label}: last dab is {gap} px from the lift point");
+        }
+    }
+
     #[test]
     fn test_native_stamp_round_tip_hits_both_axes() {
         assert!(stamp_probe(1.0, 0.0, 0, 6) < 255);

@@ -264,7 +264,7 @@ describe("useDocumentStore (Zustand)", () => {
   it("manages movingAverageConfig and allows independent toggling and updates", () => {
     const { setMovingAverageConfig } = useDocumentStore.getState();
 
-    // Moving average and pull string are one stabilizer: enabling one turns the other off.
+    // Moving average and pull string are independent switches: this test only touches moving average.
     setMovingAverageConfig({ enabled: true, windowMs: 100 });
     const initial = useDocumentStore.getState().movingAverageConfig;
     expect(initial.enabled).toBe(true);

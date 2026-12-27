@@ -8,7 +8,7 @@ import type {
   PredefinedBrushTip,
   GeneratedBrushTip,
 } from "@/types/brush";
-import { DEFAULT_STROKE_SMOOTHING_CONFIG, effectivePressureSmoothing } from "@/types/brush";
+import { DEFAULT_STROKE_SMOOTHING_CONFIG, effectivePressureSmoothing, normalizeStabilizerConfig } from "@/types/brush";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { createLinearCurve } from "@/engine/math/dynamics_curve";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
@@ -160,10 +160,10 @@ function buildFallbackPreset(): BrushPreset {
   };
 }
 
-/** Smoothing with every field present, so the studio controls always have values. */
+/** Smoothing with every field present, so the studio controls always have values. Shows what runs. */
 function buildOpeningSmoothing(preset: BrushPreset): StrokeSmoothingConfig {
   const source = preset.smoothingConfig;
-  return {
+  return normalizeStabilizerConfig({
     ...DEFAULT_STROKE_SMOOTHING_CONFIG,
     ...source,
     movingAverage: {
@@ -183,7 +183,7 @@ function buildOpeningSmoothing(preset: BrushPreset): StrokeSmoothingConfig {
       ...(source.pullString ?? {}),
       pressureSmoothing: effectivePressureSmoothing(source.pullString?.pressureSmoothing),
     },
-  };
+  });
 }
 
 /** The main window's pressure curve, or a linear one when none is stored. */
@@ -226,45 +226,17 @@ export function withEngineParams(draft: StudioDraft, updates: Partial<PixelBrush
 }
 
 /**
- * Mode after an `enabled` toggle: ticking a stabilizer makes it the active mode,
- * unticking the active one falls back to "none". Other toggles leave the mode alone.
- */
-function modeAfterToggle(
-  prevMode: StrokeSmoothingConfig["mode"],
-  stabilizer: "streamline" | "movingAverage",
-  enabled: boolean | undefined
-): StrokeSmoothingConfig["mode"] {
-  if (enabled === undefined) return prevMode;
-  if (enabled) return stabilizer;
-  return prevMode === stabilizer ? "none" : prevMode;
-}
-
-/**
  * Returns the draft with smoothing updates merged into its nested move-average and pull-string settings.
- * The mode is the source of truth for which stabilizer is on, so the `enabled` flags follow it.
+ * Each stabilizer keeps its own `enabled` flag, so both can be on; `mode` is derived from the flags.
  */
 export function withSmoothing(draft: StudioDraft, updates: Partial<StrokeSmoothingConfig>): StudioDraft {
-  const prev = draft.smoothing;
-  const mode = modeAfterToggle(
-    modeAfterToggle(prev.mode, "streamline", updates.pullString?.enabled),
-    "movingAverage",
-    updates.movingAverage?.enabled
-  );
-  const smoothing: StrokeSmoothingConfig = {
+  const prev = normalizeStabilizerConfig(draft.smoothing);
+  const smoothing = normalizeStabilizerConfig({
     ...prev,
     ...updates,
-    mode,
-    movingAverage: {
-      ...(prev.movingAverage ?? DEFAULT_STROKE_SMOOTHING_CONFIG.movingAverage!),
-      ...updates.movingAverage,
-      enabled: mode === "movingAverage",
-    },
-    pullString: {
-      ...(prev.pullString ?? DEFAULT_STROKE_SMOOTHING_CONFIG.pullString!),
-      ...updates.pullString,
-      enabled: mode === "streamline",
-    },
-  };
+    movingAverage: { ...prev.movingAverage!, ...updates.movingAverage },
+    pullString: { ...prev.pullString!, ...updates.pullString },
+  });
   return { ...draft, smoothing };
 }
 

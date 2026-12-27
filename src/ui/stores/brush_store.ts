@@ -236,7 +236,7 @@ export const useBrushStore = create<BrushSubsystemState>((set, get) => ({
   bumpBrushSettingsRevision: () =>
     set((state) => ({ brushSettingsRevision: state.brushSettingsRevision + 1 })),
 
-  // The engine turns the other stabilizer off when one is enabled, so both are read back to show what runs.
+  // Both are read back from the engine, so the store shows what actually runs.
   setMovingAverageConfig: (config: Partial<MovingAverageConfig>) => {
     const updated: MovingAverageConfig = { ...get().movingAverageConfig, ...config };
     globalDrawingEngine.setMovingAverageConfig?.(updated);

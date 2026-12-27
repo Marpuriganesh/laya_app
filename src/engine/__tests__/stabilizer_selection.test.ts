@@ -32,18 +32,18 @@ describe("normalizeStabilizerConfig", () => {
   });
 });
 
-describe("the engine runs one stabilizer at a time", () => {
-  it("enabling moving average turns pull string off", () => {
+describe("the engine runs each stabilizer on its own switch", () => {
+  it("enabling moving average keeps pull string on, and both run together", () => {
     const engine = new DrawingAppEngine(16, 16);
     engine.setActiveBrush(brushA);
     engine.setPullStringConfig({ ...DEFAULT_PULL_STRING_CONFIG, enabled: true });
     engine.setMovingAverageConfig({ ...DEFAULT_MOVING_AVERAGE_CONFIG, enabled: true });
     expect(engine.getMovingAverageConfig().enabled).toBe(true);
-    expect(engine.getPullStringConfig().enabled).toBe(false);
-    expect(engine.getSmoothingConfig().mode).toBe("movingAverage");
+    expect(engine.getPullStringConfig().enabled).toBe(true);
+    expect(engine.getActiveBrush()?.smoothingConfig.mode).toBe("streamline");
   });
 
-  it("an inconsistent stored entry is repaired when it is applied", () => {
+  it("a legacy stored entry with both flags on still runs one stabilizer", () => {
     const engine = new DrawingAppEngine(16, 16);
     engine.setRememberedStabilizers({ "a.kpp": inconsistentEntry });
     engine.setActiveBrush(brushA);

@@ -166,6 +166,12 @@ export interface StrokeSmoothingConfig {
   readonly movingAverageWindowMs: number;
   /** Predictive Bézier: number of frames ahead to extrapolate (1 to 4, default 2) */
   readonly predictiveLookAheadFrames: number;
+  /**
+   * Set on every config written with independent switches: moving average and pull string each run when
+   * their own `enabled` is true, so both can be on. Missing means legacy data (kpp, library, older saves):
+   * `mode` alone picks the one stabilizer, and the `enabled` flags of the other are ignored.
+   */
+  readonly independentSwitches?: boolean;
 }
 
 export const DEFAULT_STROKE_SMOOTHING_CONFIG: StrokeSmoothingConfig = {
@@ -285,22 +291,43 @@ export function effectivePressureSmoothing(value: number | undefined): number {
 }
 
 /**
- * Makes the stabilizer flags agree with its selected mode: only that mode's `enabled` is true.
- * The mode is the source of truth, because the UI and the engine both show one stabilizer at a time.
+ * The `mode` written next to the switches. Pull string wins when both are on, so `mode` only ever names a
+ * stabilizer that is on. Nothing reads `mode` to decide what runs; it is kept for older builds and files.
+ */
+export function stabilizerModeFor(movingAverageOn: boolean, pullStringOn: boolean): SmoothingMode {
+  if (pullStringOn) return "streamline";
+  return movingAverageOn ? "movingAverage" : "none";
+}
+
+/** Which stabilizers run for a config. Legacy configs (no `independentSwitches`) run the one `mode` names. */
+function stabilizerSwitches(config: StrokeSmoothingConfig): { movingAverage: boolean; pullString: boolean } {
+  if (config.independentSwitches) {
+    return { movingAverage: config.movingAverage?.enabled ?? false, pullString: config.pullString?.enabled ?? false };
+  }
+  return { movingAverage: config.mode === "movingAverage", pullString: config.mode === "streamline" };
+}
+
+/**
+ * Resolves the stabilizer settings into a config whose `enabled` flags are the truth: legacy configs take
+ * their flags from `mode`, the same as before the switches were independent. The result is marked
+ * `independentSwitches`, so it is written as new data and reads back the same way.
  */
 export function normalizeStabilizerConfig(config: StrokeSmoothingConfig): StrokeSmoothingConfig {
+  const switches = stabilizerSwitches(config);
   return {
     ...config,
+    mode: config.independentSwitches ? stabilizerModeFor(switches.movingAverage, switches.pullString) : config.mode,
     movingAverage: {
       ...DEFAULT_MOVING_AVERAGE_CONFIG,
       ...config.movingAverage,
-      enabled: config.mode === "movingAverage",
+      enabled: switches.movingAverage,
     },
     pullString: {
       ...DEFAULT_PULL_STRING_CONFIG,
       ...config.pullString,
       pressureSmoothing: effectivePressureSmoothing(config.pullString?.pressureSmoothing),
-      enabled: config.mode === "streamline",
+      enabled: switches.pullString,
     },
+    independentSwitches: true,
   };
 }

@@ -7,7 +7,7 @@
  */
 
 import { createStore } from "zustand/vanilla";
-import type { BrushEngineParameters, BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
+import { normalizeStabilizerConfig, type BrushEngineParameters, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";
 import { deepEqual, type PresetRepository } from "@/engine/brush/preset_repository";
 
 export interface BrushPresetSettingsPatch {
@@ -51,10 +51,12 @@ export function selectIsModified(state: BrushPresetState, id: string): boolean {
 
 /**
  * Compares what a file would hold: no thumbnail, and undefined fields dropped as JSON drops them.
+ * Stabilizers are compared as they run (normalized), so a legacy file and its re-saved copy compare equal.
  * A raw listing and a native-loaded copy of the same file then compare equal.
  */
 function sameAsFile(candidate: BrushPreset, fileVersion: BrushPreset): boolean {
-  const normalize = (preset: BrushPreset) => JSON.parse(JSON.stringify({ ...preset, thumbnailPngData: null }));
+  const normalize = (preset: BrushPreset) =>
+    JSON.parse(JSON.stringify({ ...preset, thumbnailPngData: null, smoothingConfig: normalizeStabilizerConfig(preset.smoothingConfig) }));
   return deepEqual(normalize(candidate), normalize(fileVersion));
 }
 

@@ -53,23 +53,29 @@ beforeEach(() => {
     }
     return undefined;
   });
-  globalDrawingEngine.setActiveBrush({ ...createDefaultStudioPenPreset(), presetId: "pen", displayName: "pen" } as BrushPreset);
+  // The shared engine keeps each brush's edits and remembered stabilizer across tests: reset to the file copy.
+  const pen = { ...createDefaultStudioPenPreset(), presetId: "pen", displayName: "pen" } as BrushPreset;
+  globalDrawingEngine.setRememberedStabilizer("pen", null);
+  globalDrawingEngine.replacePreset(pen);
+  globalDrawingEngine.setActiveBrush(pen);
 });
 
 describe("stabilizer checkboxes survive Done and reopen", () => {
   it("ticking Streamline sets mode and is sent to rust, not undone", async () => {
     const opening = buildOpeningDraft(globalDrawingEngine.getActiveBrush()!);
+    // The studio pen opens with Moving Average on, and ticking Streamline leaves it on.
+    expect(opening.smoothing.movingAverage?.enabled).toBe(true);
     const edited = pullStringCheckbox(opening, true);
     expect(edited.smoothing.mode).toBe("streamline");
-    expect(edited.smoothing.movingAverage?.enabled).toBe(false);
+    expect(edited.smoothing.movingAverage?.enabled).toBe(true);
 
     const reopened = await applyAndReopen(edited);
     expect(reopened.smoothing.mode).toBe("streamline");
     expect(reopened.smoothing.pullString?.enabled).toBe(true);
-    expect(reopened.smoothing.movingAverage?.enabled).toBe(false);
+    expect(reopened.smoothing.movingAverage?.enabled).toBe(true);
 
     expect(callsTo("rust_brush_set_pull_string_config").at(-1)?.enabled).toBe(true);
-    expect(callsTo("rust_brush_set_moving_average_config").at(-1)?.enabled).toBe(false);
+    expect(callsTo("rust_brush_set_moving_average_config").at(-1)?.enabled).toBe(true);
   });
 
   it("unticking the active stabilizer sets mode none and is sent as disabled", async () => {
@@ -84,22 +90,28 @@ describe("stabilizer checkboxes survive Done and reopen", () => {
     expect(callsTo("rust_brush_set_moving_average_config").at(-1)?.enabled).toBe(false);
   });
 
-  it("switching from Moving Average to Streamline turns the other off", async () => {
+  it("ticking Streamline while Moving Average is on keeps both on, and both reach rust", async () => {
     const opening = buildOpeningDraft(globalDrawingEngine.getActiveBrush()!);
     const edited = pullStringCheckbox(movingAverageCheckbox(opening, true), true);
-    expect(edited.smoothing.movingAverage?.enabled).toBe(false);
+    expect(edited.smoothing.movingAverage?.enabled).toBe(true);
+    expect(edited.smoothing.pullString?.enabled).toBe(true);
 
     const reopened = await applyAndReopen(edited);
     expect(reopened.smoothing.mode).toBe("streamline");
-    expect(reopened.smoothing.movingAverage?.enabled).toBe(false);
+    expect(reopened.smoothing.movingAverage?.enabled).toBe(true);
+    expect(reopened.smoothing.pullString?.enabled).toBe(true);
+
+    expect(callsTo("rust_brush_set_pull_string_config").at(-1)?.enabled).toBe(true);
+    expect(callsTo("rust_brush_set_moving_average_config").at(-1)?.enabled).toBe(true);
   });
 
-  it("unticking an inactive stabilizer leaves the mode alone", () => {
+  it("unticking an inactive stabilizer leaves the other one on", () => {
     const opening = buildOpeningDraft(globalDrawingEngine.getActiveBrush()!);
     const streamline = pullStringCheckbox(opening, true);
     const result = movingAverageCheckbox(streamline, false);
     expect(result.smoothing.mode).toBe("streamline");
     expect(result.smoothing.pullString?.enabled).toBe(true);
+    expect(result.smoothing.movingAverage?.enabled).toBe(false);
   });
 
 });

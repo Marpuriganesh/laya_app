@@ -4,8 +4,8 @@
  * with the drawing canvas.
  */
 
-import type { BrushPreset, MultiDynamicsConfig, PixelBrushParameters, SmoothingMode, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
-import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG, normalizeStabilizerConfig } from "@/types/brush";
+import type { BrushPreset, MultiDynamicsConfig, PixelBrushParameters, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "@/types/brush";
+import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MOVING_AVERAGE_CONFIG, normalizeStabilizerConfig, stabilizerModeFor } from "@/types/brush";
 import type { IDrawingEngine } from "@/types/engine";
 import { DEFAULT_ARTWORK_HEIGHT, DEFAULT_ARTWORK_WIDTH } from "@/types/document";
 import type { BlendMode, IRasterTarget } from "@/types/raster";
@@ -636,7 +636,7 @@ export class DrawingAppEngine implements IDrawingEngine {
       this.movingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
       this.pullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
     } else {
-      // Only the selected mode is enabled, so a stored entry with both flags on still runs one stabilizer.
+      // Legacy entries run the one stabilizer their mode names; new entries keep both switches as saved.
       const saved = normalizeStabilizerConfig(savedRaw);
       this.movingAverageConfig = {
         ...DEFAULT_MOVING_AVERAGE_CONFIG,
@@ -647,8 +647,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     }
     // The active brush must carry the resolved stabilizer too: the studio reads it when it opens.
     if (this.activeBrush === preset) {
-      const mode: SmoothingMode = this.pullStringConfig.enabled ? "streamline" : this.movingAverageConfig.enabled ? "movingAverage" : "none";
-      this.syncActivePresetSmoothing({ mode, movingAverage: this.movingAverageConfig, pullString: this.pullStringConfig });
+      this.syncActivePresetSmoothing({ movingAverage: this.movingAverageConfig, pullString: this.pullStringConfig });
     }
   }
 
@@ -693,11 +692,8 @@ export class DrawingAppEngine implements IDrawingEngine {
         ...(smoothing ?? {}),
         movingAverage: this.movingAverageConfig,
         pullString: this.pullStringConfig,
-        mode: this.pullStringConfig.enabled
-          ? "streamline"
-          : this.movingAverageConfig.enabled
-          ? "movingAverage"
-          : (smoothing?.mode ?? this.activeBrush.smoothingConfig?.mode ?? "none"),
+        mode: stabilizerModeFor(this.movingAverageConfig.enabled, this.pullStringConfig.enabled),
+        independentSwitches: true,
       };
 
       const updatedPreset: BrushPreset = {
@@ -986,16 +982,15 @@ export class DrawingAppEngine implements IDrawingEngine {
   private syncActivePresetSmoothing(updates: Partial<StrokeSmoothingConfig>): void {
     if (!this.activeBrush) return;
     const current = this.activeBrush.smoothingConfig ?? { ...DEFAULT_STROKE_SMOOTHING_CONFIG };
+    const movingAverage = updates.movingAverage ?? this.movingAverageConfig;
+    const pullString = updates.pullString ?? this.pullStringConfig;
     const updatedSmoothing: StrokeSmoothingConfig = {
       ...current,
       ...updates,
-      movingAverage: updates.movingAverage ?? this.movingAverageConfig,
-      pullString: updates.pullString ?? this.pullStringConfig,
-      mode: (updates.pullString?.enabled ?? this.pullStringConfig.enabled)
-        ? "streamline"
-        : (updates.movingAverage?.enabled ?? this.movingAverageConfig.enabled)
-        ? "movingAverage"
-        : (updates.mode ?? current.mode),
+      movingAverage,
+      pullString,
+      mode: stabilizerModeFor(movingAverage.enabled, pullString.enabled),
+      independentSwitches: true,
     };
     const updatedPreset: BrushPreset = {
       ...this.activeBrush,
@@ -1015,18 +1010,16 @@ export class DrawingAppEngine implements IDrawingEngine {
       ...DEFAULT_STROKE_SMOOTHING_CONFIG,
       movingAverage: this.movingAverageConfig,
       pullString: this.pullStringConfig,
-      mode: this.pullStringConfig.enabled ? "streamline" : this.movingAverageConfig.enabled ? "movingAverage" : "none",
+      mode: stabilizerModeFor(this.movingAverageConfig.enabled, this.pullStringConfig.enabled),
+      independentSwitches: true,
     };
     this.rememberedStabilizers.set(this.activeBrush.presetId, config);
     this.onStabilizerChangedListener?.(this.activeBrush.presetId, config);
   }
 
-  /** Turning moving average on turns pull string off: only one stabilizer runs at a time. */
+  /** Sets moving average. Its switch is independent of pull string: both can run together. */
   public setMovingAverageConfig(config: MovingAverageConfig): void {
     this.movingAverageConfig = config;
-    if (config.enabled && this.pullStringConfig.enabled) {
-      this.pullStringConfig = { ...this.pullStringConfig, enabled: false };
-    }
     this.syncActivePresetSmoothing({ movingAverage: config, pullString: this.pullStringConfig });
     this.rememberActiveStabilizer();
     globalWasmBrushBridge.setMovingAverageConfig(config);
@@ -1039,12 +1032,9 @@ export class DrawingAppEngine implements IDrawingEngine {
     return this.movingAverageConfig;
   }
 
-  /** Turning pull string on turns moving average off: only one stabilizer runs at a time. */
+  /** Sets pull string. Its switch is independent of moving average: both can run together. */
   public setPullStringConfig(config: PullStringConfig): void {
     this.pullStringConfig = config;
-    if (config.enabled && this.movingAverageConfig.enabled) {
-      this.movingAverageConfig = { ...this.movingAverageConfig, enabled: false };
-    }
     this.syncActivePresetSmoothing({ movingAverage: this.movingAverageConfig, pullString: config });
     this.rememberActiveStabilizer();
     globalWasmBrushBridge.setPullStringConfig(config);
