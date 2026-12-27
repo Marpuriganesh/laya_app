@@ -149,6 +149,7 @@ pub struct SensorDto {
 pub struct StudioPointDto {
     pub input: f32,
     pub output: f32,
+    pub is_corner: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -262,7 +263,7 @@ fn option_dto(kind: OptionKind, option: Option<&CurveOption>) -> OptionDto {
 fn sensor_dto(sensor: &Sensor) -> SensorDto {
     SensorDto {
         id: sensor.id.clone(),
-        curve: sensor.curve.iter().map(|&(input, output)| StudioPointDto { input, output }).collect(),
+        curve: sensor.curve.iter().map(|point| StudioPointDto { input: point.input, output: point.output, is_corner: point.is_corner }).collect(),
     }
 }
 
@@ -305,7 +306,7 @@ fn pattern_warning(source: &StudioSource) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sketch_core::brush::kpp::KppDocument;
+    use sketch_core::brush::kpp::{CurvePoint, KppDocument};
     use sketch_core::brush::preset_load::{load_brush, BrushAssets};
     use sketch_core::brush::BrushConfig;
 
@@ -376,7 +377,7 @@ mod tests {
         CurveOption { checked, use_curve: checked, strength: 0.75, mode: 1, sensors }
     }
 
-    fn sensor(id: &str, curve: Vec<(f32, f32)>) -> Sensor {
+    fn sensor(id: &str, curve: Vec<CurvePoint>) -> Sensor {
         Sensor { id: id.to_string(), curve }
     }
 
@@ -421,9 +422,9 @@ mod tests {
     fn multiple_sensors_are_all_kept_in_file_order_with_curve_points() {
         let mut settings = plain_settings(Some(auto_tip()));
         let sensors = vec![
-            sensor("pressure", vec![(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]),
+            sensor("pressure", vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(0.5, 0.25), CurvePoint::new(1.0, 1.0)]),
             sensor("fuzzy", vec![]),
-            sensor("drawingangle", vec![(0.2, 0.8)]),
+            sensor("drawingangle", vec![CurvePoint::new(0.2, 0.8)]),
         ];
         settings.options = vec![(OptionKind::Rotation, option(true, sensors))];
         let rotation = &snapshot_of(&settings).options[3];

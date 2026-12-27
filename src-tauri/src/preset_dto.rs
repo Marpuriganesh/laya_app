@@ -2,7 +2,7 @@
 //! No file IO here: the command resolves the predefined tip width and passes it in.
 
 use serde::{Deserialize, Serialize};
-use sketch_core::brush::kpp::{CurveOption, KppSettings, OptionKind, Sensor, Tip, TipShape};
+use sketch_core::brush::kpp::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, Tip, TipShape};
 
 const ENGINE_ID: &str = "pixelbrush";
 const PAINTOP_PIXEL: &str = "paintbrush";
@@ -86,11 +86,19 @@ pub struct DynamicsDto {
     pub is_enabled: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CurvePointDto {
     pub input_value: f32,
     pub output_value: f32,
+    /// Krita corner knot. Missing in older payloads means smooth.
+    #[serde(default)]
+    pub is_corner: bool,
+}
+
+/// One file knot as the DTO the frontend and the preset apply path use.
+pub fn curve_point_dto(point: &CurvePoint) -> CurvePointDto {
+    CurvePointDto { input_value: point.input, output_value: point.output, is_corner: point.is_corner }
 }
 
 /// Tip values after the Krita tip shape is resolved to the app's generated-tip form.
@@ -255,10 +263,10 @@ pub(crate) fn sensor_id_for_input(sensor_input: &str) -> Option<&'static str> {
 }
 
 /// An empty Krita curve is linear: `(0,0)` to `(1,1)`.
-fn curve_points(curve: &[(f32, f32)]) -> Vec<CurvePointDto> {
-    let linear = [(0.0, 0.0), (1.0, 1.0)];
-    let points: &[(f32, f32)] = if curve.is_empty() { &linear } else { curve };
-    points.iter().map(|&(input_value, output_value)| CurvePointDto { input_value, output_value }).collect()
+fn curve_points(curve: &[CurvePoint]) -> Vec<CurvePointDto> {
+    let linear = [CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)];
+    let points: &[CurvePoint] = if curve.is_empty() { &linear } else { curve };
+    points.iter().map(curve_point_dto).collect()
 }
 
 /// Reads the pixel width of a predefined tip file from its bytes. PNG: big-endian `u32` at
@@ -288,7 +296,7 @@ fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sketch_core::brush::kpp::KppDocument;
+    use sketch_core::brush::kpp::{CurvePoint, KppDocument};
 
     const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
     const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../resources/presets/technical_pencil.kpp");
@@ -307,7 +315,7 @@ mod tests {
     fn dynamics(sensor_input: &str, curve: &[(f32, f32)]) -> DynamicsDto {
         DynamicsDto {
             sensor_input: sensor_input.to_string(),
-            curve_points: curve.iter().map(|&(input_value, output_value)| CurvePointDto { input_value, output_value }).collect(),
+            curve_points: curve.iter().map(|&(input_value, output_value)| CurvePointDto { input_value, output_value, is_corner: false }).collect(),
             is_enabled: true,
         }
     }
@@ -337,7 +345,7 @@ mod tests {
         CurveOption { checked, use_curve, strength, mode: 0, sensors }
     }
 
-    fn sensor(id: &str, curve: Vec<(f32, f32)>) -> Sensor {
+    fn sensor(id: &str, curve: Vec<CurvePoint>) -> Sensor {
         Sensor { id: id.into(), curve }
     }
 
@@ -510,7 +518,7 @@ mod tests {
         settings.options = vec![
             (OptionKind::Size, curve_option(false, true, 1.0, vec![sensor("pressure", Vec::new())])),
             (OptionKind::Opacity, curve_option(true, false, 1.0, vec![sensor("pressure", Vec::new())])),
-            (OptionKind::Flow, curve_option(true, true, 1.0, vec![sensor("xtilt", vec![(0.5, 0.25)]), sensor("speed", Vec::new())])),
+            (OptionKind::Flow, curve_option(true, true, 1.0, vec![sensor("xtilt", vec![CurvePoint::new(0.5, 0.25)]), sensor("speed", Vec::new())])),
             (OptionKind::Rotation, curve_option(true, true, 1.0, vec![sensor("fuzzy", Vec::new())])),
         ];
         let params = preset_dto("p.kpp", &settings, Vec::new(), None).engine_parameters;

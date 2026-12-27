@@ -13,6 +13,8 @@ import type { DynamicsCurvePoint, DynamicsMapping } from "../../types/brush";
 export interface CurvePoint {
   readonly x: number; // Normalized input [0.0 .. 1.0] (e.g. raw pressure, speed)
   readonly y: number; // Normalized output [0.0 .. 1.0] (e.g. scaled size, opacity)
+  /** Krita corner knot: second derivative 0 on each side, so the slope may break here. */
+  readonly isCorner?: boolean;
 }
 
 /**
@@ -41,6 +43,7 @@ export function sanitizeCurvePoints(points: readonly CurvePoint[]): CurvePoint[]
   const sorted = [...points].map((p) => ({
     x: clampScalar(p.x, 0.0, 1.0),
     y: clampScalar(p.y, 0.0, 1.0),
+    isCorner: p.isCorner,
   })).sort((a, b) => a.x - b.x);
 
   // Remove duplicate x coordinates (keep later point)
@@ -158,6 +161,8 @@ export function evaluateNaturalSplineCurve(points: readonly CurvePoint[], input:
   dPrime[0] = 0.0;
 
   for (let i = 1; i < n - 1; i++) {
+    // A corner knot keeps cPrime/dPrime at 0, so M[i] = 0 and the spline restarts on the far side.
+    if (sanitized[i].isCorner) continue;
     const hPrev = sanitized[i].x - sanitized[i - 1].x;
     const hCurr = sanitized[i + 1].x - sanitized[i].x;
     if (hPrev < 1e-6 || hCurr < 1e-6) continue;
@@ -409,8 +414,35 @@ export function evaluatePiecewiseLinearCurve(
   if (curvePoints.length === 0) {
     return clampScalar(sensorInputValue, 0.0, 1.0);
   }
-  const points = curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue }));
+  const points = curvePoints.map(curvePointFromDynamics);
   return evaluateMonotonicCurve(points, sensorInputValue);
+}
+
+/**
+ * Moves one knot to (x, y) and re-sorts by x, so the knot is found again at `index`.
+ * Any knot may move in x, first and last included, as in Krita. x and y are clamped to [0, 1].
+ * The knot keeps its corner flag.
+ */
+export function moveCurvePoint(
+  points: readonly CurvePoint[],
+  index: number,
+  x: number,
+  y: number
+): { points: CurvePoint[]; index: number } {
+  const moved: CurvePoint = { ...points[index], x: clampScalar(x, 0.0, 1.0), y: clampScalar(y, 0.0, 1.0) };
+  const others = points.filter((_, i) => i !== index);
+  const sorted = [...others, moved].sort((a, b) => a.x - b.x);
+  return { points: sorted, index: sorted.indexOf(moved) };
+}
+
+/** Studio/Krita dynamics point to the curve point the evaluators use. The corner flag is kept. */
+export function curvePointFromDynamics(point: DynamicsCurvePoint): CurvePoint {
+  return { x: point.inputValue, y: point.outputValue, isCorner: point.isCorner === true };
+}
+
+/** Curve point back to a Studio/Krita dynamics point. Keeps the corner flag so an edit never drops it. */
+export function dynamicsPointFromCurve(point: CurvePoint): DynamicsCurvePoint {
+  return { inputValue: point.x, outputValue: point.y, isCorner: point.isCorner === true };
 }
 
 export function createLinearDynamicsCurve(): readonly DynamicsCurvePoint[] {

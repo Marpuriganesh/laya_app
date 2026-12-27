@@ -32,7 +32,7 @@ function recordingBridge() {
   return { bridge, mappings, modes };
 }
 
-const linearSizeCurve = { param: "size", calculationMode: "multiply", sensor: "pressure", points: [[0, 0], [1, 1]] as [number, number][] };
+const linearSizeCurve = { param: "size", calculationMode: "multiply", sensor: "pressure", points: [{ inputValue: 0, outputValue: 0, isCorner: false }, { inputValue: 1, outputValue: 1, isCorner: false }] };
 
 describe("multiDynamicsFromPresetCurves", () => {
   it("groups every curve by parameter, with min 0 and max 1 as Krita stores them", () => {
@@ -44,7 +44,7 @@ describe("multiDynamicsFromPresetCurves", () => {
       isEnabled: true,
       calculationMode: "max",
       sensors: {
-        pressure: { isEnabled: true, minOutput: 0, maxOutput: 1, curvePoints: [{ inputValue: 0, outputValue: 0 }, { inputValue: 1, outputValue: 1 }] },
+        pressure: { isEnabled: true, minOutput: 0, maxOutput: 1, curvePoints: [{ inputValue: 0, outputValue: 0, isCorner: false }, { inputValue: 1, outputValue: 1, isCorner: false }] },
         velocity: { isEnabled: true, minOutput: 0, maxOutput: 1, curvePoints: [{ inputValue: 0, outputValue: 0 }, { inputValue: 1, outputValue: 1 }] },
       },
     });
@@ -97,7 +97,7 @@ describe("sendPropertyToBridge (Studio and scratchpad writes)", () => {
       isEnabled: false,
       calculationMode: "multiply",
       sensors: {
-        pressure: { isEnabled: true, curvePoints: [{ inputValue: 0, outputValue: 0 }, { inputValue: 1, outputValue: 1 }], minOutput: 0, maxOutput: 1 },
+        pressure: { isEnabled: true, curvePoints: [{ inputValue: 0, outputValue: 0, isCorner: false }, { inputValue: 1, outputValue: 1, isCorner: false }], minOutput: 0, maxOutput: 1 },
         velocity: { isEnabled: false, curvePoints: [], minOutput: 0, maxOutput: 1 },
       },
     });

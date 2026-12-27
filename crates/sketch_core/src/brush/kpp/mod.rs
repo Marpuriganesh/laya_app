@@ -14,7 +14,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
+pub use settings::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 
 /// Why a `.kpp` could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]

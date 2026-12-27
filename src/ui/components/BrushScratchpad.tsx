@@ -11,7 +11,7 @@ import { Trash2, Sparkles, Wand2 } from "lucide-react";
 import { useTheme } from "@/ui/theme/ThemeProvider";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { WasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
-import { generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
+import { curvePointFromDynamics, generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
 import { sendPropertyToBridge } from "@/engine/brush/native_dynamics";
 import type { BrushPreset } from "@/types/brush";
 import type { StrokePoint } from "@/types/stroke";
@@ -124,7 +124,7 @@ export const BrushScratchpad: FC<BrushScratchpadProps> = ({
       // Legacy single dynamics fallback
       const sizeDyn = params && "sizeDynamics" in params ? params.sizeDynamics : null;
       if (sizeDyn && sizeDyn.isEnabled && sizeDyn.curvePoints.length >= 2) {
-        const pts = sizeDyn.curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue }));
+        const pts = sizeDyn.curvePoints.map(curvePointFromDynamics);
         const lut = generateCurveLookupTable256(pts);
         bridge.setDynamicsMapping("size", true, sizeDyn.sensorInput, 0.02, 1.0, lut);
       } else {
@@ -133,7 +133,7 @@ export const BrushScratchpad: FC<BrushScratchpadProps> = ({
 
       const opDyn = params && "opacityDynamics" in params ? params.opacityDynamics : null;
       if (opDyn && opDyn.isEnabled && opDyn.curvePoints.length >= 2) {
-        const pts = opDyn.curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue }));
+        const pts = opDyn.curvePoints.map(curvePointFromDynamics);
         const lut = generateCurveLookupTable256(pts);
         bridge.setDynamicsMapping("opacity", true, opDyn.sensorInput, 0.05, 1.0, lut);
       } else {

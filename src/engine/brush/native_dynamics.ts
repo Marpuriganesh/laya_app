@@ -5,7 +5,7 @@
  */
 
 import type { DynamicsCalculationMode, DynamicsCurvePoint, MultiDynamicsConfig, SensorDynamicsConfig } from "@/types/brush";
-import { generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
+import { curvePointFromDynamics, generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
 import type { PresetCurveDto } from "@/engine/brush/rust_brush_bridge";
 
 /** Every engine parameter the Studio stores dynamics for. A kpp brush gets an entry for each, even if empty. */
@@ -31,9 +31,9 @@ export interface DynamicsBridge {
 }
 
 /** The file's `(input, output)` points as Studio curve points, or linear when the file has none. */
-function curvePointsOf(points: readonly [number, number][]): DynamicsCurvePoint[] {
+function curvePointsOf(points: PresetCurveDto["points"]): DynamicsCurvePoint[] {
   if (points.length < 2) return LINEAR_POINTS.map((point) => ({ ...point }));
-  return points.map(([inputValue, outputValue]) => ({ inputValue, outputValue }));
+  return points.map(({ inputValue, outputValue, isCorner }) => ({ inputValue, outputValue, isCorner }));
 }
 
 /**
@@ -81,7 +81,7 @@ export function sendPropertyToBridge(bridge: DynamicsBridge, param: string, prop
   for (const [sensor, config] of Object.entries(property.sensors)) {
     if (!config) continue;
     const points = config.curvePoints.length >= 2 ? config.curvePoints : LINEAR_POINTS;
-    const lut = generateCurveLookupTable256(points.map((point) => ({ x: point.inputValue, y: point.outputValue })));
+    const lut = generateCurveLookupTable256(points.map(curvePointFromDynamics));
     void bridge.setDynamicsMapping(param, switchOn && config.isEnabled, sensor, 0, config.maxOutput ?? 1, lut);
   }
   void bridge.setDynamicsCalculationMode(param, property.calculationMode ?? "multiply");

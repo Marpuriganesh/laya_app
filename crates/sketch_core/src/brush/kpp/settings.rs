@@ -140,8 +140,29 @@ pub struct CurveOption {
 pub struct Sensor {
     /// Krita sensor id, e.g. `pressure`, `fuzzy`, `drawingangle`.
     pub id: String,
-    /// `(input, output)` control points. Empty means linear.
-    pub curve: Vec<(f32, f32)>,
+    /// Control points in file order. Empty means linear.
+    pub curve: Vec<CurvePoint>,
+}
+
+/// One Krita curve knot, `input,output,is_corner` in the file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurvePoint {
+    pub input: f32,
+    pub output: f32,
+    /// Krita corner knot: the spline's second derivative is 0 on each side, so the slope may break here.
+    pub is_corner: bool,
+}
+
+impl CurvePoint {
+    /// A smooth (non-corner) knot.
+    pub const fn new(input: f32, output: f32) -> Self {
+        Self { input, output, is_corner: false }
+    }
+
+    /// A corner knot, as Krita writes it with `is_corner` = 1.
+    pub const fn corner(input: f32, output: f32) -> Self {
+        Self { input, output, is_corner: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -20,7 +20,7 @@ import {
   DEFAULT_MOVING_AVERAGE_CONFIG,
 } from "@/types/brush";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
-import { createLinearCurve } from "@/engine/math/dynamics_curve";
+import { createLinearCurve, curvePointFromDynamics, dynamicsPointFromCurve } from "@/engine/math/dynamics_curve";
 import { globalRustBrushBridge, type ResourceItemDto } from "@/engine/brush/rust_brush_bridge";
 import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import {
@@ -1344,7 +1344,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
                 maxOutput: sVal.maxOutput ?? 1.0,
                 curvePoints:
                   sVal.curvePoints && sVal.curvePoints.length >= 2
-                    ? sVal.curvePoints.map((pt) => ({ x: pt.inputValue, y: pt.outputValue }))
+                    ? sVal.curvePoints.map(curvePointFromDynamics)
                     : createLinearCurve(),
               };
             }
@@ -1381,7 +1381,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
                     isEnabled: sVal.enabled,
                     minOutput: sVal.minOutput,
                     maxOutput: sVal.maxOutput,
-                    curvePoints: sVal.curvePoints.map((p) => ({ inputValue: p.x, outputValue: p.y })),
+                    curvePoints: sVal.curvePoints.map(dynamicsPointFromCurve),
                   };
                 }
                 multiMap[pId] = {

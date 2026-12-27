@@ -30,7 +30,7 @@ export interface PresetCurveDto {
   param: string;
   calculationMode: string;
   sensor: string;
-  points: [number, number][];
+  points: { inputValue: number; outputValue: number; isCorner: boolean }[];
 }
 
 /** What the native engine holds after `rust_brush_load_preset`. `engineSupported: false` means nothing changed. */

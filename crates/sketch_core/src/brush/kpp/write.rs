@@ -175,8 +175,10 @@ fn build_sensors(sensors: &[Sensor]) -> String {
         let points: String = sensor
             .curve
             .iter()
-            .filter(|(input, output)| input.is_finite() && output.is_finite())
-            .map(|(input, output)| format!("{},{};", input.clamp(0.0, 1.0), output.clamp(0.0, 1.0)))
+            .filter(|point| point.input.is_finite() && point.output.is_finite())
+            .map(|point| {
+                format!("{},{},{};", point.input.clamp(0.0, 1.0), point.output.clamp(0.0, 1.0), u8::from(point.is_corner))
+            })
             .collect();
         format!("<curve>{points}</curve>")
     };

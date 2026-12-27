@@ -22,6 +22,9 @@ import {
   createExponentialCurve,
   createLogarithmicCurve,
   KRITA_CURVE_PRESETS,
+  curvePointFromDynamics,
+  dynamicsPointFromCurve,
+  moveCurvePoint,
 } from "../dynamics_curve";
 
 describe("Dynamics Curve Evaluation", () => {
@@ -216,5 +219,65 @@ describe("Krita curve flat hold (matches preset_load.rs curve_lut)", () => {
     evaluateNaturalSplineCurve(curve, 0.5);
     expect(curve).toHaveLength(1);
     expect(sanitizeCurvePoints(curve)).toEqual([{ x: 0.2, y: 0.5 }]);
+  });
+});
+
+describe("Krita corner knots (matches preset_load.rs curve_lut corner tests)", () => {
+  // Same curve as CORNER_CURVE in preset_load.rs: the knot at x=0.5 is a corner.
+  const cornerCurve: CurvePoint[] = [
+    { x: 0.0, y: 0.0 },
+    { x: 0.25, y: 0.6 },
+    { x: 0.5, y: 0.2, isCorner: true },
+    { x: 0.75, y: 0.9 },
+    { x: 1.0, y: 1.0 },
+  ];
+
+  it("gives the same 256-entry LUT samples as the Rust curve_lut", () => {
+    const lut = generateCurveLookupTable256(cornerCurve);
+    expect(lut[32]).toBeCloseTo(0.395048, 4);
+    expect(lut[96]).toBeCloseTo(0.491016, 4);
+    expect(lut[128]).toBeCloseTo(0.206667, 4);
+    expect(lut[160]).toBeCloseTo(0.613459, 4);
+    expect(lut[191]).toBeCloseTo(0.898424, 4);
+    expect(lut[255]).toBeCloseTo(1.0, 6);
+  });
+
+  it("changes only the segments next to the corner when the flag is removed", () => {
+    const smooth = cornerCurve.map((point) => ({ x: point.x, y: point.y }));
+    expect(generateCurveLookupTable256(smooth)[96]).toBeCloseTo(0.36971, 4);
+    expect(generateCurveLookupTable256(smooth)[191]).toBeCloseTo(0.897579, 4);
+  });
+
+  it("keeps the corner flag through the Studio dynamics point round trip", () => {
+    const dynamicsPoint = dynamicsPointFromCurve(cornerCurve[2]);
+    expect(dynamicsPoint).toEqual({ inputValue: 0.5, outputValue: 0.2, isCorner: true });
+    expect(curvePointFromDynamics(dynamicsPoint)).toEqual({ x: 0.5, y: 0.2, isCorner: true });
+    expect(curvePointFromDynamics({ inputValue: 0.5, outputValue: 0.2 }).isCorner).toBe(false);
+  });
+});
+
+describe("Krita curve editing keeps the file's knots", () => {
+  it("moves the first and last knots anywhere in x and keeps their corner flag", () => {
+    const curve: CurvePoint[] = [
+      { x: 0.0, y: 0.0, isCorner: true },
+      { x: 0.5, y: 0.5 },
+      { x: 1.0, y: 1.0 },
+    ];
+    const first = moveCurvePoint(curve, 0, 0.3, 0.7);
+    expect(first.points.map((point) => point.x)).toEqual([0.3, 0.5, 1.0]);
+    expect(first.points[0]).toEqual({ x: 0.3, y: 0.7, isCorner: true });
+    expect(first.index).toBe(0);
+    const last = moveCurvePoint(curve, 2, 0.2, 0.1);
+    expect(last.points.map((point) => point.x)).toEqual([0.0, 0.2, 0.5]);
+    expect(last.index).toBe(1);
+    expect(last.points[1]).toEqual({ x: 0.2, y: 0.1 });
+  });
+
+  it("does not clamp interior knots away from the ends or limit the count", () => {
+    const curve: CurvePoint[] = [{ x: 0.0, y: 0.0 }, { x: 0.5, y: 0.5 }, { x: 1.0, y: 1.0 }];
+    const moved = moveCurvePoint(curve, 1, 0.005, 0.5);
+    expect(moved.points[1]).toEqual({ x: 0.005, y: 0.5 });
+    expect(moved.index).toBe(1);
+    expect(moveCurvePoint(curve, 1, 2, -1).points[2]).toEqual({ x: 1.0, y: 0.0 });
   });
 });

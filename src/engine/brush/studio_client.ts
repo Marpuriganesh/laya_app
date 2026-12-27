@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 export interface StudioPointDto {
   input: number;
   output: number;
+  isCorner: boolean;
 }
 
 export interface StudioSensorDto {

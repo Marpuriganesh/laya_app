@@ -14,7 +14,7 @@ use super::dynamics::{
     BrushDynamicsConfig, DynamicsCalculationMode, DynamicsCurve, PropertyDynamicsConfig,
     SensorDynamicsMapping, SensorType,
 };
-use super::kpp::{CurveOption, KppSettings, OptionKind, SpacingPair, Texture, Tip, TipShape};
+use super::kpp::{CurveOption, CurvePoint, KppSettings, OptionKind, SpacingPair, Texture, Tip, TipShape};
 use super::krita_mask::AutoMaskShape;
 use super::resource::{parse_gbr, parse_pat};
 use super::scatter::ScatterConfig;
@@ -77,8 +77,8 @@ pub struct SensorCurve {
     pub param: &'static str,
     pub calculation_mode: DynamicsCalculationMode,
     pub sensor: SensorType,
-    /// `(input, output)` control points as in the file. Empty means linear.
-    pub points: Vec<(f32, f32)>,
+    /// Control points as in the file. Empty means linear.
+    pub points: Vec<CurvePoint>,
 }
 
 /// Builds the engine config for `settings`. `base` supplies the app-level settings only.
@@ -544,8 +544,8 @@ fn build_scatter(settings: &KppSettings, ignored: &mut Vec<String>) -> ScatterCo
 
 /// Builds the 256-entry LUT for a Krita curve, the same way the frontend does.
 /// Points are sanitized, then a natural cubic spline is evaluated at `i / 255`.
-/// This is `src/engine/math/dynamics_curve.ts` (`generateCurveLookupTable256`), so keep them in step.
-pub fn curve_lut(points: &[(f32, f32)]) -> [f32; 256] {
+/// This is `src/engine/math/dynamics_curve.ts` (`evaluateNaturalSplineCurve`), so keep them in step.
+pub fn curve_lut(points: &[CurvePoint]) -> [f32; 256] {
     let sanitized = sanitize_curve(points);
     let moments = spline_second_derivatives(&sanitized);
     let mut lut = [0.0; 256];
@@ -558,20 +558,24 @@ pub fn curve_lut(points: &[(f32, f32)]) -> [f32; 256] {
 /// Drops non-finite points, clamps to `[0, 1]`, sorts by x, merges points whose x differs by
 /// less than `1e-4` (the later one wins). Adds no endpoints: the spline is held flat outside the
 /// stored points, as Krita's KisCubicCurve does. Empty input is linear.
-fn sanitize_curve(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    let mut sorted: Vec<(f32, f32)> = points
+fn sanitize_curve(points: &[CurvePoint]) -> Vec<CurvePoint> {
+    let mut sorted: Vec<CurvePoint> = points
         .iter()
-        .filter(|(x, y)| x.is_finite() && y.is_finite())
-        .map(|&(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
+        .filter(|point| point.input.is_finite() && point.output.is_finite())
+        .map(|point| CurvePoint {
+            input: point.input.clamp(0.0, 1.0),
+            output: point.output.clamp(0.0, 1.0),
+            is_corner: point.is_corner,
+        })
         .collect();
     if sorted.is_empty() {
-        return vec![(0.0, 0.0), (1.0, 1.0)];
+        return vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)];
     }
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(sorted.len() + 2);
+    sorted.sort_by(|a, b| a.input.total_cmp(&b.input));
+    let mut merged: Vec<CurvePoint> = Vec::with_capacity(sorted.len() + 2);
     for point in sorted {
         match merged.last_mut() {
-            Some(last) if (last.0 - point.0).abs() < 1e-4 => *last = point,
+            Some(last) if (last.input - point.input).abs() < 1e-4 => *last = point,
             _ => merged.push(point),
         }
     }
@@ -580,52 +584,59 @@ fn sanitize_curve(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 
 /// Natural cubic spline value at `input` for sanitized points (at least one).
 /// Outside the first/last point the first/last y is held flat.
-/// `moments` are the second derivatives from `spline_second_derivatives` (natural ends, `M = 0`).
-fn natural_spline_at(points: &[(f32, f32)], moments: &[f32], input: f32) -> f32 {
+/// `moments` are the second derivatives from `spline_second_derivatives`.
+fn natural_spline_at(points: &[CurvePoint], moments: &[f32], input: f32) -> f32 {
     let x = input.clamp(0.0, 1.0);
-    if x <= points[0].0 {
-        return points[0].1;
+    let first = points[0];
+    let last = points[points.len() - 1];
+    if x <= first.input {
+        return first.output;
     }
-    if x >= points[points.len() - 1].0 {
-        return points[points.len() - 1].1;
+    if x >= last.input {
+        return last.output;
     }
     if points.len() == 1 {
-        return points[0].1;
+        return first.output;
     }
     let interval = find_interval(points, x);
-    let (x0, y0) = points[interval];
-    let (x1, y1) = points[interval + 1];
-    let width = x1 - x0;
+    let (left, right) = (points[interval], points[interval + 1]);
+    let width = right.input - left.input;
     if width < 1e-6 {
-        return y0;
+        return left.output;
     }
-    let t = (x - x0) / width;
+    let t = (x - left.input) / width;
     let u = 1.0 - t;
-    let value = u * y0
-        + t * y1
+    // Cubic Hermite-style spline form: linear blend plus the second-derivative correction terms.
+    let value = u * left.output
+        + t * right.output
         + (width * width / 6.0) * ((u * u * u - u) * moments[interval] + (t * t * t - t) * moments[interval + 1]);
     value.clamp(0.0, 1.0)
 }
 
 /// Index `k` of the segment `[points[k], points[k+1]]` that contains `x`, or 0 if none does.
-fn find_interval(points: &[(f32, f32)], x: f32) -> usize {
-    (0..points.len() - 1).find(|&i| x >= points[i].0 && x <= points[i + 1].0).unwrap_or(0)
+fn find_interval(points: &[CurvePoint], x: f32) -> usize {
+    (0..points.len() - 1).find(|&i| x >= points[i].input && x <= points[i + 1].input).unwrap_or(0)
 }
 
 /// Solves the tridiagonal system for the spline's second derivatives with the Thomas algorithm.
 /// Segments narrower than `1e-6` and near-singular rows are skipped, as in the frontend.
-fn spline_second_derivatives(points: &[(f32, f32)]) -> Vec<f32> {
+/// A corner knot resets the forward sweep, which pins its second derivative to 0 on both sides
+/// (Krita: C0 only at corners, so the slope may break there).
+fn spline_second_derivatives(points: &[CurvePoint]) -> Vec<f32> {
     let n = points.len();
     let mut c_prime = vec![0.0f32; n];
     let mut d_prime = vec![0.0f32; n];
     for i in 1..n - 1 {
-        let h_prev = points[i].0 - points[i - 1].0;
-        let h_curr = points[i + 1].0 - points[i].0;
+        if points[i].is_corner {
+            continue;
+        }
+        let h_prev = points[i].input - points[i - 1].input;
+        let h_curr = points[i + 1].input - points[i].input;
         if h_prev < 1e-6 || h_curr < 1e-6 {
             continue;
         }
-        let delta_prev = (points[i].1 - points[i - 1].1) / h_prev;
-        let delta_curr = (points[i + 1].1 - points[i].1) / h_curr;
+        let delta_prev = (points[i].output - points[i - 1].output) / h_prev;
+        let delta_curr = (points[i + 1].output - points[i].output) / h_curr;
         let rhs = 6.0 * (delta_curr - delta_prev);
         let denom = 2.0 * (h_prev + h_curr) - h_prev * c_prime[i - 1];
         if denom.abs() > 1e-6 {
@@ -671,7 +682,7 @@ mod tests {
     use crate::brush::canvas::CanvasView;
     use crate::brush::engine::PixelBrushEngine;
     use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
-    use crate::brush::kpp::{KppDocument, Sensor};
+    use crate::brush::kpp::{CurvePoint, KppDocument, Sensor};
     use crate::stroke::StrokeEvent;
 
     const STUDIO_PEN: &[u8] = include_bytes!("../../../../resources/presets/studio_pen.kpp");
@@ -737,7 +748,7 @@ mod tests {
         CurveOption { checked, use_curve, strength, mode, sensors }
     }
 
-    fn sensor(id: &str, curve: Vec<(f32, f32)>) -> Sensor {
+    fn sensor(id: &str, curve: Vec<CurvePoint>) -> Sensor {
         Sensor { id: id.into(), curve }
     }
 
@@ -927,7 +938,7 @@ mod tests {
     #[test]
     fn size_curve_maps_pressure_through_the_spline() {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
-        settings.options = vec![(OptionKind::Size, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![(0.0, 0.0), (1.0, 0.5)])]))];
+        settings.options = vec![(OptionKind::Size, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 0.5)])]))];
         let config = load(&settings).config;
         assert!(!config.size_by_pressure);
         let fuzzy = FuzzyDab::new(0, 0);
@@ -941,14 +952,14 @@ mod tests {
         assert_close(linear[0], 0.0);
         assert_close(linear[255], 1.0);
         assert_close(linear[128], 128.0 / 255.0);
-        let clamped = curve_lut(&[(f32::NAN, 0.3), (0.5, 2.0), (-1.0, -4.0)]);
+        let clamped = curve_lut(&[CurvePoint::new(f32::NAN, 0.3), CurvePoint::new(0.5, 2.0), CurvePoint::new(-1.0, -4.0)]);
         assert_close(clamped[0], 0.0);
         assert_close(clamped[255], 1.0);
         assert!(clamped.iter().all(|value| (0.0..=1.0).contains(value)));
     }
 
     /// Curve from `SK2-07 Ghost Lines.kpp`: Krita holds y=0.24623 flat for x >= 0.44497.
-    const GHOST_LINES_CURVE: [(f32, f32); 3] = [(0.0, 0.0), (0.161764, 0.819096), (0.44497, 0.24623)];
+    const GHOST_LINES_CURVE: [CurvePoint; 3] = [CurvePoint::new(0.0, 0.0), CurvePoint::new(0.161764, 0.819096), CurvePoint::new(0.44497, 0.24623)];
 
     #[test]
     fn curve_lut_holds_first_and_last_point_flat_without_endpoints() {
@@ -962,7 +973,7 @@ mod tests {
 
     #[test]
     fn curve_lut_holds_a_first_point_right_of_zero_flat() {
-        let lut = curve_lut(&[(0.2, 0.5), (0.8, 0.9)]);
+        let lut = curve_lut(&[CurvePoint::new(0.2, 0.5), CurvePoint::new(0.8, 0.9)]);
         assert_close(lut[0], 0.5);
         assert_close(lut[51], 0.5);
         assert_close(lut[255], 0.9);
@@ -971,8 +982,39 @@ mod tests {
 
     #[test]
     fn curve_lut_single_point_is_constant() {
-        let lut = curve_lut(&[(0.3, 0.6)]);
+        let lut = curve_lut(&[CurvePoint::new(0.3, 0.6)]);
         assert!(lut.iter().all(|value| (value - 0.6).abs() < 1e-6));
+    }
+
+    /// Corner curve shared with `dynamics_curve.test.ts`: knot at x=0.5 is a corner, so the spline
+    /// is not C2 there. Expected values come from the same algorithm, evaluated at `i / 255`.
+    const CORNER_CURVE: [CurvePoint; 5] = [
+        CurvePoint::new(0.0, 0.0),
+        CurvePoint::new(0.25, 0.6),
+        CurvePoint::corner(0.5, 0.2),
+        CurvePoint::new(0.75, 0.9),
+        CurvePoint::new(1.0, 1.0),
+    ];
+
+    #[test]
+    fn curve_lut_corner_knot_breaks_the_slope_and_matches_the_frontend() {
+        let lut = curve_lut(&CORNER_CURVE);
+        assert_close(lut[32], 0.395048);
+        assert_close(lut[96], 0.491016);
+        assert_close(lut[128], 0.206667);
+        assert_close(lut[160], 0.613459);
+        assert_close(lut[191], 0.898424);
+        assert_close(lut[255], 1.0);
+    }
+
+    #[test]
+    fn curve_lut_corner_flag_changes_only_the_segments_next_to_it() {
+        let smooth: Vec<CurvePoint> = CORNER_CURVE.iter().map(|point| CurvePoint::new(point.input, point.output)).collect();
+        let corner_lut = curve_lut(&CORNER_CURVE);
+        let smooth_lut = curve_lut(&smooth);
+        assert_close(smooth_lut[96], 0.36971);
+        assert!((corner_lut[96] - smooth_lut[96]).abs() > 0.1);
+        assert_close(smooth_lut[191], 0.897579);
     }
 
     #[test]
@@ -1168,7 +1210,7 @@ mod tests {
     #[test]
     fn checked_curves_are_kept_for_the_studio_with_every_sensor() {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
-        let curve = vec![(0.0, 0.0), (1.0, 1.0)];
+        let curve = vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)];
         settings.options = vec![
             (OptionKind::Size, curve_option(true, true, 1.0, 1, vec![sensor("pressure", curve.clone()), sensor("speed", Vec::new())])),
             (OptionKind::Flow, curve_option(false, true, 1.0, 0, vec![sensor("pressure", curve.clone())])),
@@ -1214,7 +1256,7 @@ mod tests {
     fn scatter_axes_come_from_the_preset_and_curve_is_loaded() {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
         settings.scatter_axis_x = false;
-        settings.options = vec![(OptionKind::Scatter, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![(0.0, 0.0), (1.0, 1.0)])]))];
+        settings.options = vec![(OptionKind::Scatter, curve_option(true, true, 1.0, 0, vec![sensor("pressure", vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)])]))];
         let scatter = load(&settings).config.scatter;
         assert!(!scatter.axis_x && scatter.axis_y);
         assert!(scatter.dynamics.is_active());

@@ -211,8 +211,8 @@ mod tests {
         assert_eq!(option.sensors[0].id, "pressure");
         assert_eq!(option.sensors[0].curve.len(), curve.len(), "{kind:?} curve points");
         for (actual, expected) in option.sensors[0].curve.iter().zip(curve) {
-            assert_close(actual.0, expected.0);
-            assert_close(actual.1, expected.1);
+            assert_close(actual.input, expected.0);
+            assert_close(actual.output, expected.1);
         }
     }
 

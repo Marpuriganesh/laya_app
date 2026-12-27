@@ -5,6 +5,7 @@ import {
   createLinearCurve,
   KRITA_CURVE_PRESETS,
   clampScalar,
+  moveCurvePoint,
   type CurvePoint,
 } from "@/engine/math/dynamics_curve";
 import { RotateCcw, Activity } from "lucide-react";
@@ -127,12 +128,6 @@ export const CurveEditor: FC<CurveEditorProps> = ({
     const normX = toNormX(clientX);
     const normY = toNormY(clientY);
 
-    // Limit maximum points
-    if (value.length >= 10) return;
-
-    // Don't add if x is right on the endpoints
-    if (normX <= 0.03 || normX >= 0.97) return;
-
     // If click is within 25px of the actual curve line, snap Y to curve for an intuitive touch feel
     const curveNormY = evaluateNaturalSplineCurve(value, normX);
     const curveScreenY = toScreenY(curveNormY);
@@ -160,34 +155,11 @@ export const CurveEditor: FC<CurveEditorProps> = ({
     const newNormX = toNormX(clientX);
     const newNormY = toNormY(clientY);
 
-    // Endpoint 0: X fixed at 0.0, Y free [0.0 .. 1.0]
-    if (idx === 0) {
-      const nextPoints = [...value];
-      nextPoints[0] = { x: 0.0, y: newNormY };
-      onChange(nextPoints);
-      return;
-    }
-
-    // Endpoint N-1: X fixed at 1.0, Y free [0.0 .. 1.0]
-    if (idx === value.length - 1) {
-      const nextPoints = [...value];
-      nextPoints[idx] = { x: 1.0, y: newNormY };
-      onChange(nextPoints);
-      return;
-    }
-
-    // Interior point: freely moves in X and Y
-    const clampedX = clampScalar(newNormX, 0.01, 0.99);
-    const targetPoint: CurvePoint = { x: clampedX, y: newNormY };
-
-    // Update point and sort by X to prevent crossing
-    const otherPoints = value.filter((_, i) => i !== idx);
-    const sorted = [...otherPoints, targetPoint].sort((a, b) => a.x - b.x);
-    const newActiveIndex = sorted.indexOf(targetPoint);
-
-    activeIndexRef.current = newActiveIndex;
-    setActivePointIndex(newActiveIndex);
-    onChange(sorted);
+    // Any point, first and last included, moves freely in X and Y. The corner flag is kept.
+    const moved = moveCurvePoint(value, idx, newNormX, newNormY);
+    activeIndexRef.current = moved.index;
+    setActivePointIndex(moved.index);
+    onChange(moved.points);
   };
 
   // 3. Pointer Up
@@ -226,14 +198,14 @@ export const CurveEditor: FC<CurveEditorProps> = ({
   const handleStartPercentChange = (e: ChangeEvent<HTMLInputElement>) => {
     const val = clampScalar(Number(e.target.value) / 100.0, 0.0, 1.0);
     const next = [...value];
-    next[0] = { x: 0.0, y: val };
+    next[0] = { ...next[0], y: val };
     onChange(next);
   };
 
   const handleEndPercentChange = (e: ChangeEvent<HTMLInputElement>) => {
     const val = clampScalar(Number(e.target.value) / 100.0, 0.0, 1.0);
     const next = [...value];
-    next[next.length - 1] = { x: 1.0, y: val };
+    next[next.length - 1] = { ...next[next.length - 1], y: val };
     onChange(next);
   };
 

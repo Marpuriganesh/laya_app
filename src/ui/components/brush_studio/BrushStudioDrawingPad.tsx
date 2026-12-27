@@ -9,7 +9,7 @@ import {
 import { Trash2, Wand2, Paintbrush } from "lucide-react";
 import { useTheme } from "@/ui/theme/ThemeProvider";
 import { WasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
-import { generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
+import { curvePointFromDynamics, generateCurveLookupTable256 } from "@/engine/math/dynamics_curve";
 import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
 import type { StrokePoint } from "@/types/stroke";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
@@ -132,7 +132,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
             if (!sVal) continue;
             const lut =
               sVal.curvePoints && sVal.curvePoints.length >= 2
-                ? generateCurveLookupTable256(sVal.curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue })))
+                ? generateCurveLookupTable256(sVal.curvePoints.map(curvePointFromDynamics))
                 : new Float32Array(256);
             bridge.setDynamicsMapping(
               paramKey,
@@ -149,7 +149,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
       // Legacy dynamics
       const sizeDyn = params.sizeDynamics;
       if (sizeDyn && sizeDyn.isEnabled && sizeDyn.curvePoints.length >= 2) {
-        const pts = sizeDyn.curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue }));
+        const pts = sizeDyn.curvePoints.map(curvePointFromDynamics);
         const lut = generateCurveLookupTable256(pts);
         bridge.setDynamicsMapping("size", true, sizeDyn.sensorInput, 0.02, 1.0, lut);
       } else {
@@ -158,7 +158,7 @@ export const BrushStudioDrawingPad: FC<BrushStudioDrawingPadProps> = ({
 
       const opDyn = params.opacityDynamics;
       if (opDyn && opDyn.isEnabled && opDyn.curvePoints.length >= 2) {
-        const pts = opDyn.curvePoints.map((p) => ({ x: p.inputValue, y: p.outputValue }));
+        const pts = opDyn.curvePoints.map(curvePointFromDynamics);
         const lut = generateCurveLookupTable256(pts);
         bridge.setDynamicsMapping("opacity", true, opDyn.sensorInput, 0.05, 1.0, lut);
       } else {

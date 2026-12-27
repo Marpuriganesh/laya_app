@@ -59,6 +59,7 @@ export type SensorInputName =
 export interface DynamicsCurvePoint {
   readonly inputValue: number;   // 0.0 to 1.0 on sensor axis
   readonly outputValue: number;  // 0.0 to 1.0 on output axis
+  readonly isCorner?: boolean;   // Krita corner knot (is_corner in the .kpp)
 }
 
 /**

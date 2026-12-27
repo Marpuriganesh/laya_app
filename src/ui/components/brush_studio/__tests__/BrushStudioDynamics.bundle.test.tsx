@@ -48,8 +48,8 @@ describe("Brush Studio dynamics section with bundled presets", () => {
 describe("Brush Studio dynamics section with odd curves", () => {
   const cases: Record<string, PresetCurveDto[]> = {
     "empty curve": [{ param: "opacity", calculationMode: "multiply", sensor: "pressure", points: [] }],
-    "single point": [{ param: "size", calculationMode: "add", sensor: "velocity", points: [[0.5, 0.5]] }],
-    "NaN point": [{ param: "flow", calculationMode: "max", sensor: "distance", points: [[NaN, 0], [1, NaN]] }],
+    "single point": [{ param: "size", calculationMode: "add", sensor: "velocity", points: [{ inputValue: 0.5, outputValue: 0.5, isCorner: false }] }],
+    "NaN point": [{ param: "flow", calculationMode: "max", sensor: "distance", points: [{ inputValue: NaN, outputValue: 0, isCorner: false }, { inputValue: 1, outputValue: NaN, isCorner: false }] }],
   };
 
   it.each(Object.keys(cases))("renders %s", (name) => {

@@ -1,6 +1,6 @@
 //! Preset XML -> [`KppSettings`].
 
-use super::settings::{CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
+use super::settings::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 use super::splice::{param_text, parse_xml};
 use super::text::display;
 use roxmltree::{Document, Node};
@@ -152,15 +152,15 @@ fn read_sensors(text: &str) -> Vec<Sensor> {
         .collect()
 }
 
-/// Krita curve string: `"0,0;0.5,0.25;1,1;"`.
-fn read_curve(text: &str) -> Vec<(f32, f32)> {
+/// Krita curve string: `"0,0;0.5,0.25,1;1,1;"`. The optional third field is `is_corner` (1 = corner).
+fn read_curve(text: &str) -> Vec<CurvePoint> {
     text.split(';')
         .filter_map(|pair| {
-            // Krita writes `x,y,is_corner`; the corner flag is ignored (kept in the file, not rewritten).
             let mut fields = pair.split(',');
-            let input = fields.next()?;
-            let output = fields.next()?;
-            Some((parse_number(input)?.clamp(0.0, 1.0), parse_number(output)?.clamp(0.0, 1.0)))
+            let input = parse_number(fields.next()?)?;
+            let output = parse_number(fields.next()?)?;
+            let is_corner = fields.next().and_then(parse_number).is_some_and(|flag| flag != 0.0);
+            Some(CurvePoint { input: input.clamp(0.0, 1.0), output: output.clamp(0.0, 1.0), is_corner })
         })
         .collect()
 }
@@ -181,14 +181,25 @@ fn read_texture(document: &Document) -> Option<Texture> {
 #[cfg(test)]
 mod curve_tests {
     use super::read_curve;
+    use crate::brush::kpp::CurvePoint;
 
     #[test]
-    fn read_curve_keeps_three_field_points_and_ignores_corner_flag() {
-        assert_eq!(read_curve("0.1,0.2,0;0.5,0.6,1"), vec![(0.1, 0.2), (0.5, 0.6)]);
+    fn read_curve_keeps_the_corner_flag_per_point() {
+        assert_eq!(read_curve("0.1,0.2,0;0.5,0.6,1;0.9,1,0"), vec![CurvePoint::new(0.1, 0.2), CurvePoint::corner(0.5, 0.6), CurvePoint::new(0.9, 1.0)]);
+    }
+
+    #[test]
+    fn read_curve_treats_a_missing_corner_field_as_smooth() {
+        assert_eq!(read_curve("0,0;0.5,0.25;"), vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(0.5, 0.25)]);
     }
 
     #[test]
     fn read_curve_keeps_first_point_right_of_zero_and_drops_bad_pairs() {
-        assert_eq!(read_curve("0.2,0.5;bad;0.8,0.9;"), vec![(0.2, 0.5), (0.8, 0.9)]);
+        assert_eq!(read_curve("0.2,0.5;bad;0.8,0.9;"), vec![CurvePoint::new(0.2, 0.5), CurvePoint::new(0.8, 0.9)]);
+    }
+
+    #[test]
+    fn read_curve_clamps_out_of_range_values_and_keeps_the_corner() {
+        assert_eq!(read_curve("-1,2,1"), vec![CurvePoint::corner(0.0, 1.0)]);
     }
 }

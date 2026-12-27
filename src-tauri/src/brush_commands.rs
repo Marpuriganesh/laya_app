@@ -5,6 +5,7 @@ use sketch_core::{
     TailPreview, TextureBlendMode, TextureConfig, TipRegistry,
 };
 use sketch_core::brush::preset_load::SensorCurve;
+use crate::preset_dto::{curve_point_dto, CurvePointDto};
 use crate::studio_edit::apply_edits_to_config;
 use crate::studio_session::{PresetEdits, StudioState};
 use crate::{preset_store, resources};
@@ -1277,7 +1278,7 @@ pub struct PresetCurveDto {
     pub param: String,
     pub calculation_mode: String,
     pub sensor: String,
-    pub points: Vec<[f32; 2]>,
+    pub points: Vec<CurvePointDto>,
 }
 
 /// The Studio's sensor id for an engine sensor. Sensors the Studio does not list return `None` and are not
@@ -1302,7 +1303,7 @@ fn studio_curves(curves: &[SensorCurve]) -> Vec<PresetCurveDto> {
                 param: curve.param.to_string(),
                 calculation_mode: curve.calculation_mode.as_str().to_string(),
                 sensor: studio_sensor_id(curve.sensor)?.to_string(),
-                points: curve.points.iter().map(|&(input, output)| [input, output]).collect(),
+                points: curve.points.iter().map(curve_point_dto).collect(),
             })
         })
         .collect()
@@ -1502,15 +1503,16 @@ mod tests {
     #[test]
     fn studio_curves_keep_only_sensors_the_studio_lists() {
         use sketch_core::brush::dynamics::DynamicsCalculationMode;
-        let curve = |sensor, points: Vec<(f32, f32)>| SensorCurve { param: "size", calculation_mode: DynamicsCalculationMode::Max, sensor, points };
+        use sketch_core::brush::kpp::CurvePoint;
+        let curve = |sensor, points: Vec<CurvePoint>| SensorCurve { param: "size", calculation_mode: DynamicsCalculationMode::Max, sensor, points };
         let curves = vec![
-            curve(SensorType::Pressure, vec![(0.0, 0.0), (1.0, 1.0)]),
+            curve(SensorType::Pressure, vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)]),
             curve(SensorType::FuzzyStroke, Vec::new()),
             curve(SensorType::Fuzzy, Vec::new()),
         ];
         let dto = studio_curves(&curves);
         assert_eq!(dto.len(), 1, "fuzzy sensors have no Studio id and are not sent");
-        assert_eq!(dto[0], PresetCurveDto { param: "size".into(), calculation_mode: "max".into(), sensor: "pressure".into(), points: vec![[0.0, 0.0], [1.0, 1.0]] });
+        assert_eq!(dto[0], PresetCurveDto { param: "size".into(), calculation_mode: "max".into(), sensor: "pressure".into(), points: vec![CurvePointDto { input_value: 0.0, output_value: 0.0, is_corner: false }, CurvePointDto { input_value: 1.0, output_value: 1.0, is_corner: false }] });
     }
 
     #[test]

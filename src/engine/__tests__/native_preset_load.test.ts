@@ -315,7 +315,7 @@ describe("Krita dynamics of a disk preset stay in the native engine", () => {
   function kppWithSizeCurves(): BrushPresetLoadResult {
     return loadResult({
       dynamicsCurves: [
-        { param: "size", calculationMode: "add", sensor: "pressure", points: [[0, 0], [1, 1]] },
+        { param: "size", calculationMode: "add", sensor: "pressure", points: [{ inputValue: 0, outputValue: 0, isCorner: false }, { inputValue: 1, outputValue: 1, isCorner: false }] },
         { param: "size", calculationMode: "add", sensor: "velocity", points: [] },
       ],
     });
@@ -336,7 +336,7 @@ describe("Krita dynamics of a disk preset stay in the native engine", () => {
     expect(multi?.size?.isEnabled).toBe(true);
     expect(multi?.size?.calculationMode).toBe("add");
     expect(Object.keys(multi?.size?.sensors ?? {}).sort()).toEqual(["pressure", "velocity"]);
-    expect(multi?.size?.sensors.pressure?.curvePoints).toEqual([{ inputValue: 0, outputValue: 0 }, { inputValue: 1, outputValue: 1 }]);
+    expect(multi?.size?.sensors.pressure?.curvePoints).toEqual([{ inputValue: 0, outputValue: 0, isCorner: false }, { inputValue: 1, outputValue: 1, isCorner: false }]);
     expect(multi?.opacity?.isEnabled).toBe(false);
     expect(engine.getSizeDynamicsEnabled()).toBe(true);
   });

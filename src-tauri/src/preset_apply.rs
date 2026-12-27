@@ -7,7 +7,7 @@ use crate::preset_dto::{preset_dto, sensor_id_for_input, CurvePointDto, Dynamics
 use crate::preset_store;
 use crate::studio_edit::apply_edits;
 use crate::studio_session::PresetEdits;
-use sketch_core::brush::kpp::{CurveOption, KppSettings, OptionKind, Sensor, Tip, TipShape};
+use sketch_core::brush::kpp::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, Tip, TipShape};
 use std::path::Path;
 
 /// Smallest accepted size or aspect ratio. Zero would make the dab vanish.
@@ -247,8 +247,15 @@ fn same_dynamics(before: &DynamicsDto, after: &DynamicsDto) -> bool {
         && before.curve_points.iter().zip(&after.curve_points).all(|(a, b)| near(a.input_value, b.input_value) && near(a.output_value, b.output_value))
 }
 
-fn clamped_curve(points: &[CurvePointDto]) -> Vec<(f32, f32)> {
-    points.iter().map(|point| (point.input_value.clamp(0.0, 1.0), point.output_value.clamp(0.0, 1.0))).collect()
+fn clamped_curve(points: &[CurvePointDto]) -> Vec<CurvePoint> {
+    points
+        .iter()
+        .map(|point| CurvePoint {
+            input: point.input_value.clamp(0.0, 1.0),
+            output: point.output_value.clamp(0.0, 1.0),
+            is_corner: point.is_corner,
+        })
+        .collect()
 }
 
 fn near(a: f32, b: f32) -> bool {
@@ -292,7 +299,7 @@ mod tests {
     use super::*;
     use crate::preset_store::test_support::TestDir;
     use serde_json::Value;
-    use sketch_core::brush::kpp::KppDocument;
+    use sketch_core::brush::kpp::{CurvePoint, KppDocument};
     use std::fs;
 
     type Edit = fn(&mut PresetDto);
@@ -356,7 +363,7 @@ mod tests {
     fn dynamics(sensor_input: &str, curve: &[(f32, f32)]) -> DynamicsDto {
         DynamicsDto {
             sensor_input: sensor_input.to_string(),
-            curve_points: curve.iter().map(|&(input_value, output_value)| CurvePointDto { input_value, output_value }).collect(),
+            curve_points: curve.iter().map(|&(input_value, output_value)| CurvePointDto { input_value, output_value, is_corner: false }).collect(),
             is_enabled: true,
         }
     }
@@ -549,7 +556,7 @@ mod tests {
             let after = settings_of(presets.path(), &id);
             let option = after.option(OptionKind::Size).unwrap();
             assert!(option.checked && option.use_curve, "{id}");
-            assert_eq!(option.sensors[0], Sensor { id: "xtilt".into(), curve: vec![(0.0, 0.2), (0.5, 0.8), (1.0, 1.0)] }, "{id}");
+            assert_eq!(option.sensors[0], Sensor { id: "xtilt".into(), curve: vec![CurvePoint::new(0.0, 0.2), CurvePoint::new(0.5, 0.8), CurvePoint::new(1.0, 1.0)] }, "{id}");
             assert_eq!(current_dto(presets.path(), &id).engine_parameters.size_dynamics, incoming.engine_parameters.size_dynamics, "{id}");
         }
     }
@@ -565,8 +572,8 @@ mod tests {
                 strength: 1.0,
                 mode: 0,
                 sensors: vec![
-                    Sensor { id: "pressure".into(), curve: vec![(0.0, 0.1), (1.0, 1.0)] },
-                    Sensor { id: "speed".into(), curve: vec![(0.0, 0.5), (1.0, 0.5)] },
+                    Sensor { id: "pressure".into(), curve: vec![CurvePoint::new(0.0, 0.1), CurvePoint::new(1.0, 1.0)] },
+                    Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.5), CurvePoint::new(1.0, 0.5)] },
                 ],
             },
         )];
@@ -574,8 +581,8 @@ mod tests {
         incoming.engine_parameters.size_dynamics = Some(dynamics("random", &[(0.0, 0.0), (1.0, 1.0)]));
         let edited = apply_dto(&settings, &incoming, None).unwrap();
         let option = edited.option(OptionKind::Size).unwrap();
-        assert_eq!(option.sensors[0], Sensor { id: "fuzzy".into(), curve: vec![(0.0, 0.0), (1.0, 1.0)] });
-        assert_eq!(option.sensors[1], Sensor { id: "speed".into(), curve: vec![(0.0, 0.5), (1.0, 0.5)] });
+        assert_eq!(option.sensors[0], Sensor { id: "fuzzy".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] });
+        assert_eq!(option.sensors[1], Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.5), CurvePoint::new(1.0, 0.5)] });
     }
 
     #[test]
@@ -587,7 +594,7 @@ mod tests {
         let option = edited.option(OptionKind::Opacity).unwrap();
         assert!(option.checked && option.use_curve);
         assert_eq!(option.strength, 1.0);
-        assert_eq!(option.sensors, vec![Sensor { id: "speed".into(), curve: vec![(0.0, 0.0), (1.0, 1.0)] }]);
+        assert_eq!(option.sensors, vec![Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] }]);
     }
 
     #[test]
@@ -616,7 +623,7 @@ mod tests {
         assert_eq!(tip.spacing, 0.0);
         assert_eq!(edited.option(OptionKind::Opacity).unwrap().strength, 1.0);
         assert_eq!(edited.option(OptionKind::Flow).unwrap().strength, 0.0);
-        assert_eq!(edited.option(OptionKind::Size).unwrap().sensors[0].curve, vec![(0.0, 1.0)]);
+        assert_eq!(edited.option(OptionKind::Size).unwrap().sensors[0].curve, vec![CurvePoint::new(0.0, 1.0)]);
     }
 
     #[test]

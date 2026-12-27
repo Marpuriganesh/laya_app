@@ -45,7 +45,7 @@ fn reads_tip_and_options() {
     assert_eq!(tip.spacing, 0.1);
     let size = settings.option(OptionKind::Size).unwrap();
     assert!(size.checked && size.use_curve);
-    assert_eq!(size.sensors[0].curve, vec![(0.0, 0.25), (1.0, 1.0)]);
+    assert_eq!(size.sensors[0].curve, vec![CurvePoint::new(0.0, 0.25), CurvePoint::new(1.0, 1.0)]);
     assert_eq!(settings.option(OptionKind::Opacity).unwrap().strength, 0.8);
     assert!(settings.option(OptionKind::Flow).is_none());
 }
@@ -84,7 +84,7 @@ fn every_edit_survives_a_reload_and_keeps_unknown_data() {
     let size = &mut settings.options[0].1;
     size.mode = 2;
     size.sensors = vec![
-        Sensor { id: "pressure".into(), curve: vec![(0.0, 0.0), (1.0, 0.5)] },
+        Sensor { id: "pressure".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 0.5)] },
         Sensor { id: "fuzzy".into(), curve: Vec::new() },
     ];
     settings.laya_smoothing = Some("{\"windowMs\":100}".into());
@@ -254,7 +254,7 @@ fn round_trip(bytes: &[u8]) -> Result<(), String> {
     }
     for (_, option) in &mut settings.options {
         option.strength = 0.5;
-        option.sensors.push(Sensor { id: "speed".into(), curve: vec![(0.0, 0.0), (1.0, 1.0)] });
+        option.sensors.push(Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] });
     }
     document.apply(&settings).map_err(|error| error.to_string())?;
     let reloaded = KppDocument::parse(&document.to_bytes()).map_err(|error| error.to_string())?;
@@ -262,6 +262,31 @@ fn round_trip(bytes: &[u8]) -> Result<(), String> {
         return Err("edited settings did not reload".into());
     }
     Ok(())
+}
+
+#[test]
+fn corner_flag_survives_parse_write_parse() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    let size = &mut settings.options[0].1;
+    size.sensors = vec![Sensor {
+        id: "pressure".into(),
+        curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::corner(0.5, 0.2), CurvePoint::new(1.0, 1.0)],
+    }];
+    document.apply(&settings).unwrap();
+    assert!(document.xml().contains("0,0,0;0.5,0.2,1;1,1,0;"), "{}", document.xml());
+
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap();
+    assert_eq!(reloaded.settings().unwrap().options[0].1.sensors[0].curve, settings.options[0].1.sensors[0].curve);
+    assert!(reloaded.settings().unwrap().options[0].1.sensors[0].curve[1].is_corner);
+}
+
+#[test]
+fn unedited_corner_curve_is_kept_in_the_file() {
+    let xml = XML.replace("<param name=\"SizecommonCurve\" type=\"string\"><![CDATA[0,0.25;1,1;]]></param>", "<param name=\"SizecommonCurve\" type=\"string\"><![CDATA[0,0.25,0;0.5,0.5,1;1,1,0;]]></param>");
+    let document = KppDocument::parse(&kpp(b"zTXt", &xml)).unwrap();
+    let settings = document.settings().unwrap();
+    assert_eq!(settings.options[0].1.sensors[0].curve[1], CurvePoint::corner(0.5, 0.5));
 }
 
 #[test]

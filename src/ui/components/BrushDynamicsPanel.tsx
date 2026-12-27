@@ -20,6 +20,8 @@ import { CurveEditor } from "@/ui/components/CurveEditor";
 import {
   createLinearCurve,
   createSCurve,
+  curvePointFromDynamics,
+  dynamicsPointFromCurve,
   generateCurveLookupTable256,
   type CurvePoint,
 } from "@/engine/math/dynamics_curve";
@@ -220,7 +222,7 @@ function createDefaultDynamicsState(): Record<DynamicsParameterId, ParameterMult
             minOutput: sVal.minOutput ?? 0.0,
             maxOutput: sVal.maxOutput ?? 1.0,
             curvePoints: sVal.curvePoints && sVal.curvePoints.length >= 2
-              ? sVal.curvePoints.map((pt) => ({ x: pt.inputValue, y: pt.outputValue }))
+              ? sVal.curvePoints.map(curvePointFromDynamics)
               : createLinearCurve(),
           };
         }
@@ -233,7 +235,7 @@ function createDefaultDynamicsState(): Record<DynamicsParameterId, ParameterMult
           minOutput: 0.0,
           maxOutput: paramId === "jitter" && scatterAmp > 0 ? scatterAmp : 1.0,
           curvePoints: existingLegacyDyn.curvePoints && existingLegacyDyn.curvePoints.length >= 2
-            ? existingLegacyDyn.curvePoints.map((pt: any) => ({ x: pt.inputValue, y: pt.outputValue }))
+            ? existingLegacyDyn.curvePoints.map(curvePointFromDynamics)
             : createLinearCurve(),
         };
       }
@@ -361,7 +363,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
           isEnabled: sVal.enabled,
           minOutput: sVal.minOutput,
           maxOutput: sVal.maxOutput,
-          curvePoints: sVal.curvePoints.map((p) => ({ inputValue: p.x, outputValue: p.y })),
+          curvePoints: sVal.curvePoints.map(dynamicsPointFromCurve),
         };
       }
 
@@ -384,7 +386,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
           scatterAmplitude: paramState.enabled && anySensorActive ? activeSensorConfig.maxOutput : 0,
           scatterDynamics: {
             sensorInput: activeSensorId,
-            curvePoints: activeSensorConfig.curvePoints.map((p) => ({ inputValue: p.x, outputValue: p.y })),
+            curvePoints: activeSensorConfig.curvePoints.map(dynamicsPointFromCurve),
             isEnabled: paramState.enabled && anySensorActive,
           },
           multiDynamics: updatedMultiDynamics,
@@ -393,7 +395,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
         globalDrawingEngine.updateActivePreset?.({
           sizeDynamics: {
             sensorInput: activeSensorId,
-            curvePoints: activeSensorConfig.curvePoints.map((p) => ({ inputValue: p.x, outputValue: p.y })),
+            curvePoints: activeSensorConfig.curvePoints.map(dynamicsPointFromCurve),
             isEnabled: paramState.enabled && anySensorActive,
           },
           multiDynamics: updatedMultiDynamics,
@@ -402,7 +404,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
         globalDrawingEngine.updateActivePreset?.({
           opacityDynamics: {
             sensorInput: activeSensorId,
-            curvePoints: activeSensorConfig.curvePoints.map((p) => ({ inputValue: p.x, outputValue: p.y })),
+            curvePoints: activeSensorConfig.curvePoints.map(dynamicsPointFromCurve),
             isEnabled: paramState.enabled && anySensorActive,
           },
           multiDynamics: updatedMultiDynamics,
