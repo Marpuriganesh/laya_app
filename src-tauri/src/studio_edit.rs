@@ -4,8 +4,8 @@
 use crate::preset_apply::{option_mut, set_base_size};
 use crate::preset_commands::predefined_tip_width;
 use crate::preset_store;
-use crate::studio_session::{OptionEdit, PresetEdits, SensorEdit, SpacingEdit};
-use sketch_core::brush::kpp::{is_known_sensor_id, CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Tip, TipShape};
+use crate::studio_session::{OptionEdit, PresetEdits, SensorEdit, SpacingEdit, TextureEdit};
+use sketch_core::brush::kpp::{is_known_sensor_id, CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 use sketch_core::brush::preset_files;
 use sketch_core::brush::preset_load::LoadedBrush;
 use sketch_core::brush::BrushConfig;
@@ -39,7 +39,69 @@ pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, tip_width: O
             apply_option(settings, kind, option_edit);
         }
     }
+    apply_texture(settings, &edits.texture)
+}
+
+/// Sets the edited `Texture/Pattern` fields. The file must already have a texture: its pattern file is not editable here.
+fn apply_texture(settings: &mut KppSettings, edit: &TextureEdit) -> Result<(), String> {
+    if edit.is_empty() {
+        return Ok(());
+    }
+    let texture = settings.texture.as_mut().ok_or_else(|| "this preset has no texture, so its texture settings cannot be saved".to_string())?;
+    set_texture_fields(texture, edit);
     Ok(())
+}
+
+/// Copies each edited field onto the texture. Field names follow `write_texture` in the kpp writer.
+fn set_texture_fields(texture: &mut Texture, edit: &TextureEdit) {
+    if let Some(value) = edit.enabled {
+        texture.enabled = value;
+    }
+    if let Some(value) = edit.mode {
+        texture.mode = value;
+    }
+    if let Some(value) = edit.scale {
+        texture.scale = value;
+    }
+    if let Some(value) = edit.brightness {
+        texture.brightness = value;
+    }
+    if let Some(value) = edit.contrast {
+        texture.contrast = value;
+    }
+    if let Some(value) = edit.neutral_point {
+        texture.neutral_point = value;
+    }
+    if let Some(value) = edit.invert {
+        texture.invert = value;
+    }
+    if let Some(value) = edit.auto_invert_on_erase {
+        texture.auto_invert_on_erase = value;
+    }
+    if let Some(value) = edit.soft_texturing {
+        texture.use_soft_texturing = value;
+    }
+    if let Some(value) = edit.cutoff_left {
+        texture.cutoff_left = value;
+    }
+    if let Some(value) = edit.cutoff_right {
+        texture.cutoff_right = value;
+    }
+    if let Some(value) = edit.cutoff_policy {
+        texture.cutoff_policy = value;
+    }
+    if let Some(value) = edit.offset_x {
+        texture.offset_x = value;
+    }
+    if let Some(value) = edit.offset_y {
+        texture.offset_y = value;
+    }
+    if let Some(value) = edit.random_offset_x {
+        texture.random_offset_x = value;
+    }
+    if let Some(value) = edit.random_offset_y {
+        texture.random_offset_y = value;
+    }
 }
 
 /// Sets the edited fields of one curve option. The option is added with defaults when the file lacks it.
@@ -121,7 +183,32 @@ pub fn drop_unchanged(mut edits: PresetEdits, settings: &KppSettings, tip_width:
         }
     }
     edits.drop_empty_options();
+    edits.texture = drop_unchanged_texture(edits.texture, settings.texture.as_ref());
     edits
+}
+
+/// Clears each texture field that equals the file's value. Without a file texture every edit is kept, so applying it fails.
+fn drop_unchanged_texture(mut edit: TextureEdit, file: Option<&Texture>) -> TextureEdit {
+    let Some(file) = file else {
+        return edit;
+    };
+    edit.enabled = unchanged(edit.enabled, Some(file.enabled), exact);
+    edit.mode = unchanged(edit.mode, Some(file.mode), exact);
+    edit.scale = unchanged(edit.scale, Some(file.scale), near);
+    edit.brightness = unchanged(edit.brightness, Some(file.brightness), near);
+    edit.contrast = unchanged(edit.contrast, Some(file.contrast), near);
+    edit.neutral_point = unchanged(edit.neutral_point, Some(file.neutral_point), near);
+    edit.invert = unchanged(edit.invert, Some(file.invert), exact);
+    edit.auto_invert_on_erase = unchanged(edit.auto_invert_on_erase, Some(file.auto_invert_on_erase), exact);
+    edit.soft_texturing = unchanged(edit.soft_texturing, Some(file.use_soft_texturing), exact);
+    edit.cutoff_left = unchanged(edit.cutoff_left, Some(file.cutoff_left), near);
+    edit.cutoff_right = unchanged(edit.cutoff_right, Some(file.cutoff_right), near);
+    edit.cutoff_policy = unchanged(edit.cutoff_policy, Some(file.cutoff_policy), exact);
+    edit.offset_x = unchanged(edit.offset_x, Some(file.offset_x), exact);
+    edit.offset_y = unchanged(edit.offset_y, Some(file.offset_y), exact);
+    edit.random_offset_x = unchanged(edit.random_offset_x, Some(file.random_offset_x), exact);
+    edit.random_offset_y = unchanged(edit.random_offset_y, Some(file.random_offset_y), exact);
+    edit
 }
 
 /// Clears each field of `edit` that equals the file's option. The sensors count as equal when the merged list is the file's.
@@ -217,12 +304,31 @@ pub fn save_edits(
     }
 }
 
+/// Fixtures from the untracked `test-brushes` folder. Each helper returns `None` when that folder is not on this machine.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::PathBuf;
+
+    /// The Sketch_V2 bundle folder.
+    pub(crate) fn sketch_v2_dir() -> Option<PathBuf> {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../test-brushes/_sweep/bundles/Sketch_V2"));
+        dir.is_dir().then_some(dir)
+    }
+
+    /// `c) SK2-10 Squared Eraser.kpp`: a disk preset with a texture (pattern `Graphite_RealGrain_01.png`).
+    pub(crate) fn sk2_10_bytes() -> Option<Vec<u8>> {
+        let path = sketch_v2_dir()?.join("paintoppresets/c) SK2-10 Squared Eraser.kpp");
+        std::fs::read(path).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::preset_dto::{preset_dto, PresetDto};
     use crate::preset_store::test_support::TestDir;
     use crate::studio_session::{KindName, PointEdit, ScatterAxisId, StudioChange};
+    use super::test_support::{sk2_10_bytes, sketch_v2_dir};
     use sketch_core::brush::kpp::{CurvePoint, KppDocument, Sensor};
     use std::fs;
 
@@ -567,6 +673,96 @@ mod tests {
         let file_strength = settings.option(OptionKind::Rotation).unwrap().strength;
         let edits = edits_from(vec![StudioChange::OptionStrength { kind: kind("Rotation"), value: file_strength }]);
         assert!(drop_unchanged(edits, &settings, None).is_empty());
+    }
+
+    /// Saves `edits` into a copy of `bytes` and reads the file back.
+    fn save_and_reopen_bytes(bytes: &[u8], edits: &PresetEdits, label: &str) -> (KppSettings, KppSettings) {
+        let presets = TestDir::new(label);
+        let brushes = TestDir::new(&format!("{label}_brushes"));
+        fs::write(presets.path().join("Brush.kpp"), bytes).unwrap();
+        let before = settings_of(bytes);
+        let mut expected = before.clone();
+        apply_edits(&mut expected, edits, predefined_tip_width(brushes.path(), before.tip.as_ref().map(|tip| &tip.shape))).unwrap();
+        save_edits(presets.path(), brushes.path(), "Brush.kpp", edits, None).unwrap();
+        (expected, settings_of(&fs::read(presets.path().join("Brush.kpp")).unwrap()))
+    }
+
+    #[test]
+    fn every_texture_field_survives_save_and_reopen() {
+        let Some(bytes) = sk2_10_bytes() else {
+            eprintln!("skipped: test-brushes Sketch_V2 bundle is not on this machine");
+            return;
+        };
+        let cases = vec![
+            ("enabled", StudioChange::TextureEnabled { value: false }),
+            ("mode", StudioChange::TextureMode { value: 5 }),
+            ("scale", StudioChange::TextureScale { value: 0.4 }),
+            ("brightness", StudioChange::TextureBrightness { value: 0.3 }),
+            ("contrast", StudioChange::TextureContrast { value: 1.5 }),
+            ("neutral", StudioChange::TextureNeutralPoint { value: 0.2 }),
+            ("invert", StudioChange::TextureInvert { value: false }),
+            ("auto-invert", StudioChange::TextureAutoInvertOnErase { value: true }),
+            ("soft", StudioChange::TextureSoftTexturing { value: true }),
+            ("cutoff-left", StudioChange::TextureCutoffLeft { value: 30.0 }),
+            ("cutoff-right", StudioChange::TextureCutoffRight { value: 200.0 }),
+            ("cutoff-policy", StudioChange::TextureCutoffPolicy { value: 2 }),
+            ("offset-x", StudioChange::TextureOffsetX { value: 12 }),
+            ("offset-y", StudioChange::TextureOffsetY { value: 7 }),
+            ("random-x", StudioChange::TextureRandomOffsetX { value: false }),
+            ("random-y", StudioChange::TextureRandomOffsetY { value: false }),
+        ];
+        for (label, change) in cases {
+            let edits = edits_from(vec![change]);
+            let (expected, reopened) = save_and_reopen_bytes(&bytes, &edits, &format!("studio_texture_roundtrip_{label}"));
+            assert_eq!(reopened.texture, expected.texture, "{label} did not survive save and reopen");
+            assert_ne!(reopened.texture, settings_of(&bytes).texture, "{label} did not change the file");
+        }
+    }
+
+    #[test]
+    fn texture_edit_on_a_preset_without_texture_is_refused() {
+        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        let edits = edits_from(vec![StudioChange::TextureScale { value: 0.5 }]);
+        assert!(apply_edits(&mut settings, &edits, None).is_err());
+        assert!(settings.texture.is_none());
+    }
+
+    #[test]
+    fn texture_edit_equal_to_the_file_is_dropped() {
+        let Some(bytes) = sk2_10_bytes() else {
+            eprintln!("skipped: test-brushes Sketch_V2 bundle is not on this machine");
+            return;
+        };
+        let settings = settings_of(&bytes);
+        let file = settings.texture.clone().unwrap();
+        let edits = edits_from(vec![
+            StudioChange::TextureEnabled { value: file.enabled },
+            StudioChange::TextureMode { value: file.mode },
+            StudioChange::TextureScale { value: file.scale },
+            StudioChange::TextureBrightness { value: file.brightness },
+            StudioChange::TextureOffsetX { value: file.offset_x },
+            StudioChange::TextureRandomOffsetY { value: file.random_offset_y },
+        ]);
+        assert!(drop_unchanged(edits, &settings, None).is_empty());
+    }
+
+    #[test]
+    fn sk2_10_texture_edit_reaches_the_engine_like_a_reopen() {
+        let Some(bytes) = sk2_10_bytes() else {
+            eprintln!("skipped: test-brushes Sketch_V2 bundle is not on this machine");
+            return;
+        };
+        let Some(dir) = sketch_v2_dir() else { return };
+        let presets = TestDir::new("studio_texture_engine");
+        fs::write(presets.path().join("Eraser.kpp"), &bytes).unwrap();
+        let patterns = dir.join("patterns");
+        let edits = edits_from(vec![StudioChange::TextureMode { value: 0 }, StudioChange::TextureBrightness { value: 0.5 }]);
+        let base = BrushConfig::default();
+        let (_, live) = edited_load(presets.path(), &dir.join("brushes"), &patterns, "Eraser.kpp", &edits, &base).unwrap();
+        save_edits(presets.path(), &dir.join("brushes"), "Eraser.kpp", &edits, None).unwrap();
+        let (_, reopened) = edited_load(presets.path(), &dir.join("brushes"), &patterns, "Eraser.kpp", &PresetEdits::default(), &base).unwrap();
+        assert_eq!(live.config, reopened.config);
+        assert_eq!(live.config.texture.as_ref().map(|texture| texture.mode), Some(sketch_core::brush::blend::TextureBlendMode::Multiply));
     }
 
     #[test]

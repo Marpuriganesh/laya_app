@@ -10,7 +10,7 @@ export type BrushStudioCategoryId =
   | "stabilization"
   | "taper"
   | "shape"
-  | "grain"
+  | "texture"
   | "rendering"
   | "wet_mix"
   | "color_dynamics"
@@ -24,6 +24,12 @@ export interface BrushStudioCategoryMeta {
   readonly label: string;
   readonly description: string;
   readonly icon: FC<{ className?: string }>;
+}
+
+/** The sidebar's headed groups, in order. Each id appears in exactly one group. */
+export interface BrushStudioCategoryGroup {
+  readonly heading: string;
+  readonly ids: readonly BrushStudioCategoryId[];
 }
 
 export interface BrushStudioDraftState {

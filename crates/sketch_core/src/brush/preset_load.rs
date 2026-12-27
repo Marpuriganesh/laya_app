@@ -430,6 +430,11 @@ fn texture_blend_mode(mode: u8) -> Option<TextureBlendMode> {
     }
 }
 
+/// True when the engine paints this Krita `TexturingMode`. Other modes load as unsupported and are not painted.
+pub fn texture_mode_painted(mode: u8) -> bool {
+    texture_blend_mode(mode).is_some()
+}
+
 // ---------------------------------------------------------------------------
 // Dynamics
 // ---------------------------------------------------------------------------
@@ -1181,6 +1186,13 @@ mod tests {
         assert!(!config.dynamics.size.is_active());
         assert!(config.pressure_lut.is_none());
         assert_close(config.diameter, 12.0);
+    }
+
+    #[test]
+    fn only_the_engine_modes_count_as_painted() {
+        let painted: Vec<u8> = (0..=15).filter(|&mode| texture_mode_painted(mode)).collect();
+        assert_eq!(painted, vec![0, 1, 4, 5]);
+        assert!(!texture_mode_painted(16), "modes past Krita's list are not painted");
     }
 
     fn textured_settings(pattern_file: &str, mode: u8) -> KppSettings {

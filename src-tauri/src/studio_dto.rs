@@ -3,10 +3,10 @@
 
 use serde::Serialize;
 use sketch_core::brush::kpp::{CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
-use sketch_core::brush::preset_load::LoadedBrush;
+use sketch_core::brush::preset_load::{texture_mode_painted, LoadedBrush};
 
 use crate::preset_dto::split_tags;
-use crate::studio_session::PresetEdits;
+use crate::studio_session::{PresetEdits, MAX_TEXTURE_MODE};
 
 /// Snapshot revision. Always 0 in this step; later steps bump it when Studio state changes.
 const REVISION: u64 = 0;
@@ -155,17 +155,32 @@ pub struct StudioPointDto {
     pub is_corner: bool,
 }
 
+/// The file's `Texture/Pattern` values. The strength is the `Texture/Strength` option, not part of this.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TextureDto {
     pub enabled: bool,
     pub pattern_file: String,
+    pub pattern_missing: bool,
+    /// Krita `TexturingMode`, 0 to 15.
+    pub mode: u8,
+    /// The modes the engine paints. Any other mode is shown as not painted yet.
+    pub painted_modes: Vec<u8>,
     pub scale: f32,
     pub brightness: f32,
     pub contrast: f32,
+    pub neutral_point: f32,
     pub invert: bool,
-    pub mode: u8,
-    pub pattern_missing: bool,
+    pub auto_invert_on_erase: bool,
+    pub use_soft_texturing: bool,
+    pub cutoff_left: f32,
+    pub cutoff_right: f32,
+    /// Krita `CutoffPolicy`: 0 disabled, 1 brush, 2 pattern.
+    pub cutoff_policy: u8,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub random_offset_x: bool,
+    pub random_offset_y: bool,
 }
 
 /// Builds the full Studio snapshot for one preset.
@@ -279,12 +294,23 @@ fn texture_dto(texture: &Texture, pattern_missing: bool) -> TextureDto {
     TextureDto {
         enabled: texture.enabled,
         pattern_file: texture.pattern_file.clone(),
+        pattern_missing,
+        mode: texture.mode,
+        painted_modes: (0..=MAX_TEXTURE_MODE).filter(|&mode| texture_mode_painted(mode)).collect(),
         scale: texture.scale,
         brightness: texture.brightness,
         contrast: texture.contrast,
+        neutral_point: texture.neutral_point,
         invert: texture.invert,
-        mode: texture.mode,
-        pattern_missing,
+        auto_invert_on_erase: texture.auto_invert_on_erase,
+        use_soft_texturing: texture.use_soft_texturing,
+        cutoff_left: texture.cutoff_left,
+        cutoff_right: texture.cutoff_right,
+        cutoff_policy: texture.cutoff_policy,
+        offset_x: texture.offset_x,
+        offset_y: texture.offset_y,
+        random_offset_x: texture.random_offset_x,
+        random_offset_y: texture.random_offset_y,
     }
 }
 
@@ -545,6 +571,36 @@ mod tests {
         assert_eq!(snapshot.painting_mode, "wash");
         assert_eq!(snapshot.paint_op_action, Some(2));
         assert_eq!(snapshot.tags, ["ink", "pen"]);
+    }
+
+    #[test]
+    fn texture_dto_lists_the_painted_modes_and_copies_every_field() {
+        let mut settings = plain_settings(Some(auto_tip()));
+        settings.texture = Some(Texture {
+            enabled: true,
+            pattern_file: "paper.pat".to_string(),
+            scale: 0.5,
+            brightness: -0.25,
+            contrast: 1.04,
+            invert: true,
+            mode: 4,
+            offset_x: 95,
+            offset_y: 30,
+            random_offset_x: true,
+            random_offset_y: false,
+            neutral_point: 0.7,
+            cutoff_left: 10.0,
+            cutoff_right: 200.0,
+            cutoff_policy: 2,
+            use_soft_texturing: true,
+            auto_invert_on_erase: true,
+        });
+        let texture = snapshot_of(&settings).texture.unwrap();
+        assert_eq!(texture.painted_modes, vec![0, 1, 4, 5]);
+        assert_eq!((texture.mode, texture.scale, texture.brightness, texture.contrast, texture.neutral_point), (4, 0.5, -0.25, 1.04, 0.7));
+        assert_eq!((texture.offset_x, texture.offset_y, texture.random_offset_x, texture.random_offset_y), (95, 30, true, false));
+        assert_eq!((texture.cutoff_left, texture.cutoff_right, texture.cutoff_policy), (10.0, 200.0, 2));
+        assert!(texture.invert && texture.auto_invert_on_erase && texture.use_soft_texturing);
     }
 
     #[test]

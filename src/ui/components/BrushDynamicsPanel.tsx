@@ -75,6 +75,8 @@ export interface BrushDynamicsPanelProps {
   onChange?: (state: Record<DynamicsParameterId, ParameterMultiDynamicsState>) => void;
   /** A disk (.kpp) preset id. Its options come from Rust and every edit goes to `rust_studio_set`; TS state is not used. */
   diskPresetId?: string | null;
+  /** Disk presets only: show just these Krita options (e.g. `Texture/Strength`), expanded. Default: all of them. */
+  onlyKinds?: readonly DynamicsParameterId[];
   className?: string;
 }
 
@@ -355,6 +357,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
   initialState,
   onChange,
   diskPresetId = null,
+  onlyKinds,
   className = "",
 }) => {
   const isDisk = diskPresetId !== null;
@@ -372,7 +375,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
   });
 
   // Track expanded accordion parameters; defaults to "size" open
-  const [expandedParams, setExpandedParams] = useState<Set<DynamicsParameterId>>(() => new Set(["size"]));
+  const [expandedParams, setExpandedParams] = useState<Set<DynamicsParameterId>>(() => new Set(onlyKinds ?? ["size"]));
   const scrollContainersRef = useRef<Record<string, HTMLDivElement | null>>({});
   const bindHorizontalWheel = useHorizontalWheelBinder();
   const uniqueId = useId();
@@ -527,7 +530,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
     });
   };
 
-  const diskParameters = diskOptions?.map(diskParameterMeta) ?? [];
+  const diskParameters = (diskOptions?.map(diskParameterMeta) ?? []).filter((param) => !onlyKinds || onlyKinds.includes(param.id));
   const visibleParameters: readonly ParameterMeta[] = isDisk
     ? diskParameters
     : globalDrawingEngine.hasNativeLoadedPreset?.()

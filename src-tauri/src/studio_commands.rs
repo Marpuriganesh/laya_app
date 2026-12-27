@@ -91,18 +91,29 @@ fn snapshot_with_session(app: &AppHandle, state: &StudioState, preset_id: &str) 
 
 /// The snapshot of preset `preset_id` with `edits` applied to the file. Reads files only; the engine is not touched.
 fn build_snapshot(app: &AppHandle, preset_id: &str, edits: &PresetEdits) -> Result<StudioSnapshotDto, String> {
-    preset_store::validate_id(preset_id).map_err(|error| error.to_string())?;
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(app)?;
     let patterns_dir = resources::get_resources_root(app).join("patterns");
+    snapshot_from_dirs(&presets_dir, &brushes_dir, &patterns_dir, preset_id, edits)
+}
+
+/// The snapshot of `preset_id` read from the given folders. Split from `build_snapshot` so tests can run without an app.
+fn snapshot_from_dirs(
+    presets_dir: &Path,
+    brushes_dir: &Path,
+    patterns_dir: &Path,
+    preset_id: &str,
+    edits: &PresetEdits,
+) -> Result<StudioSnapshotDto, String> {
+    preset_store::validate_id(preset_id).map_err(|error| error.to_string())?;
     // `base` only supplies app-level fields; the loader's ignored list and engine support do not depend on it.
-    let (settings, loaded) = edited_load(&presets_dir, &brushes_dir, &patterns_dir, preset_id, edits, &BrushConfig::default())?;
+    let (settings, loaded) = edited_load(presets_dir, brushes_dir, patterns_dir, preset_id, edits, &BrushConfig::default())?;
     let tip_shape = settings.tip.as_ref().map(|tip| &tip.shape);
-    let tip_image_width = preset_commands::predefined_tip_width(&brushes_dir, tip_shape);
+    let tip_image_width = preset_commands::predefined_tip_width(brushes_dir, tip_shape);
     let tip_file_missing = match tip_shape {
-        Some(TipShape::Predefined { filename, .. }) => asset_missing(&brushes_dir, filename),
+        Some(TipShape::Predefined { filename, .. }) => asset_missing(brushes_dir, filename),
         _ => false,
     };
-    let pattern_missing = settings.texture.as_ref().is_some_and(|texture| asset_missing(&patterns_dir, &texture.pattern_file));
+    let pattern_missing = settings.texture.as_ref().is_some_and(|texture| asset_missing(patterns_dir, &texture.pattern_file));
     let source = StudioSource {
         preset_id,
         settings: &settings,
@@ -192,6 +203,52 @@ mod tests {
             assert!(preset_store::validate_id(id).is_err(), "{id} should be rejected");
         }
         assert!(preset_store::validate_id("Ink.kpp").is_ok());
+    }
+
+    /// Snapshot of the SK2-10 bundle preset, read from `test-brushes`. `None` when the folder is not on this machine.
+    fn sk2_10_snapshot(patterns: &Path) -> Option<StudioSnapshotDto> {
+        let dir = crate::studio_edit::test_support::sketch_v2_dir()?;
+        let presets = dir.join("paintoppresets");
+        Some(snapshot_from_dirs(&presets, &dir.join("brushes"), patterns, "c) SK2-10 Squared Eraser.kpp", &PresetEdits::default()).unwrap())
+    }
+
+    #[test]
+    fn sk2_10_snapshot_has_the_file_texture_and_its_pattern_resolves() {
+        let Some(dir) = crate::studio_edit::test_support::sketch_v2_dir() else {
+            eprintln!("skipped: test-brushes Sketch_V2 bundle is not on this machine");
+            return;
+        };
+        let patterns = dir.join("patterns");
+        let snapshot = sk2_10_snapshot(&patterns).unwrap();
+        let texture = snapshot.texture.as_ref().expect("SK2-10 stores a texture");
+        assert_eq!(texture.pattern_file, "Graphite_RealGrain_01.png");
+        assert!(texture.enabled && texture.invert && texture.random_offset_x && texture.random_offset_y);
+        assert_eq!((texture.mode, texture.offset_x, texture.offset_y, texture.cutoff_policy), (1, 95, 30, 0));
+        assert_eq!((texture.brightness, texture.contrast, texture.neutral_point), (-0.25, 1.04, 0.7));
+        assert_eq!((texture.scale, texture.cutoff_left, texture.cutoff_right), (1.0, 0.0, 255.0));
+        assert!(!texture.pattern_missing);
+        assert!(!snapshot.warnings.iter().any(|warning| warning.contains("pattern")));
+        let strength = snapshot.options.iter().find(|option| option.kind == "Texture/Strength").unwrap();
+        assert_eq!((strength.present, strength.use_curve, strength.curve_mode, strength.strength), (true, true, 4, 1.0));
+        let (name, bytes) = read_asset(&patterns, &texture.pattern_file).expect("pattern file is in the patterns folder");
+        let png = pattern_png_for_file(&name, &bytes).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn texture_values_still_show_when_the_pattern_file_is_missing() {
+        if crate::studio_edit::test_support::sketch_v2_dir().is_none() {
+            eprintln!("skipped: test-brushes Sketch_V2 bundle is not on this machine");
+            return;
+        }
+        let empty = temp_dir("no_patterns");
+        let snapshot = sk2_10_snapshot(&empty).unwrap();
+        let texture = snapshot.texture.as_ref().unwrap();
+        assert!(texture.pattern_missing);
+        assert_eq!((texture.mode, texture.offset_x, texture.brightness), (1, 95, -0.25));
+        assert!(snapshot.warnings.contains(&"pattern file Graphite_RealGrain_01.png is missing".to_string()));
+        assert!(read_asset(&empty, &texture.pattern_file).is_none(), "no pattern image is returned for a missing file");
+        fs::remove_dir_all(empty).unwrap();
     }
 
     #[test]

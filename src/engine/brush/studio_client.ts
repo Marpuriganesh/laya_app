@@ -54,16 +54,31 @@ export type StudioTipShapeDto =
 
 export type StudioTipDto = { angleRadians: number } & StudioTipShapeDto;
 
+/** The file's `Texture/Pattern` values. The strength is the `Texture/Strength` option. */
 export interface StudioTextureDto {
   enabled: boolean;
+  /** Pattern file name. Shown as is; changing the file is not in the Studio yet. */
   patternFile: string;
+  patternMissing: boolean;
+  /** Raw Krita texturing mode number, 0 to 15. */
+  mode: number;
+  /** Modes the engine paints. Any other mode is not painted yet. */
+  paintedModes: number[];
   scale: number;
   brightness: number;
   contrast: number;
+  neutralPoint: number;
   invert: boolean;
-  /** Raw Krita texture mode number. */
-  mode: number;
-  patternMissing: boolean;
+  autoInvertOnErase: boolean;
+  useSoftTexturing: boolean;
+  cutoffLeft: number;
+  cutoffRight: number;
+  /** Krita cutoff policy: 0 disabled, 1 brush, 2 pattern. */
+  cutoffPolicy: number;
+  offsetX: number;
+  offsetY: number;
+  randomOffsetX: boolean;
+  randomOffsetY: boolean;
 }
 
 /** One sensor of a curve option as `rust_studio_set` takes it. No points means linear. */
@@ -81,7 +96,11 @@ export type StudioQuickChange =
   | { field: "optionStrength"; kind: string; value: number }
   | { field: "optionUseCurve"; kind: string; value: boolean }
   | { field: "optionCurveMode"; kind: string; value: number }
-  | { field: "optionSensors"; kind: string; sensors: StudioSensorEdit[] };
+  | { field: "optionSensors"; kind: string; sensors: StudioSensorEdit[] }
+  | { field: "textureEnabled" | "textureInvert" | "textureAutoInvertOnErase" | "textureSoftTexturing" | "textureRandomOffsetX" | "textureRandomOffsetY"; value: boolean }
+  | { field: "textureMode" | "textureCutoffPolicy"; value: number }
+  | { field: "textureScale" | "textureBrightness" | "textureContrast" | "textureNeutralPoint" | "textureCutoffLeft" | "textureCutoffRight"; value: number }
+  | { field: "textureOffsetX" | "textureOffsetY"; value: number };
 
 /** Unsaved values of one preset. `null` means the file's value is in use. */
 export interface StudioQuickEdits {

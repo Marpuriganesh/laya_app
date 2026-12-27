@@ -29,6 +29,7 @@ import {
   createDefaultColdPressTextureConfig,
 } from "@/engine/brush/procedural_textures";
 import { BrushDynamicsPanel } from "@/ui/components/BrushDynamicsPanel";
+import { DiskTexturePage } from "./DiskTexturePanel";
 import { ErrorBoundary } from "@/ui/components/ErrorBoundary";
 import { CurveEditor } from "@/ui/components/CurveEditor";
 import { BrushStrokePreview } from "@/ui/components/BrushStrokePreview";
@@ -986,8 +987,20 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
     );
   }
 
-  // 5. Grain Inspector
-  if (category === "grain") {
+  // 5. Texture Inspector. A disk preset's texture is read and edited in Rust; the procedural one below is the legacy path.
+  if (category === "texture" && isDiskPresetId(draftPreset.presetId)) {
+    return (
+      <div className="flex flex-col gap-6 p-6">
+        <div>
+          <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Texture</h3>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Pattern, texturing mode, and strength from the Krita preset</p>
+        </div>
+        <DiskTexturePage presetId={draftPreset.presetId} />
+      </div>
+    );
+  }
+
+  if (category === "texture") {
     const tex = params?.grainTexture;
     const hasTexture = Boolean(tex);
 
@@ -995,7 +1008,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
       <div className="flex flex-col gap-6 p-6">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Grain Source</h3>
+            <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Texture Source</h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Modulate stroke tooth with seamless paper textures</p>
           </div>
           <div className="flex items-center gap-2">

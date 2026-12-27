@@ -16,6 +16,20 @@ pub const UNIT_RANGE: (f32, f32) = (0.0, 1.0);
 pub const SCATTER_STRENGTH_RANGE: (f32, f32) = (0.0, 5.0);
 /// Krita combine modes: 0 multiply, 1 add, 2 max, 3 min, 4 difference.
 pub const MAX_CURVE_MODE: u8 = 4;
+/// Krita texture scale slider (`kis_texture_chooser.cpp`, 0 to 2). Zero would divide by zero in the engine.
+pub const TEXTURE_SCALE_RANGE: (f32, f32) = (0.01, 2.0);
+/// Krita texture brightness slider, -1 to 1.
+pub const TEXTURE_BRIGHTNESS_RANGE: (f32, f32) = (-1.0, 1.0);
+/// Krita texture contrast slider, 0 to 2.
+pub const TEXTURE_CONTRAST_RANGE: (f32, f32) = (0.0, 2.0);
+/// Krita cutoff values are raw 0..255 (`KisTextureOptionData`).
+pub const TEXTURE_CUTOFF_RANGE: (f32, f32) = (0.0, 255.0);
+/// Krita `TexturingMode` values run 0 to 15 (`KisTextureOptionData::TexturingMode`).
+pub const MAX_TEXTURE_MODE: u8 = 15;
+/// Krita `CutoffPolicy`: 0 disabled, 1 brush, 2 pattern.
+pub const MAX_CUTOFF_POLICY: u8 = 2;
+/// Krita caps a texture offset at half the pattern size, which this layer does not know. 4096 px is the app's bound.
+pub const TEXTURE_OFFSET_RANGE: (i32, i32) = (0, 4096);
 
 /// A Krita curve option name on the wire, e.g. `"Rotation"` or `"Texture/Strength"`. Anything else is rejected.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,6 +99,22 @@ pub enum StudioChange {
     OptionCurveMode { kind: KindName, value: u8 },
     /// Replaces the whole sensor list of the option. Unknown ids already in the file are kept.
     OptionSensors { kind: KindName, sensors: Vec<SensorEdit> },
+    TextureEnabled { value: bool },
+    TextureMode { value: u8 },
+    TextureScale { value: f32 },
+    TextureBrightness { value: f32 },
+    TextureContrast { value: f32 },
+    TextureNeutralPoint { value: f32 },
+    TextureInvert { value: bool },
+    TextureAutoInvertOnErase { value: bool },
+    TextureSoftTexturing { value: bool },
+    TextureCutoffLeft { value: f32 },
+    TextureCutoffRight { value: f32 },
+    TextureCutoffPolicy { value: u8 },
+    TextureOffsetX { value: i32 },
+    TextureOffsetY { value: i32 },
+    TextureRandomOffsetX { value: bool },
+    TextureRandomOffsetY { value: bool },
 }
 
 /// Spacing edit: `value` is the fixed spacing, or the auto coefficient when `auto` is on (Krita `useAutoSpacing`).
@@ -112,6 +142,36 @@ impl OptionEdit {
     }
 }
 
+/// Unsaved values of the preset's texture (`Texture/Pattern/*`). `None` means the file's value is kept.
+/// The pattern file itself is not editable here. Its strength is the `Texture/Strength` option.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextureEdit {
+    pub enabled: Option<bool>,
+    pub mode: Option<u8>,
+    pub scale: Option<f32>,
+    pub brightness: Option<f32>,
+    pub contrast: Option<f32>,
+    pub neutral_point: Option<f32>,
+    pub invert: Option<bool>,
+    pub auto_invert_on_erase: Option<bool>,
+    pub soft_texturing: Option<bool>,
+    pub cutoff_left: Option<f32>,
+    pub cutoff_right: Option<f32>,
+    pub cutoff_policy: Option<u8>,
+    pub offset_x: Option<i32>,
+    pub offset_y: Option<i32>,
+    pub random_offset_x: Option<bool>,
+    pub random_offset_y: Option<bool>,
+}
+
+impl TextureEdit {
+    /// True when no texture field is unsaved.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Unsaved values of one preset. `None` means the file's value is kept.
 /// Opacity and flow strength live in `opacity` and `flow`. `options` holds every other option, keyed by its name.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -124,6 +184,7 @@ pub struct PresetEdits {
     pub scatter_axis_x: Option<bool>,
     pub scatter_axis_y: Option<bool>,
     pub options: BTreeMap<&'static str, OptionEdit>,
+    pub texture: TextureEdit,
 }
 
 impl PresetEdits {
@@ -148,6 +209,22 @@ impl PresetEdits {
             StudioChange::OptionUseCurve { kind, value } => self.option_mut(kind.0).use_curve = Some(value),
             StudioChange::OptionCurveMode { kind, value } => self.option_mut(kind.0).curve_mode = Some(value),
             StudioChange::OptionSensors { kind, sensors } => self.option_mut(kind.0).sensors = Some(sensors),
+            StudioChange::TextureEnabled { value } => self.texture.enabled = Some(value),
+            StudioChange::TextureMode { value } => self.texture.mode = Some(value),
+            StudioChange::TextureScale { value } => self.texture.scale = Some(value),
+            StudioChange::TextureBrightness { value } => self.texture.brightness = Some(value),
+            StudioChange::TextureContrast { value } => self.texture.contrast = Some(value),
+            StudioChange::TextureNeutralPoint { value } => self.texture.neutral_point = Some(value),
+            StudioChange::TextureInvert { value } => self.texture.invert = Some(value),
+            StudioChange::TextureAutoInvertOnErase { value } => self.texture.auto_invert_on_erase = Some(value),
+            StudioChange::TextureSoftTexturing { value } => self.texture.soft_texturing = Some(value),
+            StudioChange::TextureCutoffLeft { value } => self.texture.cutoff_left = Some(value),
+            StudioChange::TextureCutoffRight { value } => self.texture.cutoff_right = Some(value),
+            StudioChange::TextureCutoffPolicy { value } => self.texture.cutoff_policy = Some(value),
+            StudioChange::TextureOffsetX { value } => self.texture.offset_x = Some(value),
+            StudioChange::TextureOffsetY { value } => self.texture.offset_y = Some(value),
+            StudioChange::TextureRandomOffsetX { value } => self.texture.random_offset_x = Some(value),
+            StudioChange::TextureRandomOffsetY { value } => self.texture.random_offset_y = Some(value),
         }
     }
 
@@ -236,6 +313,35 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         StudioChange::OptionSensors { kind, sensors } => {
             StudioChange::OptionSensors { kind, sensors: sanitize_sensors(sensors)? }
         }
+        StudioChange::TextureMode { value } => {
+            if value > MAX_TEXTURE_MODE {
+                return Err(format!("texture mode {value} is not one of 0 to {MAX_TEXTURE_MODE}"));
+            }
+            StudioChange::TextureMode { value }
+        }
+        StudioChange::TextureCutoffPolicy { value } => {
+            if value > MAX_CUTOFF_POLICY {
+                return Err(format!("cutoff policy {value} is not one of 0 to {MAX_CUTOFF_POLICY}"));
+            }
+            StudioChange::TextureCutoffPolicy { value }
+        }
+        StudioChange::TextureScale { value } => StudioChange::TextureScale { value: clamp_finite(value, TEXTURE_SCALE_RANGE)? },
+        StudioChange::TextureBrightness { value } => {
+            StudioChange::TextureBrightness { value: clamp_finite(value, TEXTURE_BRIGHTNESS_RANGE)? }
+        }
+        StudioChange::TextureContrast { value } => StudioChange::TextureContrast { value: clamp_finite(value, TEXTURE_CONTRAST_RANGE)? },
+        StudioChange::TextureNeutralPoint { value } => StudioChange::TextureNeutralPoint { value: clamp_finite(value, UNIT_RANGE)? },
+        StudioChange::TextureCutoffLeft { value } => StudioChange::TextureCutoffLeft { value: clamp_finite(value, TEXTURE_CUTOFF_RANGE)? },
+        StudioChange::TextureCutoffRight { value } => StudioChange::TextureCutoffRight { value: clamp_finite(value, TEXTURE_CUTOFF_RANGE)? },
+        StudioChange::TextureOffsetX { value } => StudioChange::TextureOffsetX { value: value.clamp(TEXTURE_OFFSET_RANGE.0, TEXTURE_OFFSET_RANGE.1) },
+        StudioChange::TextureOffsetY { value } => StudioChange::TextureOffsetY { value: value.clamp(TEXTURE_OFFSET_RANGE.0, TEXTURE_OFFSET_RANGE.1) },
+        // Flags need no clamp: any boolean is a valid value.
+        flag @ (StudioChange::TextureEnabled { .. }
+        | StudioChange::TextureInvert { .. }
+        | StudioChange::TextureAutoInvertOnErase { .. }
+        | StudioChange::TextureSoftTexturing { .. }
+        | StudioChange::TextureRandomOffsetX { .. }
+        | StudioChange::TextureRandomOffsetY { .. }) => flag,
     })
 }
 
@@ -450,6 +556,64 @@ mod tests {
         edits.record(StudioChange::OptionStrength { kind: kind("Flow"), value: 0.6 });
         assert_eq!((edits.opacity, edits.flow), (Some(0.3), Some(0.6)));
         assert!(edits.options.is_empty());
+    }
+
+    fn texture_value(change: StudioChange) -> Result<StudioChange, String> {
+        sanitize_change(change)
+    }
+
+    #[test]
+    fn texture_numbers_clamp_into_krita_ranges_and_reject_non_finite() {
+        assert_eq!(texture_value(StudioChange::TextureScale { value: 0.0 }).unwrap(), StudioChange::TextureScale { value: TEXTURE_SCALE_RANGE.0 });
+        assert_eq!(texture_value(StudioChange::TextureScale { value: 9.0 }).unwrap(), StudioChange::TextureScale { value: 2.0 });
+        assert_eq!(texture_value(StudioChange::TextureBrightness { value: -3.0 }).unwrap(), StudioChange::TextureBrightness { value: -1.0 });
+        assert_eq!(texture_value(StudioChange::TextureContrast { value: -1.0 }).unwrap(), StudioChange::TextureContrast { value: 0.0 });
+        assert_eq!(texture_value(StudioChange::TextureNeutralPoint { value: 1.5 }).unwrap(), StudioChange::TextureNeutralPoint { value: 1.0 });
+        assert_eq!(texture_value(StudioChange::TextureCutoffLeft { value: 300.0 }).unwrap(), StudioChange::TextureCutoffLeft { value: 255.0 });
+        assert_eq!(texture_value(StudioChange::TextureCutoffRight { value: -4.0 }).unwrap(), StudioChange::TextureCutoffRight { value: 0.0 });
+        for value in [f32::NAN, f32::INFINITY] {
+            assert!(texture_value(StudioChange::TextureScale { value }).is_err());
+            assert!(texture_value(StudioChange::TextureBrightness { value }).is_err());
+            assert!(texture_value(StudioChange::TextureCutoffRight { value }).is_err());
+        }
+    }
+
+    #[test]
+    fn texture_offsets_clamp_to_the_app_bound_and_never_go_negative() {
+        assert_eq!(texture_value(StudioChange::TextureOffsetX { value: -8 }).unwrap(), StudioChange::TextureOffsetX { value: 0 });
+        assert_eq!(texture_value(StudioChange::TextureOffsetY { value: 9999 }).unwrap(), StudioChange::TextureOffsetY { value: TEXTURE_OFFSET_RANGE.1 });
+        assert_eq!(texture_value(StudioChange::TextureOffsetY { value: 95 }).unwrap(), StudioChange::TextureOffsetY { value: 95 });
+    }
+
+    #[test]
+    fn texture_mode_and_cutoff_policy_reject_values_krita_does_not_have() {
+        assert!(texture_value(StudioChange::TextureMode { value: 15 }).is_ok());
+        assert!(texture_value(StudioChange::TextureMode { value: 16 }).is_err());
+        assert!(texture_value(StudioChange::TextureCutoffPolicy { value: 2 }).is_ok());
+        assert!(texture_value(StudioChange::TextureCutoffPolicy { value: 3 }).is_err());
+    }
+
+    #[test]
+    fn texture_changes_land_in_their_own_field_and_later_ones_replace_it() {
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::TextureMode { value: 1 });
+        edits.record(StudioChange::TextureMode { value: 4 });
+        edits.record(StudioChange::TextureRandomOffsetY { value: true });
+        edits.record(StudioChange::TextureSoftTexturing { value: true });
+        assert_eq!(edits.texture.mode, Some(4));
+        assert_eq!((edits.texture.random_offset_y, edits.texture.soft_texturing), (Some(true), Some(true)));
+        assert!(edits.options.is_empty(), "texture edits are not curve options");
+        assert!(!edits.is_empty());
+    }
+
+    #[test]
+    fn texture_change_json_uses_field_names() {
+        let mode: StudioChange = serde_json::from_str(r#"{"field":"textureMode","value":5}"#).unwrap();
+        assert_eq!(mode, StudioChange::TextureMode { value: 5 });
+        let offset: StudioChange = serde_json::from_str(r#"{"field":"textureOffsetX","value":12}"#).unwrap();
+        assert_eq!(offset, StudioChange::TextureOffsetX { value: 12 });
+        let invert: StudioChange = serde_json::from_str(r#"{"field":"textureInvert","value":true}"#).unwrap();
+        assert_eq!(invert, StudioChange::TextureInvert { value: true });
     }
 
     #[test]
