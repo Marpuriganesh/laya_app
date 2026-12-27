@@ -2,7 +2,7 @@
 //! Only fields whose DTO value differs from the file's current DTO change, so every
 //! other setting keeps its value (and `KppDocument::apply` writes only those fields).
 
-use crate::preset_commands::predefined_tip_width;
+use crate::preset_commands::{predefined_tip_width, predefined_tip_width_of};
 use crate::preset_dto::{preset_dto, sensor_id_for_input, CurvePointDto, DynamicsDto, EngineParametersDto, PresetDto};
 use crate::preset_store;
 use crate::studio_edit::apply_edits;
@@ -52,7 +52,7 @@ fn edited_settings(
     let current = document.settings().map_err(|error| error.to_string())?;
     let tip_width = predefined_tip_width(brushes_dir, current.tip.as_ref().map(|tip| &tip.shape));
     let mut settings = apply_dto(&current, preset, tip_width)?;
-    apply_edits(&mut settings, edits, tip_width)?;
+    apply_edits(&mut settings, edits, &|name| predefined_tip_width_of(brushes_dir, name))?;
     Ok(settings)
 }
 

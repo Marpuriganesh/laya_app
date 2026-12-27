@@ -5,10 +5,12 @@ import { BrushDynamicsPanel } from "@/ui/components/BrushDynamicsPanel";
 import { useStudioImage } from "@/ui/hooks/useStudioSnapshot";
 import { useDiskDynamicsSnapshot } from "@/ui/hooks/useDiskDynamicsSnapshot";
 import { diskQuickSettings } from "@/engine/brush/disk_quick_settings";
-import { CheckField, NumberField, Section } from "./disk_field_controls";
+import { CheckField, SliderField, Section } from "./disk_field_controls";
+import { AssetPicker } from "./DiskAssetPicker";
 import {
   CUTOFF_POLICY_NAMES,
   TEXTURE_MODE_NAMES,
+  texturePatternChange,
   textureFieldChange,
   textureModeLabel,
   type TextureFieldKey,
@@ -21,12 +23,13 @@ const STRENGTH_KIND = "Texture/Strength";
 const SELECT_CLASS =
   "w-full max-w-full bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs rounded-lg px-2.5 py-1 border border-zinc-200 dark:border-zinc-700 cursor-pointer";
 
-/** Pattern block: enable box, file name, pixel size and preview. The file name is display only for now. */
+/** Pattern block: enable box, file name, pixel size, preview, and the picker of the patterns folder. */
 const PatternBlock: FC<{
   presetId: string;
   texture: StudioTextureDto;
   onField: (key: TextureFieldKey, value: boolean | number) => void;
-}> = ({ presetId, texture, onField }) => {
+  onPattern: (fileName: string) => void;
+}> = ({ presetId, texture, onField, onPattern }) => {
   const preview = useStudioImage(presetId, studioClient.patternImage);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
 
@@ -40,7 +43,6 @@ const PatternBlock: FC<{
           <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
             Size: {size ? `${size.width} × ${size.height} px` : "unknown"}
           </span>
-          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">Changing the pattern file is not in the Studio yet.</span>
         </div>
         <div className="w-24 h-24 shrink-0 rounded border border-zinc-200 dark:border-white/10 bg-white flex items-center justify-center overflow-hidden">
           {preview.status === "ready" ? (
@@ -60,6 +62,7 @@ const PatternBlock: FC<{
           Pattern file {texture.patternFile} is not in the app&apos;s patterns folder. The values are shown, but the texture is not applied to strokes.
         </p>
       )}
+      <AssetPicker label="Patterns" load={studioClient.patternFiles} selected={texture.patternFile} onPick={onPattern} />
     </Section>
   );
 };
@@ -87,14 +90,14 @@ const OptionsBlock: FC<{
       </select>
     </label>
     <CheckField label="Soft texturing" checked={texture.useSoftTexturing} onChange={(value) => onField("useSoftTexturing", value)} />
-    <NumberField label="Scale" value={texture.scale} min={0.01} max={2} step={0.01} onCommit={(value) => onField("scale", value)} />
-    <NumberField label="Brightness" value={texture.brightness} min={-1} max={1} step={0.01} onCommit={(value) => onField("brightness", value)} />
-    <NumberField label="Contrast" value={texture.contrast} min={0} max={2} step={0.01} onCommit={(value) => onField("contrast", value)} />
-    <NumberField label="Neutral point" value={texture.neutralPoint} min={0} max={1} step={0.01} onCommit={(value) => onField("neutralPoint", value)} />
+    <SliderField label="Scale" value={texture.scale} min={0.01} max={2} step={0.01} decimals={2} logarithmic onCommit={(value) => onField("scale", value)} />
+    <SliderField label="Brightness" value={texture.brightness} min={-1} max={1} step={0.01} onCommit={(value) => onField("brightness", value)} />
+    <SliderField label="Contrast" value={texture.contrast} min={0} max={2} step={0.01} onCommit={(value) => onField("contrast", value)} />
+    <SliderField label="Neutral point" value={texture.neutralPoint} min={0} max={1} step={0.01} onCommit={(value) => onField("neutralPoint", value)} />
     <CheckField label="Invert" checked={texture.invert} onChange={(value) => onField("invert", value)} />
     <CheckField label="Auto invert on erase" checked={texture.autoInvertOnErase} onChange={(value) => onField("autoInvertOnErase", value)} />
-    <NumberField label="Cutoff left" value={texture.cutoffLeft} min={0} max={255} step={1} onCommit={(value) => onField("cutoffLeft", value)} />
-    <NumberField label="Cutoff right" value={texture.cutoffRight} min={0} max={255} step={1} onCommit={(value) => onField("cutoffRight", value)} />
+    <SliderField label="Cutoff left" value={texture.cutoffLeft} min={0} max={255} step={1} decimals={0} onCommit={(value) => onField("cutoffLeft", Math.round(value))} />
+    <SliderField label="Cutoff right" value={texture.cutoffRight} min={0} max={255} step={1} decimals={0} onCommit={(value) => onField("cutoffRight", Math.round(value))} />
     <label className="flex items-center justify-between gap-2 text-xs">
       <span className="font-medium text-zinc-700 dark:text-zinc-300">Cutoff policy</span>
       <select
@@ -111,9 +114,9 @@ const OptionsBlock: FC<{
         ))}
       </select>
     </label>
-    <NumberField label="Offset X" value={texture.offsetX} min={0} max={4096} step={1} suffix="px" onCommit={(value) => onField("offsetX", value)} />
+    <SliderField label="Offset X" value={texture.offsetX} min={0} max={4096} step={1} decimals={0} suffix="px" onCommit={(value) => onField("offsetX", Math.round(value))} />
     <CheckField label="Random offset X" checked={texture.randomOffsetX} onChange={(value) => onField("randomOffsetX", value)} />
-    <NumberField label="Offset Y" value={texture.offsetY} min={0} max={4096} step={1} suffix="px" onCommit={(value) => onField("offsetY", value)} />
+    <SliderField label="Offset Y" value={texture.offsetY} min={0} max={4096} step={1} decimals={0} suffix="px" onCommit={(value) => onField("offsetY", Math.round(value))} />
     <CheckField label="Random offset Y" checked={texture.randomOffsetY} onChange={(value) => onField("randomOffsetY", value)} />
   </Section>
 );
@@ -136,10 +139,14 @@ export const DiskTexturePanel: FC<{ presetId: string; texture: StudioTextureDto 
     setDraft((current) => (current === null ? current : { ...current, [key]: value }));
     diskQuickSettings.enqueue(presetId, textureFieldChange(key, value));
   };
+  const onPattern = (fileName: string) => {
+    setDraft((current) => (current === null ? current : { ...current, patternFile: fileName }));
+    diskQuickSettings.enqueue(presetId, texturePatternChange(fileName));
+  };
 
   return (
     <div className="flex flex-col gap-4 w-full max-w-full overflow-hidden">
-      <PatternBlock presetId={presetId} texture={draft} onField={onField} />
+      <PatternBlock presetId={presetId} texture={draft} onField={onField} onPattern={onPattern} />
       <OptionsBlock texture={draft} onField={onField} />
       <Section title="Strength">
         <BrushDynamicsPanel diskPresetId={presetId} onlyKinds={[STRENGTH_KIND]} />

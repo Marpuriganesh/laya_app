@@ -28,6 +28,7 @@ pub(super) fn apply_changes(
     }
     if let Some(tip) = new.tip.as_ref().filter(|tip| old.tip.as_ref() != Some(*tip)) {
         write_tip(&mut editor, param_text(document, "brush_definition"), old.tip.as_ref(), tip)?;
+        write_tip_file_names(&mut editor, document, old.tip.as_ref(), tip)?;
     }
     for (kind, option) in &new.options {
         if old.option(*kind) != Some(option) {
@@ -86,6 +87,42 @@ fn write_tip(
         _ => build_tip(new),
     };
     editor.set_param("brush_definition", &definition, false)
+}
+
+/// Points the masking-brush file references at a new predefined tip file, the way Krita names the tip it embeds.
+/// Only the references the preset already has are rewritten; nothing is added to a file that never had them.
+fn write_tip_file_names(editor: &mut Editor, document: &Document, old: Option<&Tip>, new: &Tip) -> Result<(), KppError> {
+    let TipShape::Predefined { filename: new_name, .. } = &new.shape else {
+        return Ok(());
+    };
+    let old_name = match old.map(|tip| &tip.shape) {
+        Some(TipShape::Predefined { filename, .. }) => Some(filename.as_str()),
+        _ => None,
+    };
+    if old_name == Some(new_name.as_str()) {
+        return Ok(());
+    }
+    if param_text(document, "MaskingBrush/Preset/requiredBrushFile").is_some() {
+        editor.set_param("MaskingBrush/Preset/requiredBrushFile", new_name, false)?;
+    }
+    if let Some(list) = param_text(document, "MaskingBrush/Preset/requiredBrushFilesList") {
+        editor.set_param("MaskingBrush/Preset/requiredBrushFilesList", &retarget_file_list(&list, old_name, new_name), false)?;
+    }
+    Ok(())
+}
+
+/// The comma-separated file list with `old` replaced by `new`. `new` is added when the list does not have it.
+fn retarget_file_list(list: &str, old: Option<&str>, new: &str) -> String {
+    let mut names: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| if Some(name) == old { new.to_string() } else { name.to_string() })
+        .collect();
+    if !names.iter().any(|name| name == new) {
+        names.push(new.to_string());
+    }
+    names.join(",")
 }
 
 fn tip_attributes(tip: &Tip) -> Vec<(&'static str, &'static str, String)> {
@@ -230,6 +267,9 @@ fn write_texture(editor: &mut Editor, old: Option<&Texture>, new: &Texture) -> R
     }
     if old.map(|old| &old.pattern_file) != Some(&new.pattern_file) {
         editor.set_param("Texture/Pattern/PatternFileName", &new.pattern_file, false)?;
+    }
+    if let Some(md5) = new.pattern_md5.as_ref().filter(|md5| old.and_then(|old| old.pattern_md5.as_ref()) != Some(md5)) {
+        editor.set_typed_param("Texture/Pattern/PatternMD5", "bytearray", md5)?;
     }
     for (name, before, after) in [
         ("Texture/Pattern/Scale", old.map(|old| old.scale), new.scale),

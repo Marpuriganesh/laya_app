@@ -22,6 +22,8 @@ type SendFn = (presetId: string, change: StudioQuickChange) => Promise<unknown>;
  * never replaces an unsent edit of another option.
  */
 export function changeSlot(change: StudioQuickChange): string {
+  // Switching to auto and choosing an image both set the tip type, so one slot keeps the last choice.
+  if (change.field === "tipAuto" || change.field === "tipFile") return "tipKind";
   if (change.field === "scatterAxis") return `${change.field}\u0000${change.axis}`;
   if ("kind" in change) return `${change.field}\u0000${change.kind}`;
   return change.field;

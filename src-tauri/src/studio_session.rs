@@ -5,6 +5,7 @@
 use crate::brush_commands::KRITA_SPACING_RANGE;
 use serde::{Deserialize, Deserializer, Serialize};
 use sketch_core::brush::kpp::{is_known_sensor_id, CurvePoint, OptionKind, Sensor};
+use sketch_core::brush::preset_files::safe_asset_name;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -32,6 +33,10 @@ pub const TIP_CONTRAST_RANGE: (f32, f32) = (0.0, 2.0);
 pub const TIP_MIDPOINT_RANGE: (f32, f32) = (0.0, 255.0);
 /// Krita `KisPrecisionOption` level. The app assumes 1 to 5, which the sample presets stay within.
 pub const PRECISION_LEVEL_RANGE: (i32, i32) = (1, 5);
+/// Tip image extensions the app can pick. `gih` is listed, but the engine does not paint it yet.
+pub const TIP_FILE_EXTENSIONS: &[&str] = &["gbr", "png", "gih"];
+/// Pattern extensions the app can pick (`decode_pattern_file`).
+pub const PATTERN_FILE_EXTENSIONS: &[&str] = &["pat", "png"];
 /// Krita texture brightness slider, -1 to 1.
 pub const TEXTURE_BRIGHTNESS_RANGE: (f32, f32) = (-1.0, 1.0);
 /// Krita texture contrast slider, 0 to 2.
@@ -135,6 +140,18 @@ pub enum StudioChange {
     TipAdjustmentMidpoint { value: f32 },
     PrecisionLevel { value: i32 },
     PrecisionAuto { value: bool },
+    /// Switches the tip to an auto (generated) tip. Its diameter is the size the tip had.
+    TipAuto,
+    /// Switches the tip to a predefined image from the brushes folder. `file_name` is a plain name in that folder.
+    TipFile {
+        #[serde(rename = "fileName")]
+        file_name: String,
+    },
+    /// Sets the texture pattern to a file from the patterns folder. `file_name` is a plain name in that folder.
+    TexturePattern {
+        #[serde(rename = "fileName")]
+        file_name: String,
+    },
     TextureEnabled { value: bool },
     TextureMode { value: u8 },
     TextureScale { value: f32 },
@@ -178,11 +195,20 @@ impl OptionEdit {
     }
 }
 
+/// The tip type and image an edit switches to. The file's tip is replaced when this is set.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum TipKindEdit {
+    Auto,
+    Predefined { file_name: String },
+}
+
 /// Unsaved values of the preset's tip (`brush_definition`). `None` means the file's value is kept. Size and spacing
 /// are not here: they are `PresetEdits::size` and `spacing`. `angle` is in radians, as the file stores it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TipEdit {
+    pub kind: Option<TipKindEdit>,
     pub mask_id: Option<String>,
     pub shape_type: Option<String>,
     pub antialias: Option<bool>,
@@ -212,6 +238,9 @@ impl TipEdit {
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextureEdit {
+    /// The pattern file name, and its MD5 text (`PatternMD5`), which the Studio computes when the file is picked.
+    pub pattern_file: Option<String>,
+    pub pattern_md5: Option<String>,
     pub enabled: Option<bool>,
     pub mode: Option<u8>,
     pub scale: Option<f32>,
@@ -294,6 +323,9 @@ impl PresetEdits {
             StudioChange::TipAdjustmentMidpoint { value } => self.tip.adjustment_midpoint = Some(value),
             StudioChange::PrecisionLevel { value } => self.precision_level = Some(value),
             StudioChange::PrecisionAuto { value } => self.precision_auto = Some(value),
+            StudioChange::TipAuto => self.tip.kind = Some(TipKindEdit::Auto),
+            StudioChange::TipFile { file_name } => self.tip.kind = Some(TipKindEdit::Predefined { file_name }),
+            StudioChange::TexturePattern { file_name } => self.texture.pattern_file = Some(file_name),
             StudioChange::TextureEnabled { value } => self.texture.enabled = Some(value),
             StudioChange::TextureMode { value } => self.texture.mode = Some(value),
             StudioChange::TextureScale { value } => self.texture.scale = Some(value),
@@ -429,6 +461,15 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
             StudioChange::TipAdjustmentMidpoint { value: clamp_finite(value, TIP_MIDPOINT_RANGE)? }
         }
         StudioChange::PrecisionLevel { value } => StudioChange::PrecisionLevel { value: value.clamp(PRECISION_LEVEL_RANGE.0, PRECISION_LEVEL_RANGE.1) },
+        StudioChange::TipAuto => StudioChange::TipAuto,
+        StudioChange::TipFile { file_name } => {
+            check_asset_name(&file_name, TIP_FILE_EXTENSIONS)?;
+            StudioChange::TipFile { file_name }
+        }
+        StudioChange::TexturePattern { file_name } => {
+            check_asset_name(&file_name, PATTERN_FILE_EXTENSIONS)?;
+            StudioChange::TexturePattern { file_name }
+        }
         StudioChange::TextureMode { value } => {
             if value > MAX_TEXTURE_MODE {
                 return Err(format!("texture mode {value} is not one of 0 to {MAX_TEXTURE_MODE}"));
@@ -462,6 +503,21 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         | StudioChange::TextureRandomOffsetX { .. }
         | StudioChange::TextureRandomOffsetY { .. }) => flag,
     })
+}
+
+/// A file name picked from an asset folder. It must be one plain name (no folder parts, no `..`) with an allowed extension.
+/// Anything else is refused before the folder is read, so a name can never reach outside the folder.
+pub fn check_asset_name(file_name: &str, extensions: &[&str]) -> Result<(), String> {
+    let plain = safe_asset_name(file_name).is_some_and(|name| name == file_name);
+    if !plain {
+        return Err(format!("{file_name:?} is not a plain file name in its folder"));
+    }
+    let extension = file_name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    if extension.is_some_and(|ext| extensions.contains(&ext.as_str())) {
+        Ok(())
+    } else {
+        Err(format!("{file_name} is not one of the supported types: {}", extensions.join(", ")))
+    }
 }
 
 /// The strength range of a curve option: Scatter has its own, the rest use the unit range.
@@ -513,6 +569,34 @@ fn clamp_finite(value: f32, range: (f32, f32)) -> Result<f32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_names_must_be_one_plain_name_with_an_allowed_extension() {
+        for bad in ["../secret.png", "..\\secret.png", "sub/tip.png", "sub\\tip.png", "/etc/passwd.png", "..", "", "tip.exe", "tip"] {
+            assert!(check_asset_name(bad, TIP_FILE_EXTENSIONS).is_err(), "{bad:?} must be refused");
+        }
+        assert!(check_asset_name("Sand_fine.PNG", PATTERN_FILE_EXTENSIONS).is_ok());
+        assert!(check_asset_name("tip.gih", TIP_FILE_EXTENSIONS).is_ok(), "gih is listed; it is only not painted");
+        assert!(check_asset_name("pattern.gbr", PATTERN_FILE_EXTENSIONS).is_err(), "a tip type is not a pattern");
+    }
+
+    #[test]
+    fn traversal_names_are_refused_by_sanitize_before_any_folder_read() {
+        let refused = sanitize_change(StudioChange::TexturePattern { file_name: "../../etc/x.png".into() });
+        assert!(refused.is_err());
+        let refused = sanitize_change(StudioChange::TipFile { file_name: "..\\x.gbr".into() });
+        assert!(refused.is_err());
+        assert!(sanitize_change(StudioChange::TipFile { file_name: "good.gbr".into() }).is_ok());
+    }
+
+    #[test]
+    fn tip_and_pattern_changes_have_their_own_json_fields() {
+        let tip: StudioChange = serde_json::from_str(r#"{"field":"tipFile","fileName":"brush.gbr"}"#).unwrap();
+        assert_eq!(tip, StudioChange::TipFile { file_name: "brush.gbr".into() });
+        let pattern: StudioChange = serde_json::from_str(r#"{"field":"texturePattern","fileName":"Sand_fine.png"}"#).unwrap();
+        assert_eq!(pattern, StudioChange::TexturePattern { file_name: "Sand_fine.png".into() });
+        assert_eq!(serde_json::from_str::<StudioChange>(r#"{"field":"tipAuto"}"#).unwrap(), StudioChange::TipAuto);
+    }
 
     fn size(value: f32) -> Result<f32, String> {
         match sanitize_change(StudioChange::Size { value })? {

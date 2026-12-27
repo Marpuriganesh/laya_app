@@ -97,6 +97,11 @@ pub(crate) fn predefined_tip_width(brushes_dir: &Path, shape: Option<&TipShape>)
     let Some(TipShape::Predefined { filename, .. }) = shape else {
         return None;
     };
+    predefined_tip_width_of(brushes_dir, filename)
+}
+
+/// Width of the predefined tip image named `filename` in the brushes folder, or `None` when it is unreadable.
+pub(crate) fn predefined_tip_width_of(brushes_dir: &Path, filename: &str) -> Option<u32> {
     // Keep the lookup inside the brushes folder: no separators, no parent references.
     if filename.is_empty() || filename.contains(['/', '\\', '\0']) {
         return None;

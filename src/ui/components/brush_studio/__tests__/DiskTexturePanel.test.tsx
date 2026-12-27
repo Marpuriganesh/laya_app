@@ -80,7 +80,9 @@ describe("Texture page of a disk preset", () => {
     expect(render(null)).toContain("This brush has no texture");
   });
 
-  it("says that the pattern file cannot be changed yet", () => {
-    expect(render(SK2_10_TEXTURE)).toContain("Changing the pattern file is not in the Studio yet.");
+  it("offers the patterns folder as a picker, read from Rust when the page opens", () => {
+    const html = render(SK2_10_TEXTURE);
+    expect(html).not.toContain("not in the Studio yet");
+    expect(html).toContain("Loading files…");
   });
 });

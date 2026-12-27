@@ -1,6 +1,6 @@
 // Brush Tip page of a disk (.kpp) preset, laid out like Krita's Brush Tip page. Every value comes from the Rust
 // snapshot and every edit goes to `rust_studio_set`. Size and spacing use the same changes as the sidebar and the
-// Stroke page. Switching the tip type or the image file is not in the Studio yet, so those tabs and boxes are display only.
+// Stroke page. The tip type switches between auto and an image from the brushes folder; the text tip is not painted.
 import { useState, type FC } from "react";
 import { useStudioImage } from "@/ui/hooks/useStudioSnapshot";
 import { useDiskDynamicsSnapshot } from "@/ui/hooks/useDiskDynamicsSnapshot";
@@ -18,14 +18,22 @@ import {
   precisionLevelChange,
   sizeChange,
   spacingChange,
+  tipAutoChange,
+  tipFileChange,
   tipFlagChange,
   tipImageNumberChange,
   tipNumberChange,
   tipTextChange,
 } from "@/engine/brush/disk_tip";
-import { CheckField, NumberField, Section } from "./disk_field_controls";
+import { CheckField, SliderField, Section } from "./disk_field_controls";
+import { AssetPicker } from "./DiskAssetPicker";
 
 type TipSpacing = StudioSnapshot["spacing"];
+
+/** Size runs on a log scale from 0.01 px, so a 0.5 px dab is as easy to reach as a 500 px one. */
+const SIZE_SLIDER = { min: TIP_RANGE.size[0], max: TIP_RANGE.size[1], step: 0.01, decimals: 2, logarithmic: true } as const;
+/** Spacing runs on a log scale too: its useful values are mostly under 1. */
+const SPACING_SLIDER = { min: TIP_RANGE.spacing[0], max: TIP_RANGE.spacing[1], step: 0.01, decimals: 2, logarithmic: true } as const;
 type AutoTip = Extract<StudioTipDto, { kind: "auto" }>;
 type PredefinedTip = Extract<StudioTipDto, { kind: "predefined" }>;
 
@@ -57,11 +65,11 @@ const ChoiceField: FC<{
   );
 };
 
-/** Tip type tabs. Only the file's type is selectable, because switching the type is not in the Studio yet. */
-const TipTypeTabs: FC<{ active: "auto" | "predefined" }> = ({ active }) => {
+/** Tip type tabs. Auto and Predefined switch the tip; the text tip is not painted, so it stays disabled. */
+const TipTypeTabs: FC<{ active: "auto" | "predefined"; onSelect: (kind: "auto" | "predefined") => void }> = ({ active, onSelect }) => {
   const tabs: { id: "auto" | "predefined" | "text"; label: string; enabled: boolean }[] = [
-    { id: "auto", label: "Auto", enabled: active === "auto" },
-    { id: "predefined", label: "Predefined", enabled: active === "predefined" },
+    { id: "auto", label: "Auto", enabled: true },
+    { id: "predefined", label: "Predefined", enabled: true },
     { id: "text", label: paintedLabel("Text", false), enabled: false },
   ];
   return (
@@ -75,7 +83,10 @@ const TipTypeTabs: FC<{ active: "auto" | "predefined" }> = ({ active }) => {
             role="tab"
             aria-selected={selected}
             disabled={!tab.enabled}
-            title={tab.enabled ? undefined : "Switching the tip type is not in the Studio yet"}
+            title={tab.enabled ? undefined : "The text tip is not painted yet"}
+            onClick={() => {
+              if (tab.id === "auto" || tab.id === "predefined") onSelect(tab.id);
+            }}
             className={`${TAB_CLASS} ${selected ? "bg-blue-600 text-white" : "text-zinc-500 dark:text-zinc-400"}`}
           >
             {tab.label}
@@ -132,16 +143,14 @@ const AutoTipFields: FC<{ tip: AutoTip; send: (change: StudioQuickChange) => voi
       </Section>
 
       <Section title="Dimensions">
-        <NumberField
+        <SliderField
           label="Diameter"
           value={tip.size ?? tip.diameter}
-          min={TIP_RANGE.size[0]}
-          max={TIP_RANGE.size[1]}
-          step={1}
+          {...SIZE_SLIDER}
           suffix="px"
           onCommit={(value) => send(sizeChange(clampToRange(value, TIP_RANGE.size)))}
         />
-        <NumberField
+        <SliderField
           label="Ratio"
           value={tip.ratio}
           min={TIP_RANGE.ratio[0]}
@@ -149,17 +158,19 @@ const AutoTipFields: FC<{ tip: AutoTip; send: (change: StudioQuickChange) => voi
           step={0.01}
           onCommit={(value) => send(tipNumberChange("tipRatio", clampToRange(value, TIP_RANGE.ratio)))}
         />
-        <NumberField
+        <SliderField
           label="Fade horizontal"
           value={tip.hfade}
           {...fadeUnit}
+          decimals={2}
           onCommit={(value) => setHorizontalFade(clampToRange(value, TIP_RANGE.unit))}
         />
         <CheckField label="Link fades" checked={linkFades} onChange={setLinkFades} />
-        <NumberField
+        <SliderField
           label={paintedLabel("Fade vertical", painted.verticalFade)}
           value={tip.vfade}
           {...fadeUnit}
+          decimals={2}
           onCommit={(value) => {
             const clamped = clampToRange(value, TIP_RANGE.unit);
             send(tipNumberChange("tipFadeVertical", clamped));
@@ -169,33 +180,37 @@ const AutoTipFields: FC<{ tip: AutoTip; send: (change: StudioQuickChange) => voi
       </Section>
 
       <Section title="Shape motion">
-        <NumberField
+        <SliderField
           label="Angle"
           value={degreesFromRadians(tip.angleRadians)}
           min={TIP_RANGE.angle[0]}
           max={TIP_RANGE.angle[1]}
           step={1}
+          decimals={0}
           suffix="°"
           onCommit={(value) => send(tipNumberChange("tipAngle", clampToRange(value, TIP_RANGE.angle)))}
         />
-        <NumberField
+        <SliderField
           label={paintedLabel("Spikes", painted.spikes)}
           value={tip.spikes}
           min={TIP_RANGE.spikes[0]}
           max={TIP_RANGE.spikes[1]}
           step={1}
-          onCommit={(value) => send(tipNumberChange("tipSpikes", clampToRange(value, TIP_RANGE.spikes)))}
+          decimals={0}
+          onCommit={(value) => send(tipNumberChange("tipSpikes", clampToRange(Math.round(value), TIP_RANGE.spikes)))}
         />
-        <NumberField
+        <SliderField
           label={paintedLabel("Randomness", painted.randomness)}
           value={tip.randomness}
           {...fadeUnit}
+          decimals={2}
           onCommit={(value) => send(tipNumberChange("tipRandomness", clampToRange(value, TIP_RANGE.unit)))}
         />
-        <NumberField
+        <SliderField
           label={paintedLabel("Density", painted.density)}
           value={tip.density}
           {...fadeUnit}
+          decimals={2}
           onCommit={(value) => send(tipNumberChange("tipDensity", clampToRange(value, TIP_RANGE.unit)))}
         />
       </Section>
@@ -203,76 +218,89 @@ const AutoTipFields: FC<{ tip: AutoTip; send: (change: StudioQuickChange) => voi
   );
 };
 
-/** Predefined tip: the image file (display only), its size, the angle, and Krita's image attributes (not painted yet). */
+/** Predefined tip: the image picker, its size, the angle, and Krita's image attributes (not painted yet). */
 const PredefinedTipFields: FC<{ tip: PredefinedTip; send: (change: StudioQuickChange) => void }> = ({ tip, send }) => (
-  <Section title="Image">
+  <>
+    <ImagePickerSection fileName={tip.fileName} fileMissing={tip.fileMissing} onPick={(fileName) => send(tipFileChange(fileName))} />
+    <Section title="Image">
+      {tip.size === null ? (
+        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">The image width is unknown, so the size cannot be edited.</p>
+      ) : (
+        <SliderField
+          label="Size"
+          value={tip.size}
+          {...SIZE_SLIDER}
+          suffix="px"
+          onCommit={(value) => send(sizeChange(clampToRange(value, TIP_RANGE.size)))}
+        />
+      )}
+      <SliderField
+        label="Angle"
+        value={degreesFromRadians(tip.angleRadians)}
+        min={TIP_RANGE.angle[0]}
+        max={TIP_RANGE.angle[1]}
+        step={1}
+        decimals={0}
+        suffix="°"
+        onCommit={(value) => send(tipNumberChange("tipAngle", clampToRange(value, TIP_RANGE.angle)))}
+      />
+      <CheckField
+        label={paintedLabel("Color as mask", false)}
+        checked={tip.colorAsMask}
+        onChange={(value) => send(tipFlagChange("tipColorAsMask", value))}
+      />
+      <ChoiceField
+        label={paintedLabel("Brush application", false)}
+        value={String(tip.brushApplication)}
+        options={TIP_APPLICATION_OPTIONS.map((option) => ({ ...option, painted: true }))}
+        onChange={(value) => send(tipImageNumberChange("tipBrushApplication", Number(value)))}
+      />
+      <SliderField
+        label={paintedLabel("Brightness", false)}
+        value={tip.brightness}
+        min={TIP_RANGE.brightness[0]}
+        max={TIP_RANGE.brightness[1]}
+        step={0.01}
+        onCommit={(value) => send(tipImageNumberChange("tipBrightness", clampToRange(value, TIP_RANGE.brightness)))}
+      />
+      <SliderField
+        label={paintedLabel("Contrast", false)}
+        value={tip.contrast}
+        min={TIP_RANGE.contrast[0]}
+        max={TIP_RANGE.contrast[1]}
+        step={0.01}
+        onCommit={(value) => send(tipImageNumberChange("tipContrast", clampToRange(value, TIP_RANGE.contrast)))}
+      />
+      <SliderField
+        label={paintedLabel("Adjustment midpoint", false)}
+        value={tip.adjustmentMidpoint}
+        min={TIP_RANGE.midpoint[0]}
+        max={TIP_RANGE.midpoint[1]}
+        step={1}
+        decimals={0}
+        onCommit={(value) => send(tipImageNumberChange("tipAdjustmentMidpoint", clampToRange(Math.round(value), TIP_RANGE.midpoint)))}
+      />
+    </Section>
+  </>
+);
+
+/** The image picker: the brushes folder as a thumbnail grid. Shown for both tip types, so switching is one click. */
+const ImagePickerSection: FC<{ fileName: string; fileMissing: boolean; onPick: (fileName: string) => void }> = ({
+  fileName,
+  fileMissing,
+  onPick,
+}) => (
+  <Section title="Tip image">
     <div className="flex flex-col gap-1 text-xs min-w-0">
       <span className="font-medium text-zinc-700 dark:text-zinc-300">File</span>
-      <span className="font-mono break-all text-zinc-600 dark:text-zinc-400">{tip.fileName || "none"}</span>
-      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">Changing the image file or tip type is not in the Studio yet.</span>
+      <span className="font-mono break-all text-zinc-600 dark:text-zinc-400">{fileName || "none"}</span>
     </div>
-    {tip.fileMissing && (
+    {fileMissing && (
       <p role="alert" className="text-[11px] rounded-lg px-2.5 py-1.5 bg-amber-500/15 text-amber-700 dark:text-amber-400">
-        Tip file {tip.fileName} is not in the app&apos;s brushes folder. The values are shown, but the tip is drawn as a circle.
+        Tip file {fileName} is not in the app&apos;s brushes folder. The values are shown, but the tip is drawn as a circle.
       </p>
     )}
-    {tip.size === null ? (
-      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">The image width is unknown, so the size cannot be edited.</p>
-    ) : (
-      <NumberField
-        label="Size"
-        value={tip.size}
-        min={TIP_RANGE.size[0]}
-        max={TIP_RANGE.size[1]}
-        step={1}
-        suffix="px"
-        onCommit={(value) => send(sizeChange(clampToRange(value, TIP_RANGE.size)))}
-      />
-    )}
-    <NumberField
-      label="Angle"
-      value={degreesFromRadians(tip.angleRadians)}
-      min={TIP_RANGE.angle[0]}
-      max={TIP_RANGE.angle[1]}
-      step={1}
-      suffix="°"
-      onCommit={(value) => send(tipNumberChange("tipAngle", clampToRange(value, TIP_RANGE.angle)))}
-    />
-    <CheckField
-      label={paintedLabel("Color as mask", false)}
-      checked={tip.colorAsMask}
-      onChange={(value) => send(tipFlagChange("tipColorAsMask", value))}
-    />
-    <ChoiceField
-      label={paintedLabel("Brush application", false)}
-      value={String(tip.brushApplication)}
-      options={TIP_APPLICATION_OPTIONS.map((option) => ({ ...option, painted: true }))}
-      onChange={(value) => send(tipImageNumberChange("tipBrushApplication", Number(value)))}
-    />
-    <NumberField
-      label={paintedLabel("Brightness", false)}
-      value={tip.brightness}
-      min={TIP_RANGE.brightness[0]}
-      max={TIP_RANGE.brightness[1]}
-      step={0.01}
-      onCommit={(value) => send(tipImageNumberChange("tipBrightness", clampToRange(value, TIP_RANGE.brightness)))}
-    />
-    <NumberField
-      label={paintedLabel("Contrast", false)}
-      value={tip.contrast}
-      min={TIP_RANGE.contrast[0]}
-      max={TIP_RANGE.contrast[1]}
-      step={0.01}
-      onCommit={(value) => send(tipImageNumberChange("tipContrast", clampToRange(value, TIP_RANGE.contrast)))}
-    />
-    <NumberField
-      label={paintedLabel("Adjustment midpoint", false)}
-      value={tip.adjustmentMidpoint}
-      min={TIP_RANGE.midpoint[0]}
-      max={TIP_RANGE.midpoint[1]}
-      step={1}
-      onCommit={(value) => send(tipImageNumberChange("tipAdjustmentMidpoint", clampToRange(value, TIP_RANGE.midpoint)))}
-    />
+    <AssetPicker label="Tip images" load={studioClient.tipFiles} selected={fileName} onPick={onPick} />
   </Section>
 );
 
@@ -285,12 +313,13 @@ const PrecisionFields: FC<{ precision: StudioPrecisionDto; send: (change: Studio
     {precision.level === null ? (
       <p className="text-[11px] text-zinc-500 dark:text-zinc-400">This preset does not store a precision level.</p>
     ) : (
-      <NumberField
+      <SliderField
         label={paintedLabel("Precision level", false)}
         value={precision.level}
         min={TIP_RANGE.precision[0]}
         max={TIP_RANGE.precision[1]}
         step={1}
+        decimals={0}
         onCommit={(value) => send(precisionLevelChange(clampToRange(Math.round(value), TIP_RANGE.precision)))}
       />
     )}
@@ -305,21 +334,17 @@ const PrecisionFields: FC<{ precision: StudioPrecisionDto; send: (change: Studio
 const SpacingFields: FC<{ spacing: TipSpacing; send: (change: StudioQuickChange) => void }> = ({ spacing, send }) => (
   <Section title="Spacing">
     <CheckField label="Auto" checked={spacing.auto} onChange={(auto) => send(spacingChange(auto ? spacing.autoCoeff : spacing.fixed, auto))} />
-    <NumberField
+    <SliderField
       label="Spacing"
       value={spacing.fixed}
-      min={TIP_RANGE.spacing[0]}
-      max={TIP_RANGE.spacing[1]}
-      step={0.01}
+      {...SPACING_SLIDER}
       disabled={spacing.auto}
       onCommit={(value) => send(spacingChange(clampToRange(value, TIP_RANGE.spacing), false))}
     />
-    <NumberField
+    <SliderField
       label="Auto spacing coefficient"
       value={spacing.autoCoeff}
-      min={TIP_RANGE.spacing[0]}
-      max={TIP_RANGE.spacing[1]}
-      step={0.01}
+      {...SPACING_SLIDER}
       disabled={!spacing.auto}
       onCommit={(value) => send(spacingChange(clampToRange(value, TIP_RANGE.spacing), true))}
     />
@@ -335,13 +360,26 @@ export const DiskTipPanel: FC<{
   revision: number;
 }> = ({ presetId, tip, spacing, precision, revision }) => {
   const send = (change: StudioQuickChange) => diskQuickSettings.enqueue(presetId, change);
+  // Picking Predefined on an auto tip shows the image picker until a file is chosen, which switches the tip.
+  const [choosingImage, setChoosingImage] = useState(false);
   if (tip === null) {
     return <p className="text-xs text-zinc-500 dark:text-zinc-400">This brush has no tip. Krita stores a tip for paint brushes.</p>;
   }
   const isAuto = tip.kind === "auto";
+  const showsAuto = isAuto && !choosingImage;
   return (
     <div className="flex flex-col gap-4 w-full max-w-full overflow-hidden">
-      <TipTypeTabs active={isAuto ? "auto" : "predefined"} />
+      <TipTypeTabs
+        active={showsAuto ? "auto" : "predefined"}
+        onSelect={(kind) => {
+          if (kind === "auto") {
+            setChoosingImage(false);
+            if (!isAuto) send(tipAutoChange());
+          } else {
+            setChoosingImage(true);
+          }
+        }}
+      />
       <Section title="Preview">
         <TipPreview
           presetId={presetId}
@@ -349,7 +387,11 @@ export const DiskTipPanel: FC<{
           caption={isAuto ? "The shape as the engine draws it." : "The tip image from the brushes folder."}
         />
       </Section>
-      {isAuto ? <AutoTipFields tip={tip} send={send} /> : <PredefinedTipFields tip={tip} send={send} />}
+      {showsAuto && <AutoTipFields tip={tip} send={send} />}
+      {!showsAuto && tip.kind === "predefined" && <PredefinedTipFields tip={tip} send={send} />}
+      {!showsAuto && tip.kind === "auto" && (
+        <ImagePickerSection fileName="" fileMissing={false} onPick={(fileName) => send(tipFileChange(fileName))} />
+      )}
       <SpacingFields spacing={spacing} send={send} />
       <PrecisionFields precision={precision} send={send} />
     </div>

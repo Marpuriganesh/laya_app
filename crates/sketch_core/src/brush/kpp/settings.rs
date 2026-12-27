@@ -254,4 +254,7 @@ pub struct Texture {
     pub use_soft_texturing: bool,
     /// Krita `AutoInvertOnErase`: `invert` flips when the brush erases.
     pub auto_invert_on_erase: bool,
+    /// Krita `Texture/Pattern/PatternMD5` as the file stores it: base64 of the base64 of the pattern file's MD5.
+    /// `None` when the file has none. Written again whenever the pattern file changes, so Krita can find the pattern.
+    pub pattern_md5: Option<String>,
 }

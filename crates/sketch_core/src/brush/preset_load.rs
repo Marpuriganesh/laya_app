@@ -1285,6 +1285,7 @@ mod tests {
             cutoff_policy: 0,
             use_soft_texturing: false,
             auto_invert_on_erase: false,
+            pattern_md5: None,
         });
         settings
     }
@@ -1628,6 +1629,7 @@ mod tests {
             cutoff_policy: 0,
             use_soft_texturing: false,
             auto_invert_on_erase: true,
+            pattern_md5: None,
         }
     }
 

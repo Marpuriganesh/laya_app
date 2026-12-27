@@ -131,7 +131,32 @@ export type StudioQuickChange =
   | { field: "tipAntialias" | "tipColorAsMask" | "precisionAuto"; value: boolean }
   | { field: "tipBrushApplication" | "precisionLevel"; value: number }
   | { field: "tipBrightness" | "tipContrast" | "tipAdjustmentMidpoint"; value: number }
-  | { field: "tipRatio" | "tipFadeHorizontal" | "tipFadeVertical" | "tipAngle" | "tipSpikes" | "tipDensity" | "tipRandomness"; value: number };
+  | { field: "tipRatio" | "tipFadeHorizontal" | "tipFadeVertical" | "tipAngle" | "tipSpikes" | "tipDensity" | "tipRandomness"; value: number }
+  /** Switches the tip to an auto (generated) tip. */
+  | { field: "tipAuto" }
+  /** Switches the tip to a predefined image: a plain file name in the brushes folder. */
+  | { field: "tipFile"; fileName: string }
+  /** Sets the texture pattern: a plain file name in the patterns folder. */
+  | { field: "texturePattern"; fileName: string };
+
+/** One file of a picker (tip images or patterns), with its thumbnail as PNG bytes. */
+export interface StudioAsset {
+  name: string;
+  /** False when the engine does not paint the file (`.gih` tips). */
+  painted: boolean;
+  thumbnail: Uint8Array | null;
+}
+
+/** Wire form of `StudioAsset`: Tauri sends the thumbnail as a number array. */
+interface StudioAssetWire {
+  name: string;
+  painted: boolean;
+  thumbnail: number[] | null;
+}
+
+function toAssets(wire: StudioAssetWire[]): StudioAsset[] {
+  return wire.map((asset) => ({ name: asset.name, painted: asset.painted, thumbnail: toImageBytes(asset.thumbnail) }));
+}
 
 /** Krita `KisPrecisionOption`. Each value is `null` when the preset does not store it. */
 export interface StudioPrecisionDto {
@@ -209,6 +234,10 @@ export const studioClient = {
     toImageBytes(await invoke<number[] | null>("rust_studio_tip_image", { presetId })),
   patternImage: async (presetId: string) =>
     toImageBytes(await invoke<number[] | null>("rust_studio_pattern_image", { presetId })),
+  /** The tip images of the brushes folder, for the Brush Tip picker. */
+  tipFiles: async () => toAssets(await invoke<StudioAssetWire[]>("rust_studio_tip_files")),
+  /** The pattern files of the patterns folder, for the Texture picker. */
+  patternFiles: async () => toAssets(await invoke<StudioAssetWire[]>("rust_studio_pattern_files")),
   /** RGBA8 of one stroke of the edited preset on a `width` x `height` pad. Does not touch the live engine. */
   strokePreview: async (presetId: string, width: number, height: number, points: StudioStrokePoint[], ink: [number, number, number]) =>
     toPixels((await invoke("rust_studio_stroke_preview", { presetId, width, height, points, ink })) as ArrayBuffer),

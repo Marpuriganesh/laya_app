@@ -4,6 +4,7 @@
 //! the original XML and replaces only the values that changed, so settings this
 //! app does not understand survive untouched.
 
+mod pattern_md5;
 mod png;
 mod read;
 mod settings;
@@ -14,6 +15,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
+pub use pattern_md5::krita_pattern_md5;
 pub use settings::{is_known_sensor_id, CurveOption, CurvePoint, ImageTipAttributes, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape, KRITA_SENSOR_IDS};
 
 /// Why a `.kpp` could not be read or written.

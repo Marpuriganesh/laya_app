@@ -592,6 +592,7 @@ mod tests {
             cutoff_policy: 0,
             use_soft_texturing: false,
             auto_invert_on_erase: false,
+            pattern_md5: None,
         });
         let snapshot = snapshot_of(&settings);
         assert!(snapshot.texture.as_ref().unwrap().pattern_missing);
@@ -651,6 +652,7 @@ mod tests {
             cutoff_policy: 2,
             use_soft_texturing: true,
             auto_invert_on_erase: true,
+            pattern_md5: None,
         });
         let texture = snapshot_of(&settings).texture.unwrap();
         assert_eq!(texture.painted_modes, vec![0, 1, 4, 5]);

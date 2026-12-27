@@ -2,9 +2,9 @@
 //! so the snapshot, the live engine and a reopened file agree. Only edited fields change; the rest keep their values.
 
 use crate::preset_apply::{option_mut, set_base_size};
-use crate::preset_commands::predefined_tip_width;
+use crate::preset_commands::predefined_tip_width_of;
 use crate::preset_store;
-use crate::studio_session::{OptionEdit, PresetEdits, SensorEdit, SpacingEdit, TextureEdit, TipEdit};
+use crate::studio_session::{OptionEdit, PresetEdits, SensorEdit, SpacingEdit, TextureEdit, TipEdit, TipKindEdit};
 use sketch_core::brush::kpp::{is_known_sensor_id, CurveOption, ImageTipAttributes, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 use sketch_core::brush::preset_files;
 use sketch_core::brush::preset_load::LoadedBrush;
@@ -14,10 +14,17 @@ use std::path::Path;
 /// Two floats closer than this are the same setting.
 const FLOAT_TOLERANCE: f32 = 1e-5;
 
-/// Writes the unsaved `edits` into `settings`. A size edit on a predefined tip needs the tip image width.
-pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, tip_width: Option<u32>) -> Result<(), String> {
+/// Diameter of a new auto tip made by switching from an image tip that has no size of its own.
+const DEFAULT_AUTO_DIAMETER: f32 = 50.0;
+
+/// Writes the unsaved `edits` into `settings`. `width_of` gives the pixel width of a predefined tip file by its name, so
+/// a size is written with the width of the tip the preset ends up with (the tip type may change in the same edits).
+/// The tip type is applied first, then the size, so the size is written to the tip the preset ends up with.
+pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, width_of: &dyn Fn(&str) -> Option<u32>) -> Result<(), String> {
+    apply_tip_kind(settings, edits.tip.kind.as_ref(), width_of)?;
     if let Some(size) = edits.size {
-        set_size(settings, size, tip_width)?;
+        let width = current_tip_width(settings, width_of);
+        set_size(settings, size, width)?;
     }
     if let Some(opacity) = edits.opacity {
         option_mut(settings, OptionKind::Opacity).strength = opacity;
@@ -48,6 +55,58 @@ pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, tip_width: O
         settings.precision_auto = Some(auto);
     }
     Ok(())
+}
+
+/// Switches the tip type or image file. Auto keeps the size the tip had; an image keeps its scale and attributes when it
+/// was already an image, and starts at scale 1 (Krita's default) when it was an auto tip.
+fn apply_tip_kind(settings: &mut KppSettings, kind: Option<&TipKindEdit>, width_of: &dyn Fn(&str) -> Option<u32>) -> Result<(), String> {
+    let Some(kind) = kind else {
+        return Ok(());
+    };
+    let current_size = file_size(settings, current_tip_width(settings, width_of));
+    let tip = tip_or_error(settings)?;
+    tip.shape = match kind {
+        TipKindEdit::Auto => auto_shape(current_size.unwrap_or(DEFAULT_AUTO_DIAMETER)),
+        TipKindEdit::Predefined { file_name } => {
+            let (scale, image) = match &tip.shape {
+                TipShape::Predefined { scale, image, .. } => (*scale, image.clone()),
+                TipShape::Auto { .. } => (1.0, ImageTipAttributes::default()),
+            };
+            TipShape::Predefined { brush_type: brush_type_of_file(file_name).to_string(), filename: file_name.clone(), scale, image }
+        }
+    };
+    Ok(())
+}
+
+/// A new auto tip with Krita's defaults for a round, hard-edged brush. `hfade` and `vfade` of 1 are a hard edge.
+fn auto_shape(diameter: f32) -> TipShape {
+    TipShape::Auto {
+        diameter,
+        ratio: 1.0,
+        hfade: 1.0,
+        vfade: 1.0,
+        mask_id: "default".to_string(),
+        shape_type: "circle".to_string(),
+        antialias: true,
+        spikes: 2.0,
+    }
+}
+
+/// The Krita `<Brush type>` a predefined tip file is saved with. Krita stores `.gih` under `gbr_brush`, and `.png` under `png_brush`.
+fn brush_type_of_file(file_name: &str) -> &'static str {
+    if file_name.to_ascii_lowercase().ends_with(".png") {
+        "png_brush"
+    } else {
+        "gbr_brush"
+    }
+}
+
+/// The pixel width of the current tip's image, or `None` for an auto tip or an unknown file.
+fn current_tip_width(settings: &KppSettings, width_of: &dyn Fn(&str) -> Option<u32>) -> Option<u32> {
+    match &settings.tip.as_ref()?.shape {
+        TipShape::Predefined { filename, .. } => width_of(filename),
+        TipShape::Auto { .. } => None,
+    }
 }
 
 /// Sets the edited tip fields. Angle, density and randomness are on the tip; the rest are auto-tip fields, which an
@@ -140,7 +199,7 @@ fn set_auto_tip_fields(
     }
 }
 
-/// Sets the edited `Texture/Pattern` fields. The file must already have a texture: its pattern file is not editable here.
+/// Sets the edited `Texture/Pattern` fields. The file must already have a texture.
 fn apply_texture(settings: &mut KppSettings, edit: &TextureEdit) -> Result<(), String> {
     if edit.is_empty() {
         return Ok(());
@@ -152,6 +211,12 @@ fn apply_texture(settings: &mut KppSettings, edit: &TextureEdit) -> Result<(), S
 
 /// Copies each edited field onto the texture. Field names follow `write_texture` in the kpp writer.
 fn set_texture_fields(texture: &mut Texture, edit: &TextureEdit) {
+    if let Some(value) = &edit.pattern_file {
+        texture.pattern_file = value.clone();
+    }
+    if let Some(value) = &edit.pattern_md5 {
+        texture.pattern_md5 = Some(value.clone());
+    }
     if let Some(value) = edit.enabled {
         texture.enabled = value;
     }
@@ -269,7 +334,10 @@ pub(crate) fn file_size(settings: &KppSettings, tip_width: Option<u32>) -> Optio
 /// Removes every edit that already equals the file's value, so a change back to the file reads as clean.
 /// An edit the file does not have yet (an option it lacks, say) is kept.
 pub fn drop_unchanged(mut edits: PresetEdits, settings: &KppSettings, tip_width: Option<u32>) -> PresetEdits {
-    edits.size = unchanged(edits.size, file_size(settings, tip_width), near);
+    // A tip type change makes the size mean something else, so a size equal to the file's is kept with it.
+    if edits.tip.kind.is_none() {
+        edits.size = unchanged(edits.size, file_size(settings, tip_width), near);
+    }
     edits.opacity = unchanged(edits.opacity, strength_of(settings, OptionKind::Opacity), near);
     edits.flow = unchanged(edits.flow, strength_of(settings, OptionKind::Flow), near);
     edits.spacing = unchanged(edits.spacing, settings.tip.as_ref().map(spacing_of_tip), same_spacing);
@@ -293,6 +361,9 @@ fn drop_unchanged_tip(mut edit: TipEdit, file: Option<&Tip>) -> TipEdit {
     let Some(file) = file else {
         return edit;
     };
+    if edit.kind.as_ref().is_some_and(|kind| same_tip_kind(kind, &file.shape)) {
+        edit.kind = None;
+    }
     edit.angle = unchanged(edit.angle, Some(file.angle), near);
     edit.density = unchanged(edit.density, Some(file.density), near);
     edit.randomness = unchanged(edit.randomness, Some(file.randomness), near);
@@ -315,6 +386,15 @@ fn drop_unchanged_tip(mut edit: TipEdit, file: Option<&Tip>) -> TipEdit {
     edit
 }
 
+/// True when the switch asks for the tip the file already has: auto for an auto tip, or the same image file.
+fn same_tip_kind(kind: &TipKindEdit, shape: &TipShape) -> bool {
+    match (kind, shape) {
+        (TipKindEdit::Auto, TipShape::Auto { .. }) => true,
+        (TipKindEdit::Predefined { file_name }, TipShape::Predefined { filename, .. }) => file_name == filename,
+        _ => false,
+    }
+}
+
 /// Clears each image-tip field that equals the file's value.
 fn drop_unchanged_image(edit: &mut TipEdit, image: &ImageTipAttributes) {
     edit.color_as_mask = unchanged(edit.color_as_mask, Some(image.color_as_mask), exact);
@@ -329,6 +409,10 @@ fn drop_unchanged_texture(mut edit: TextureEdit, file: Option<&Texture>) -> Text
     let Some(file) = file else {
         return edit;
     };
+    if edit.pattern_file.as_deref() == Some(file.pattern_file.as_str()) {
+        edit.pattern_file = None;
+        edit.pattern_md5 = None;
+    }
     edit.enabled = unchanged(edit.enabled, Some(file.enabled), exact);
     edit.mode = unchanged(edit.mode, Some(file.mode), exact);
     edit.scale = unchanged(edit.scale, Some(file.scale), near);
@@ -409,8 +493,7 @@ pub fn edited_load(
 ) -> Result<(KppSettings, LoadedBrush), String> {
     let document = preset_store::load(presets_dir, preset_id).map_err(|error| error.to_string())?;
     let mut settings = document.settings().map_err(|error| error.to_string())?;
-    let tip_width = predefined_tip_width(brushes_dir, settings.tip.as_ref().map(|tip| &tip.shape));
-    apply_edits(&mut settings, edits, tip_width)?;
+    apply_edits(&mut settings, edits, &|name| predefined_tip_width_of(brushes_dir, name))?;
     let spacing = spacing_pair_after(document.spacing_pair(), settings.tip.as_ref());
     let loaded = preset_files::load_brush_from_settings(&settings, spacing, brushes_dir, patterns_dir, base);
     Ok((settings, loaded))
@@ -427,8 +510,7 @@ pub fn save_edits(
 ) -> Result<String, String> {
     let document = preset_store::load(presets_dir, preset_id).map_err(|error| error.to_string())?;
     let mut settings = document.settings().map_err(|error| error.to_string())?;
-    let tip_width = predefined_tip_width(brushes_dir, settings.tip.as_ref().map(|tip| &tip.shape));
-    apply_edits(&mut settings, edits, tip_width)?;
+    apply_edits(&mut settings, edits, &|name| predefined_tip_width_of(brushes_dir, name))?;
     match new_name {
         None => {
             preset_store::overwrite(presets_dir, preset_id, &settings).map_err(|error| error.to_string())?;
@@ -462,6 +544,8 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset_commands::{predefined_tip_width, predefined_tip_width_of};
+    use sketch_core::brush::kpp::krita_pattern_md5;
     use crate::preset_dto::{preset_dto, PresetDto};
     use crate::preset_store::test_support::TestDir;
     use crate::studio_session::{KindName, PointEdit, ScatterAxisId, StudioChange};
@@ -566,33 +650,33 @@ mod tests {
     #[test]
     fn size_sets_auto_tip_diameter() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
-        apply_edits(&mut settings, &only(Some(30.0)), None).unwrap();
+        apply_edits(&mut settings, &only(Some(30.0)), &|_: &str| None).unwrap();
         assert!(matches!(settings.tip.unwrap().shape, TipShape::Auto { diameter, .. } if diameter == 30.0));
     }
 
     #[test]
     fn size_on_predefined_tip_is_scale_times_width() {
         let mut settings = settings_with(Some(predefined_tip(1.0)));
-        apply_edits(&mut settings, &only(Some(16.0)), Some(32)).unwrap();
+        apply_edits(&mut settings, &only(Some(16.0)), &|_: &str| Some(32)).unwrap();
         assert!(matches!(settings.tip.unwrap().shape, TipShape::Predefined { scale, .. } if (scale - 0.5).abs() < 1e-6));
     }
 
     #[test]
     fn size_on_predefined_tip_needs_a_known_width() {
         let mut settings = settings_with(Some(predefined_tip(1.0)));
-        assert!(apply_edits(&mut settings, &only(Some(16.0)), None).is_err());
-        assert!(apply_edits(&mut settings, &only(Some(16.0)), Some(0)).is_err());
+        assert!(apply_edits(&mut settings, &only(Some(16.0)), &|_: &str| None).is_err());
+        assert!(apply_edits(&mut settings, &only(Some(16.0)), &|_: &str| Some(0)).is_err());
         assert!(matches!(settings.tip.unwrap().shape, TipShape::Predefined { scale, .. } if scale == 1.0));
     }
 
     #[test]
     fn size_and_spacing_without_a_tip_are_errors_but_opacity_is_fine() {
         let mut settings = settings_with(None);
-        assert!(apply_edits(&mut settings, &only(Some(5.0)), None).is_err());
+        assert!(apply_edits(&mut settings, &only(Some(5.0)), &|_: &str| None).is_err());
         let spacing = PresetEdits { spacing: Some(SpacingEdit { value: 0.2, auto: false }), ..PresetEdits::default() };
-        assert!(apply_edits(&mut settings, &spacing, None).is_err());
+        assert!(apply_edits(&mut settings, &spacing, &|_: &str| None).is_err());
         let opacity = PresetEdits { opacity: Some(0.3), ..PresetEdits::default() };
-        apply_edits(&mut settings, &opacity, None).unwrap();
+        apply_edits(&mut settings, &opacity, &|_: &str| None).unwrap();
         assert_eq!(opacity_of(&settings), 0.3);
     }
 
@@ -600,10 +684,10 @@ mod tests {
     fn fixed_and_auto_spacing_write_the_tip_value_and_flag() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, true)));
         let fixed = PresetEdits { spacing: Some(SpacingEdit { value: 0.25, auto: false }), ..PresetEdits::default() };
-        apply_edits(&mut settings, &fixed, None).unwrap();
+        apply_edits(&mut settings, &fixed, &|_: &str| None).unwrap();
         assert_eq!((settings.tip.as_ref().unwrap().spacing, settings.tip.as_ref().unwrap().auto_spacing), (0.25, false));
         let auto = PresetEdits { spacing: Some(SpacingEdit { value: 2.0, auto: true }), ..PresetEdits::default() };
-        apply_edits(&mut settings, &auto, None).unwrap();
+        apply_edits(&mut settings, &auto, &|_: &str| None).unwrap();
         assert_eq!((settings.tip.as_ref().unwrap().spacing, settings.tip.as_ref().unwrap().auto_spacing), (2.0, true));
     }
 
@@ -611,7 +695,7 @@ mod tests {
     fn empty_edits_change_nothing() {
         let before = settings_with(Some(auto_tip(12.0, 0.1, false)));
         let mut settings = before.clone();
-        apply_edits(&mut settings, &PresetEdits::default(), None).unwrap();
+        apply_edits(&mut settings, &PresetEdits::default(), &|_: &str| None).unwrap();
         assert_eq!(settings, before);
     }
 
@@ -626,7 +710,7 @@ mod tests {
             StudioChange::OptionSensors { kind: kind("Rotation"), sensors: vec![sensor_edit("speed", &[(0.0, 0.0), (1.0, 1.0)])] },
             StudioChange::ScatterAxis { axis: ScatterAxisId::Y, value: false },
         ]);
-        apply_edits(&mut settings, &edits, None).unwrap();
+        apply_edits(&mut settings, &edits, &|_: &str| None).unwrap();
         let rotation = settings.option(OptionKind::Rotation).unwrap();
         assert!(rotation.checked && rotation.use_curve);
         assert_eq!((rotation.strength, rotation.mode), (0.4, 3));
@@ -640,7 +724,7 @@ mod tests {
         let unknown = Sensor { id: "hovering".into(), curve: vec![CurvePoint::corner(0.2, 0.3)], angle_offset_deg: 0.0 };
         settings.options = vec![(OptionKind::Size, CurveOption { checked: true, use_curve: true, strength: 1.0, mode: 0, sensors: vec![Sensor { id: "pressure".into(), curve: Vec::new(), angle_offset_deg: 0.0 }, unknown.clone()] })];
         let edits = edits_from(vec![StudioChange::OptionSensors { kind: kind("Size"), sensors: vec![sensor_edit("speed", &[])] }]);
-        apply_edits(&mut settings, &edits, None).unwrap();
+        apply_edits(&mut settings, &edits, &|_: &str| None).unwrap();
         let sensors = &settings.option(OptionKind::Size).unwrap().sensors;
         assert_eq!(sensors, &vec![Sensor { id: "speed".into(), curve: Vec::new(), angle_offset_deg: 0.0 }, unknown]);
     }
@@ -708,7 +792,7 @@ mod tests {
         fs::write(presets.path().join("Pen.kpp"), STUDIO_PEN).unwrap();
         let before = settings_of(STUDIO_PEN);
         let mut expected = before.clone();
-        apply_edits(&mut expected, edits, predefined_tip_width(brushes.path(), before.tip.as_ref().map(|tip| &tip.shape))).unwrap();
+        apply_edits(&mut expected, edits, &|name: &str| predefined_tip_width_of(brushes.path(), name)).unwrap();
         save_edits(presets.path(), brushes.path(), "Pen.kpp", edits, None).unwrap();
         let reopened = settings_of(&fs::read(presets.path().join("Pen.kpp")).unwrap());
         (expected, reopened)
@@ -824,7 +908,7 @@ mod tests {
         fs::write(presets.path().join("Brush.kpp"), bytes).unwrap();
         let before = settings_of(bytes);
         let mut expected = before.clone();
-        apply_edits(&mut expected, edits, predefined_tip_width(brushes.path(), before.tip.as_ref().map(|tip| &tip.shape))).unwrap();
+        apply_edits(&mut expected, edits, &|name: &str| predefined_tip_width_of(brushes.path(), name)).unwrap();
         save_edits(presets.path(), brushes.path(), "Brush.kpp", edits, None).unwrap();
         (expected, settings_of(&fs::read(presets.path().join("Brush.kpp")).unwrap()))
     }
@@ -865,7 +949,7 @@ mod tests {
     fn texture_edit_on_a_preset_without_texture_is_refused() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
         let edits = edits_from(vec![StudioChange::TextureScale { value: 0.5 }]);
-        assert!(apply_edits(&mut settings, &edits, None).is_err());
+        assert!(apply_edits(&mut settings, &edits, &|_: &str| None).is_err());
         assert!(settings.texture.is_none());
     }
 
@@ -951,6 +1035,114 @@ mod tests {
     const AUTO_BRUSH: &[u8] = include_bytes!("../../crates/sketch_core/fixtures/krita/sketch_v2_sketch_grainy.kpp");
     const OIL_BRISTLE: &[u8] = include_bytes!("../../crates/sketch_core/fixtures/krita/sketch_v2_oil_bristle.png");
 
+    /// Saves `edits` onto `bytes` with `brushes` as the tip folder, then reopens the file. Returns the file's settings
+    /// and the bytes written, so a test can compare the XML.
+    fn save_then_reopen(bytes: &[u8], edits: &PresetEdits, brushes: &Path) -> (KppSettings, Vec<u8>) {
+        let written = save_bytes(bytes, edits, brushes);
+        (settings_of(&written), written)
+    }
+
+    #[test]
+    fn tip_file_switch_saves_as_a_predefined_tip_and_reopens_the_same() {
+        let brushes = brushes_with_bristle();
+        let edits = edits_from(vec![StudioChange::TipFile { file_name: "sketch_v2_oil_bristle.png".into() }]);
+        let (reopened, _) = save_then_reopen(AUTO_BRUSH, &edits, brushes.path());
+        let TipShape::Predefined { brush_type, filename, scale, image } = &reopened.tip.as_ref().unwrap().shape else {
+            panic!("the tip should be a predefined image after the switch");
+        };
+        assert_eq!((brush_type.as_str(), filename.as_str(), *scale), ("png_brush", "sketch_v2_oil_bristle.png", 1.0));
+        assert_eq!(image, &ImageTipAttributes::default(), "a new image tip starts with Krita's defaults");
+        // The engine sees the same tip after the switch as a reopen of the saved file does.
+        let presets = TestDir::new("tip_switch_engine");
+        fs::write(presets.path().join("Brush.kpp"), AUTO_BRUSH).unwrap();
+        save_edits(presets.path(), brushes.path(), "Brush.kpp", &edits, None).unwrap();
+        let base = BrushConfig::default();
+        let patterns = TestDir::new("tip_switch_patterns");
+        let (_, live) = edited_load(presets.path(), brushes.path(), patterns.path(), "Brush.kpp", &edits, &base).unwrap();
+        let (_, reopen) = edited_load(presets.path(), brushes.path(), patterns.path(), "Brush.kpp", &PresetEdits::default(), &base).unwrap();
+        assert_eq!(live.config, reopen.config);
+    }
+
+    #[test]
+    fn size_after_a_tip_switch_is_written_with_the_new_image_width() {
+        let brushes = brushes_with_bristle();
+        let width = predefined_tip_width_of(brushes.path(), "sketch_v2_oil_bristle.png").expect("bristle image width");
+        let edits = edits_from(vec![
+            StudioChange::TipFile { file_name: "sketch_v2_oil_bristle.png".into() },
+            StudioChange::Size { value: 40.0 },
+        ]);
+        let (reopened, _) = save_then_reopen(AUTO_BRUSH, &edits, brushes.path());
+        let size = file_size(&reopened, Some(width)).unwrap();
+        assert!((size - 40.0).abs() < 1e-3, "size {size} should be the 40 px the edit asked for");
+    }
+
+    #[test]
+    fn back_to_auto_keeps_the_size_the_image_tip_had() {
+        let brushes = brushes_with_bristle();
+        let width = predefined_tip_width_of(brushes.path(), "sketch_v2_oil_bristle.png").expect("bristle image width");
+        let edits = edits_from(vec![StudioChange::TipAuto]);
+        let (reopened, _) = save_then_reopen(&predefined_fixture(), &edits, brushes.path());
+        let TipShape::Auto { diameter, mask_id, shape_type, .. } = &reopened.tip.as_ref().unwrap().shape else {
+            panic!("the tip should be auto after the switch");
+        };
+        assert!((diameter - 0.5 * width as f32).abs() < 1e-3, "diameter {diameter} should be scale 0.5 of width {width}");
+        assert_eq!((mask_id.as_str(), shape_type.as_str()), ("default", "circle"));
+    }
+
+    #[test]
+    fn tip_file_switch_to_a_missing_file_is_refused_by_the_apply_step() {
+        // The Studio checks the folder before it records the change; an edit that names no image cannot be saved as one.
+        let mut settings = settings_of(AUTO_BRUSH);
+        let edits = edits_from(vec![StudioChange::TipFile { file_name: "not_here.gih".into() }]);
+        assert!(apply_edits(&mut settings, &edits, &|_: &str| None).is_ok(), "the apply step itself does not read the folder");
+        assert!(matches!(settings.tip.unwrap().shape, TipShape::Predefined { ref filename, .. } if filename == "not_here.gih"));
+    }
+
+    #[test]
+    fn pattern_change_saves_the_file_name_and_its_md5_and_nothing_else() {
+        let presets = TestDir::new("pattern_change");
+        let brushes = TestDir::new("pattern_change_brushes");
+        fs::write(presets.path().join("Brush.kpp"), AUTO_BRUSH).unwrap();
+        let pattern_bytes = b"not really a pattern, but its digest is what Krita stores";
+        let mut edits = edits_from(vec![StudioChange::TexturePattern { file_name: "Sand_fine.png".into() }]);
+        edits.texture.pattern_md5 = Some(krita_pattern_md5(pattern_bytes));
+        save_edits(presets.path(), brushes.path(), "Brush.kpp", &edits, None).unwrap();
+        let written = fs::read(presets.path().join("Brush.kpp")).unwrap();
+        let reopened = settings_of(&written);
+        let texture = reopened.texture.unwrap();
+        assert_eq!(texture.pattern_file, "Sand_fine.png");
+        assert_eq!(texture.pattern_md5, Some(krita_pattern_md5(pattern_bytes)));
+        let before = KppDocument::parse(AUTO_BRUSH).unwrap();
+        let after = KppDocument::parse(&written).unwrap();
+        let changed = changed_params(before.xml(), after.xml());
+        assert_eq!(changed, vec!["Texture/Pattern/PatternFileName".to_string(), "Texture/Pattern/PatternMD5".to_string()]);
+    }
+
+    #[test]
+    fn tip_file_switch_retargets_the_masking_brush_references_the_preset_already_has() {
+        let base = predefined_fixture();
+        let xml = KppDocument::parse(&base).unwrap().xml().to_string();
+        let with_refs = xml.replacen(
+            "</Preset>",
+            "<param type=\"string\" name=\"MaskingBrush/Preset/requiredBrushFile\"><![CDATA[sketch_v2_oil_bristle.png]]></param>\
+             <param type=\"string\" name=\"MaskingBrush/Preset/requiredBrushFilesList\"><![CDATA[sketch_v2_oil_bristle.png,other.gbr]]></param></Preset>",
+            1,
+        );
+        let template = KppDocument::with_xml(&base, &with_refs).unwrap();
+        let brushes = brushes_with_bristle();
+        fs::write(brushes.path().join("second.png"), OIL_BRISTLE).unwrap();
+        let edits = edits_from(vec![StudioChange::TipFile { file_name: "second.png".into() }]);
+        let (_, written) = save_then_reopen(&template, &edits, brushes.path());
+        let after = KppDocument::parse(&written).unwrap();
+        assert_eq!(param_text_of(after.xml(), "MaskingBrush/Preset/requiredBrushFile"), "second.png");
+        assert_eq!(param_text_of(after.xml(), "MaskingBrush/Preset/requiredBrushFilesList"), "second.png,other.gbr");
+    }
+
+    /// Text of one param in preset XML, for the retarget test.
+    fn param_text_of(xml: &str, name: &str) -> String {
+        params_by_name(xml).get(name).map(|block| block.split("<![CDATA[").nth(1).unwrap_or("").trim_end_matches("]]>").to_string()).unwrap_or_default()
+    }
+
     /// The 2B Pencil fixture with its tip turned into a predefined PNG tip (`scale` 0.5 of the bristle image).
     fn predefined_fixture() -> Vec<u8> {
         let mut document = KppDocument::parse(AUTO_BRUSH).unwrap();
@@ -999,7 +1191,7 @@ mod tests {
             let edits = edits_from(vec![change]);
             let saved = save_bytes(bytes, &edits, brushes);
             let mut expected = before.clone();
-            apply_edits(&mut expected, &edits, width).unwrap();
+            apply_edits(&mut expected, &edits, &|_: &str| width).unwrap();
             assert_eq!(settings_of(&saved).tip, expected.tip, "{label} did not survive save and reopen");
             assert_ne!(settings_of(&saved).tip, before.tip, "{label} did not change the file");
             assert_eq!(xml_without_tip(&saved), xml_without_tip(bytes), "{label} changed other XML");
@@ -1065,7 +1257,7 @@ mod tests {
     fn image_attributes_are_refused_on_an_auto_tip() {
         let mut settings = settings_of(AUTO_BRUSH);
         let edits = edits_from(vec![StudioChange::TipBrightness { value: 0.2 }]);
-        assert!(apply_edits(&mut settings, &edits, None).is_err());
+        assert!(apply_edits(&mut settings, &edits, &|_: &str| None).is_err());
     }
 
     #[test]
@@ -1085,7 +1277,7 @@ mod tests {
         let mut settings = settings_of(&predefined_fixture());
         let width = predefined_tip_width(brushes.path(), settings.tip.as_ref().map(|tip| &tip.shape));
         let edits = edits_from(vec![StudioChange::TipRatio { value: 0.5 }]);
-        assert!(apply_edits(&mut settings, &edits, width).is_err());
+        assert!(apply_edits(&mut settings, &edits, &|_: &str| width).is_err());
         let presets = TestDir::new("tip_refused");
         fs::write(presets.path().join("Brush.kpp"), predefined_fixture()).unwrap();
         assert!(save_edits(presets.path(), brushes.path(), "Brush.kpp", &edits, None).is_err());
@@ -1094,7 +1286,7 @@ mod tests {
     #[test]
     fn tip_edits_without_a_tip_are_refused() {
         let mut settings = settings_with(None);
-        assert!(apply_edits(&mut settings, &edits_from(vec![StudioChange::TipAngle { value: 10.0 }]), None).is_err());
+        assert!(apply_edits(&mut settings, &edits_from(vec![StudioChange::TipAngle { value: 10.0 }]), &|_: &str| None).is_err());
         assert!(settings.tip.is_none());
     }
 

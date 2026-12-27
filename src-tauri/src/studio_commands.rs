@@ -4,14 +4,15 @@
 use crate::brush_commands::{install_engine_config, live_config_of_loaded};
 use crate::studio_dto::{studio_snapshot, StudioSnapshotDto, StudioSource};
 use crate::studio_edit::{apply_edits, drop_unchanged, edited_load, save_edits};
+use crate::studio_assets::{list_pattern_files, list_tip_files, StudioAssetDto};
 use crate::studio_images::{auto_tip_png, pattern_png_for_file, tip_png_for_file};
 use crate::studio_session::{sanitize_change, PresetEdits, StudioChange, StudioState};
 use crate::{preset_commands, preset_store, resources};
-use sketch_core::brush::kpp::{KppSettings, TipShape};
+use sketch_core::brush::kpp::{krita_pattern_md5, KppSettings, TipShape};
 use sketch_core::brush::preset_files::safe_asset_name;
 use sketch_core::brush::BrushConfig;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, State};
 
 /// Event name the UI listens to. Its payload is a `StudioSnapshotDto`.
@@ -29,21 +30,63 @@ pub async fn rust_studio_set(app: AppHandle, state: State<'_, StudioState>, pres
     preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
     let change = sanitize_change(change)?;
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(&app)?;
+    let patterns_dir = patterns_folder(&app);
+    let asset_md5 = check_asset_on_disk(&change, &brushes_dir, &patterns_dir)?;
     let file = file_settings(&presets_dir, &preset_id)?;
     let tip_width = preset_commands::predefined_tip_width(&brushes_dir, file.tip.as_ref().map(|tip| &tip.shape));
     let (revision, edits) = {
         let mut session = state.inner.lock().unwrap();
         let mut edits = session.edits_of(&preset_id);
         edits.record(change);
+        if asset_md5.is_some() {
+            edits.texture.pattern_md5 = asset_md5;
+        }
         let edits = drop_unchanged(edits, &file, tip_width);
         // Refuse here what a save could not write (for example a size on a predefined tip of unknown width).
-        apply_edits(&mut file.clone(), &edits, tip_width)?;
+        apply_edits(&mut file.clone(), &edits, &|name| preset_commands::predefined_tip_width_of(&brushes_dir, name))?;
         let revision = session.store(&preset_id, edits.clone());
         (revision, edits)
     };
     reinstall_if_loaded(&app, &preset_id, &edits)?;
     emit_brush_changed(&app, &state, &preset_id)?;
     Ok(revision)
+}
+
+/// Checks the file a tip or pattern change names is in its folder. A pattern's MD5 text is returned for the save.
+/// The name was already checked to be one plain file name (`sanitize_change`), so the join stays in the folder.
+fn check_asset_on_disk(change: &StudioChange, brushes_dir: &Path, patterns_dir: &Path) -> Result<Option<String>, String> {
+    match change {
+        StudioChange::TipFile { file_name } => {
+            if brushes_dir.join(file_name).is_file() {
+                Ok(None)
+            } else {
+                Err(format!("tip file {file_name} is not in the brushes folder"))
+            }
+        }
+        StudioChange::TexturePattern { file_name } => {
+            let bytes = fs::read(patterns_dir.join(file_name)).map_err(|_| format!("pattern {file_name} is not in the patterns folder"))?;
+            Ok(Some(krita_pattern_md5(&bytes)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The app's patterns folder (`resources/patterns`).
+fn patterns_folder(app: &AppHandle) -> PathBuf {
+    resources::get_resources_root(app).join("patterns")
+}
+
+/// The tip files of the brushes folder, for the Brush Tip picker. Each has a thumbnail when it decodes.
+#[tauri::command]
+pub async fn rust_studio_tip_files(app: AppHandle) -> Result<Vec<StudioAssetDto>, String> {
+    let (_, brushes_dir) = preset_commands::preset_dirs(&app)?;
+    Ok(list_tip_files(&brushes_dir))
+}
+
+/// The pattern files of the patterns folder, for the Texture picker. Each has a thumbnail when it decodes.
+#[tauri::command]
+pub async fn rust_studio_pattern_files(app: AppHandle) -> Result<Vec<StudioAssetDto>, String> {
+    Ok(list_pattern_files(&patterns_folder(&app)))
 }
 
 /// Drops the unsaved edits of `preset_id` and puts the engine back to the file's values. Returns the new revision.
@@ -92,7 +135,7 @@ fn snapshot_with_session(app: &AppHandle, state: &StudioState, preset_id: &str) 
 /// The snapshot of preset `preset_id` with `edits` applied to the file. Reads files only; the engine is not touched.
 fn build_snapshot(app: &AppHandle, preset_id: &str, edits: &PresetEdits) -> Result<StudioSnapshotDto, String> {
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(app)?;
-    let patterns_dir = resources::get_resources_root(app).join("patterns");
+    let patterns_dir = patterns_folder(app);
     snapshot_from_dirs(&presets_dir, &brushes_dir, &patterns_dir, preset_id, edits)
 }
 
@@ -132,7 +175,7 @@ fn reinstall_if_loaded(app: &AppHandle, preset_id: &str, edits: &PresetEdits) ->
         return Ok(());
     };
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(app)?;
-    let patterns_dir = resources::get_resources_root(app).join("patterns");
+    let patterns_dir = patterns_folder(app);
     let (_, loaded) = edited_load(&presets_dir, &brushes_dir, &patterns_dir, preset_id, edits, &live)?;
     if loaded.engine_supported {
         let config = BrushConfig { pressure_lut: live.pressure_lut.clone(), ..loaded.config };
@@ -170,7 +213,7 @@ pub async fn rust_studio_tip_image(app: tauri::AppHandle, preset_id: String) -> 
 pub async fn rust_studio_pattern_image(app: tauri::AppHandle, preset_id: String) -> Result<Option<Vec<u8>>, String> {
     preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
     let (presets_dir, _) = preset_commands::preset_dirs(&app)?;
-    let patterns_dir = resources::get_resources_root(&app).join("patterns");
+    let patterns_dir = patterns_folder(&app);
     let settings = preset_store::load(&presets_dir, &preset_id).map_err(|error| error.to_string())?.settings().map_err(|error| error.to_string())?;
     let Some(texture) = settings.texture.as_ref() else {
         return Ok(None);

@@ -45,9 +45,14 @@ impl<'a, 'input> Editor<'a, 'input> {
     /// Replaces (or appends) a parameter. `internal` follows Krita's `type`
     /// attribute for numbers and booleans; other values are wrapped in CDATA.
     pub fn set_param(&mut self, name: &str, value: &str, internal: bool) -> Result<(), KppError> {
-        let kind = if internal { "internal" } else { "string" };
+        self.set_typed_param(name, if internal { "internal" } else { "string" }, value)
+    }
+
+    /// Replaces (or appends) a parameter with Krita's `type` attribute, e.g. `bytearray` for `PatternMD5`.
+    /// Only `internal` is written unwrapped; every other type is CDATA, which is how Krita writes strings.
+    pub fn set_typed_param(&mut self, name: &str, kind: &str, value: &str) -> Result<(), KppError> {
         // "]]>" would close the CDATA section early, so split it across two sections.
-        let body = if internal {
+        let body = if kind == "internal" || kind == "bytearray" {
             escape(value)
         } else {
             format!("<![CDATA[{}]]>", value.replace("]]>", "]]]]><![CDATA[>"))

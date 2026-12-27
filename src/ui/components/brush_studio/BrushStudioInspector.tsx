@@ -30,6 +30,7 @@ import {
 } from "@/engine/brush/procedural_textures";
 import { BrushDynamicsPanel } from "@/ui/components/BrushDynamicsPanel";
 import { DiskTexturePage } from "./DiskTexturePanel";
+import { DiskRenderingPage } from "./DiskRenderingPanel";
 import { DiskTipPage } from "./DiskTipPanel";
 import { ErrorBoundary } from "@/ui/components/ErrorBoundary";
 import { CurveEditor } from "@/ui/components/CurveEditor";
@@ -1052,6 +1053,19 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
   }
 
   // 6. Rendering Inspector
+  // 6b. Opacity & Flow of a disk preset: Krita's option strengths, read and edited in Rust.
+  if (category === "rendering" && isDiskPresetId(draftPreset.presetId)) {
+    return (
+      <div className="flex flex-col gap-6 p-6">
+        <div>
+          <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Opacity &amp; Flow</h3>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Opacity and flow from the Krita preset</p>
+        </div>
+        <DiskRenderingPage presetId={draftPreset.presetId} />
+      </div>
+    );
+  }
+
   if (category === "rendering") {
     const flowPercent = Math.round((params?.baseFlow ?? 1.0) * 100);
     const opacityPercent = Math.round((params?.baseOpacity ?? 1.0) * 100);

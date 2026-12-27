@@ -61,6 +61,11 @@ export function textureFieldChange(key: TextureFieldKey, value: boolean | number
   return { field: CHANGE_FIELD[key], value } as StudioQuickChange;
 }
 
+/** Sets the texture pattern to `fileName`, a plain name in the patterns folder. Rust checks the name and the file. */
+export function texturePatternChange(fileName: string): StudioQuickChange {
+  return { field: "texturePattern", fileName };
+}
+
 /** Numbers a text box can give: a blank or non-finite entry is not an edit. */
 export function parseTextureNumber(raw: string): number | null {
   if (raw.trim() === "") return null;

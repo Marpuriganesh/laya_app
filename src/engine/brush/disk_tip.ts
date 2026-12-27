@@ -55,6 +55,16 @@ export function tipNumberChange(field: TipNumberField, value: number): StudioQui
   return { field, value };
 }
 
+/** Switches the tip to an auto tip. Rust keeps the size the tip had. */
+export function tipAutoChange(): StudioQuickChange {
+  return { field: "tipAuto" };
+}
+
+/** Switches the tip to the predefined image `fileName` (a plain name in the brushes folder). Rust checks the name. */
+export function tipFileChange(fileName: string): StudioQuickChange {
+  return { field: "tipFile", fileName };
+}
+
 /** A predefined tip's switch edit: `ColorAsMask`. */
 export function tipFlagChange(field: "tipColorAsMask", value: boolean): StudioQuickChange {
   return { field, value };

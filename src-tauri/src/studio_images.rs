@@ -68,6 +68,34 @@ fn mask_to_rgba(mask: &[u8]) -> Vec<u8> {
     mask.iter().flat_map(|&alpha| [MASK_INK_RGB[0], MASK_INK_RGB[1], MASK_INK_RGB[2], alpha]).collect()
 }
 
+/// A PNG no larger than `max_side` on either side, for the file pickers. Nearest-neighbour sampling of an RGBA or
+/// grayscale PNG as `encode_png` writes it. Errors when the bytes are not such a PNG.
+pub fn thumbnail_png(png_bytes: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes)).read_info().map_err(|error| error.to_string())?;
+    let mut buffer = vec![0; reader.output_buffer_size().ok_or("image is too large")?];
+    let frame = reader.next_frame(&mut buffer).map_err(|error| error.to_string())?;
+    buffer.truncate(frame.buffer_size());
+    let color = frame.color_type;
+    let channels = match color {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Grayscale => 1,
+        _ => return Err("thumbnails need an RGBA or grayscale PNG".to_string()),
+    };
+    let (width, height) = (frame.width, frame.height);
+    let scale = (width.max(height) as f32 / max_side.max(1) as f32).max(1.0);
+    let (out_width, out_height) = (((width as f32 / scale) as u32).max(1), ((height as f32 / scale) as u32).max(1));
+    let mut pixels = Vec::with_capacity(out_width as usize * out_height as usize * channels);
+    for y in 0..out_height {
+        let source_y = ((y as f32 + 0.5) * scale) as u32;
+        for x in 0..out_width {
+            let source_x = ((x as f32 + 0.5) * scale) as u32;
+            let start = ((source_y.min(height - 1) * width + source_x.min(width - 1)) as usize) * channels;
+            pixels.extend_from_slice(&buffer[start..start + channels]);
+        }
+    }
+    encode_png(out_width, out_height, color, &pixels)
+}
+
 /// Encodes 8-bit pixels as PNG. Refuses a buffer whose length does not match the size and channel count.
 fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Result<Vec<u8>, String> {
     let channels = match color {

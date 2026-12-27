@@ -92,7 +92,8 @@ describe("Brush Tip page of a disk preset", () => {
     expect(html).toContain("Flat Soft Grad 01.gbr");
     expect(inputTag(html, "Size")).toContain('value="44"');
     expect(inputTag(html, "Angle")).toContain('value="90"');
-    expect(html).toContain("Changing the image file or tip type is not in the Studio yet.");
+    expect(html).not.toContain("not in the Studio yet");
+    expect(html).toContain("Loading files…");
     expect(html).toContain("Text (not painted yet)");
   });
 

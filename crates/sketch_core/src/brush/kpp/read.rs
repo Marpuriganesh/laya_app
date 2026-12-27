@@ -210,6 +210,7 @@ fn read_texture(document: &Document) -> Option<Texture> {
         cutoff_policy: number(document, "Texture/Pattern/CutoffPolicy", 0.0).clamp(0.0, 255.0) as u8,
         use_soft_texturing: flag(document, "Texture/Pattern/UseSoftTexturing"),
         auto_invert_on_erase: flag(document, "Texture/Pattern/AutoInvertOnErase"),
+        pattern_md5: param_text(document, "Texture/Pattern/PatternMD5").filter(|text| !text.is_empty()),
     })
 }
 

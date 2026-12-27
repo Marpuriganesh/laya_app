@@ -32,6 +32,7 @@ import { useBrushStore } from "@/ui/stores/brush_store";
 import { useHorizontalWheelBinder } from "@/ui/hooks/useHorizontalWheelScroll";
 import type { SensorInputName } from "@/types/brush";
 import { useDiskOptions } from "@/ui/hooks/useDiskDynamicsSnapshot";
+import { SliderField } from "@/ui/components/brush_studio/disk_field_controls";
 import {
   curveModeName,
   curveModeNumber,
@@ -634,7 +635,21 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
             {/* Expanded Full-Width Settings Body (Zero Cramping!) */}
             {isExpanded && (
               <div className="p-3 pt-0 border-t border-zinc-100 dark:border-white/5 flex flex-col gap-3 animate-in fade-in duration-100">
-                {/* Krita-Style Strength Slider Bar */}
+                {/* Krita-Style Strength Slider Bar. A disk preset gets the drag slider with its number box. */}
+                {isDisk ? (
+                  <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs">
+                    <SliderField
+                      label="Strength"
+                      value={paramState.strength ?? 1.0}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      percent
+                      decimals={0}
+                      onCommit={(value) => updateParamState(param.id, (prev) => ({ ...prev, strength: value }))}
+                    />
+                  </div>
+                ) : (
                 <div className="flex items-center justify-between gap-3 mt-2 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs">
                   <span className="font-semibold text-blue-700 dark:text-blue-300 shrink-0">Strength:</span>
                   <input
@@ -656,6 +671,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
                     {Math.round((paramState.strength ?? 1.0) * 100)}%
                   </span>
                 </div>
+                )}
 
                 {/* Calculation Mode Selector Bar */}
                 <div className="flex items-center justify-between gap-2 pt-1 text-xs">

@@ -310,6 +310,7 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
           selectedCategory={selectedCategory}
           onSelectCategory={setSelectedCategory}
           isDirty={isDirty}
+          hiddenIds={diskPresetId !== null ? ["stroke_path"] : []}
         />
 
         {/* Middle Settings Inspector */}

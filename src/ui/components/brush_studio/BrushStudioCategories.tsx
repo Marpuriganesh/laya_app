@@ -110,11 +110,14 @@ export interface BrushStudioCategoriesProps {
   selectedCategory: BrushStudioCategoryId;
   onSelectCategory: (id: BrushStudioCategoryId) => void;
   isDirty?: boolean;
+  /** Entries left out of the list, e.g. Spacing & Scatter for a disk preset (its spacing and scatter live on other pages). */
+  hiddenIds?: readonly BrushStudioCategoryId[];
 }
 
 export const BrushStudioCategories: FC<BrushStudioCategoriesProps> = ({
   selectedCategory,
   onSelectCategory,
+  hiddenIds = [],
 }) => {
   return (
     <nav
@@ -134,7 +137,7 @@ export const BrushStudioCategories: FC<BrushStudioCategoriesProps> = ({
           </h3>
           {group.ids.map((id) => {
             const category = BRUSH_STUDIO_CATEGORIES.find((candidate) => candidate.id === id);
-            if (!category) return null;
+            if (!category || hiddenIds.includes(category.id)) return null;
             const isSelected = selectedCategory === category.id;
             const Icon = category.icon;
 
