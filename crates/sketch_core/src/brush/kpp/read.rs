@@ -1,6 +1,6 @@
 //! Preset XML -> [`KppSettings`].
 
-use super::settings::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
+use super::settings::{CurveOption, CurvePoint, ImageTipAttributes, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 use super::splice::{param_text, parse_xml};
 use super::text::display;
 use roxmltree::{Document, Node};
@@ -24,7 +24,17 @@ pub(super) fn read_settings(document: &Document) -> KppSettings {
         paint_op_action: param_text(document, "PaintOpAction").and_then(|text| text.parse::<i32>().ok()),
         laya_smoothing: param_text(document, "laya_smoothing").map(|text| display(&text)),
         laya_tags: param_text(document, "laya_tags").map(|text| display(&text)),
+        precision_level: precision_level(document),
+        precision_auto: param_text(document, "KisPrecisionOption/AutoPrecisionEnabled").map(|text| text == "true"),
     }
+}
+
+/// `KisPrecisionOption/precisionLevel`. Krita's key is used first; some files misspell it as `KisPresisionOption`.
+fn precision_level(document: &Document) -> Option<i32> {
+    ["KisPrecisionOption/precisionLevel", "KisPresisionOption/precisionLevel"]
+        .into_iter()
+        .find_map(|name| param_text(document, name))
+        .and_then(|text| text.trim().parse::<i32>().ok())
 }
 
 fn flag(document: &Document, name: &str) -> bool {
@@ -72,6 +82,7 @@ fn read_tip(definition: &str) -> Option<Tip> {
             brush_type: brush_type.to_string(),
             filename: display(brush.attribute("filename")?),
             scale: attribute(brush, "scale", 1.0).max(0.001),
+            image: read_image_attributes(brush),
         }
     };
     Some(Tip {
@@ -82,6 +93,18 @@ fn read_tip(definition: &str) -> Option<Tip> {
         density: attribute(brush, "density", 1.0).clamp(0.0, 1.0),
         randomness: attribute(brush, "randomness", 0.0).clamp(0.0, 1.0),
     })
+}
+
+/// The image-tip attributes of a predefined `<Brush>`. A missing attribute keeps the default.
+fn read_image_attributes(brush: Node) -> ImageTipAttributes {
+    let defaults = ImageTipAttributes::default();
+    ImageTipAttributes {
+        color_as_mask: brush.attribute("ColorAsMask").is_some_and(|text| text == "1" || text == "true"),
+        brush_application: attribute(brush, "brushApplication", defaults.brush_application as f32) as i32,
+        brightness: attribute(brush, "BrightnessAdjustment", defaults.brightness),
+        contrast: attribute(brush, "ContrastAdjustment", defaults.contrast),
+        adjustment_midpoint: attribute(brush, "AdjustmentMidPoint", defaults.adjustment_midpoint),
+    }
 }
 
 /// Reads `spacing` and `autoSpacingCoeff` from the tip definition. A missing value keeps Krita's default.

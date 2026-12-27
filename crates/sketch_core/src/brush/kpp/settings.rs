@@ -40,6 +40,11 @@ pub struct KppSettings {
     pub laya_smoothing: Option<String>,
     /// Comma-separated tags. Laya-only.
     pub laya_tags: Option<String>,
+    /// `KisPrecisionOption/precisionLevel`. Absent when the preset does not store it. Krita's own key; a file may
+    /// carry the misspelled `KisPresisionOption/precisionLevel`, which is read when the correct key is absent.
+    pub precision_level: Option<i32>,
+    /// `KisPrecisionOption/AutoPrecisionEnabled`. Absent when the preset does not store it.
+    pub precision_auto: Option<bool>,
 }
 
 impl KppSettings {
@@ -71,8 +76,31 @@ pub enum TipShape {
     /// `antialias` is `antialiasEdges`. `spikes` is the star point count (Krita `MaskGenerator spikes`, default 2).
     /// `shape_type` is the `MaskGenerator type` (`circle`, or `rect` for a square; Krita writes `rect`). The engine draws only circles.
     Auto { diameter: f32, ratio: f32, hfade: f32, vfade: f32, mask_id: String, shape_type: String, antialias: bool, spikes: f32 },
-    /// A bitmap tip file. Size is `scale * tip width`.
-    Predefined { brush_type: String, filename: String, scale: f32 },
+    /// A bitmap tip file. Size is `scale * tip width`. `image` holds the attributes Krita stores beside the file.
+    Predefined { brush_type: String, filename: String, scale: f32, image: ImageTipAttributes },
+}
+
+/// Attributes a predefined (image) tip keeps on its `<Brush>` element besides the file and its scale. Krita's
+/// `KisBrush` writes them; the engine does not apply them yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageTipAttributes {
+    /// `ColorAsMask`: the tip's colour is taken from the image's alpha.
+    pub color_as_mask: bool,
+    /// `brushApplication`: 0 = alpha mask, 1 = image stamp.
+    pub brush_application: i32,
+    /// `brightness`, in [-1, 1].
+    pub brightness: f32,
+    /// `contrast`, in [0, 2]. 1 leaves the image unchanged.
+    pub contrast: f32,
+    /// `adjustmentMidpoint`, in [0, 255].
+    pub adjustment_midpoint: f32,
+}
+
+impl Default for ImageTipAttributes {
+    /// Krita's defaults for an image brush that stores none of these attributes.
+    fn default() -> Self {
+        Self { color_as_mask: false, brush_application: 1, brightness: 0.0, contrast: 1.0, adjustment_midpoint: 127.0 }
+    }
 }
 
 /// The dynamics-capable options. Each is stored under the same key pattern.

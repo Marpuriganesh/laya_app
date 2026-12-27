@@ -15,8 +15,20 @@ export const TIP_SHAPE_OPTIONS: readonly { id: string; label: string }[] = [
   { id: "rect", label: "Square" },
 ];
 
+/** Krita `brushApplication` values with the names the page shows. */
+export const TIP_APPLICATION_OPTIONS: readonly { id: string; label: string }[] = [
+  { id: "0", label: "Alpha mask" },
+  { id: "1", label: "Image stamp" },
+];
+
 /** Krita ranges the page's boxes clamp to. Rust clamps the same values again when they are set. */
 export const TIP_RANGE = {
+  /** Predefined tip brightness and contrast (`KisBrush`), and the adjustment midpoint (raw 0..255). */
+  brightness: [-1, 1],
+  contrast: [0, 2],
+  midpoint: [0, 255],
+  /** Krita `KisPrecisionOption` level. The app's assumed range, as in Rust. */
+  precision: [1, 5],
   /** Size in pixels (`KisSizeOption`). */
   size: [0.01, 1000],
   ratio: [0.01, 1],
@@ -41,6 +53,26 @@ export type TipNumberField = "tipRatio" | "tipFadeHorizontal" | "tipFadeVertical
 /** A tip number edit as the `rust_studio_set` change for `field`. Rust clamps and validates the value. */
 export function tipNumberChange(field: TipNumberField, value: number): StudioQuickChange {
   return { field, value };
+}
+
+/** A predefined tip's switch edit: `ColorAsMask`. */
+export function tipFlagChange(field: "tipColorAsMask", value: boolean): StudioQuickChange {
+  return { field, value };
+}
+
+/** A predefined tip's number edit: brightness, contrast, midpoint, or the brush application (0 or 1). */
+export function tipImageNumberChange(field: "tipBrushApplication" | "tipBrightness" | "tipContrast" | "tipAdjustmentMidpoint", value: number): StudioQuickChange {
+  return { field, value };
+}
+
+/** The precision level edit (`KisPrecisionOption/precisionLevel`). */
+export function precisionLevelChange(value: number): StudioQuickChange {
+  return { field: "precisionLevel", value };
+}
+
+/** The precision Auto edit (`KisPrecisionOption/AutoPrecisionEnabled`). */
+export function precisionAutoChange(value: boolean): StudioQuickChange {
+  return { field: "precisionAuto", value };
 }
 
 /** A tip choice edit: the mask id or the shape type. */

@@ -105,6 +105,7 @@ fn switching_to_a_predefined_tip_builds_a_new_definition() {
         brush_type: "gbr_brush".into(),
         filename: "chalk & more.gbr".into(),
         scale: 0.5,
+        image: ImageTipAttributes::default(),
     };
     document.apply(&settings).unwrap();
     assert_eq!(document.settings().unwrap(), settings);
@@ -203,7 +204,7 @@ fn reserved_private_use_characters_are_rejected() {
 fn empty_predefined_tip_strings_are_written() {
     let mut document = load();
     let mut settings = document.settings().unwrap();
-    settings.tip.as_mut().unwrap().shape = TipShape::Predefined { brush_type: String::new(), filename: String::new(), scale: 1.0 };
+    settings.tip.as_mut().unwrap().shape = TipShape::Predefined { brush_type: String::new(), filename: String::new(), scale: 1.0, image: ImageTipAttributes::default() };
     document.apply(&settings).unwrap();
     assert_eq!(document.settings().unwrap(), settings);
 }
@@ -467,4 +468,101 @@ fn square_shape_and_gaussian_mask_are_written_and_read_back() {
     let mask = definition.root_element().first_element_child().unwrap();
     assert_eq!(mask.attribute("type"), Some("rect"));
     assert_eq!(mask.attribute("id"), Some("gauss"));
+}
+
+/// A predefined-tip preset: the XML of `XML` with an image tip instead of the auto tip.
+fn image_tip_xml(attributes: &str) -> String {
+    XML.replace(
+        "<Brush type=\"auto_brush\" spacing=\"0.1\" angle=\"0\" density=\"1\"><MaskGenerator diameter=\"5\" ratio=\"1\" hfade=\"1\" vfade=\"1\" spikes=\"2\"/></Brush>",
+        &format!("<Brush type=\"img\" filename=\"chalk.gbr\" scale=\"0.5\" spacing=\"0.1\" angle=\"0\" density=\"1\" randomness=\"0\"{attributes}/>"),
+    )
+}
+
+#[test]
+fn image_tip_attributes_are_read_with_krita_defaults_when_missing() {
+    let document = KppDocument::parse(&kpp(b"zTXt", image_tip_xml(""))).unwrap();
+    let TipShape::Predefined { image, .. } = document.settings().unwrap().tip.unwrap().shape else { panic!("image tip") };
+    assert_eq!(image, ImageTipAttributes::default());
+}
+
+#[test]
+fn image_tip_attributes_are_read_from_the_brush_element() {
+    let attributes = " ColorAsMask=\"1\" brushApplication=\"0\" BrightnessAdjustment=\"-0.25\" ContrastAdjustment=\"1.5\" AdjustmentMidPoint=\"100\"";
+    let document = KppDocument::parse(&kpp(b"zTXt", image_tip_xml(attributes))).unwrap();
+    let TipShape::Predefined { image, .. } = document.settings().unwrap().tip.unwrap().shape else { panic!("image tip") };
+    assert_eq!(image, ImageTipAttributes { color_as_mask: true, brush_application: 0, brightness: -0.25, contrast: 1.5, adjustment_midpoint: 100.0 });
+}
+
+#[test]
+fn each_image_tip_attribute_is_set_saved_and_reopened() {
+    let edits: Vec<Box<dyn Fn(&mut ImageTipAttributes)>> = vec![
+        Box::new(|image| image.color_as_mask = true),
+        Box::new(|image| image.brush_application = 0),
+        Box::new(|image| image.brightness = 0.4),
+        Box::new(|image| image.contrast = 0.5),
+        Box::new(|image| image.adjustment_midpoint = 60.0),
+    ];
+    for edit in edits {
+        let mut document = KppDocument::parse(&kpp(b"zTXt", image_tip_xml(""))).unwrap();
+        let mut settings = document.settings().unwrap();
+        let TipShape::Predefined { image, .. } = &mut settings.tip.as_mut().unwrap().shape else { panic!("image tip") };
+        edit(image);
+        let expected = settings.tip.clone();
+        document.apply(&settings).unwrap();
+        let reloaded = KppDocument::parse(&document.to_bytes()).unwrap().settings().unwrap();
+        assert_eq!(reloaded.tip, expected);
+    }
+}
+
+#[test]
+fn unchanged_image_attributes_keep_their_text_in_the_file() {
+    let attributes = " BrightnessAdjustment=\"-0.250\"";
+    let mut document = KppDocument::parse(&kpp(b"zTXt", image_tip_xml(attributes))).unwrap();
+    let mut settings = document.settings().unwrap();
+    settings.tip.as_mut().unwrap().angle = 0.5;
+    document.apply(&settings).unwrap();
+    assert!(document.xml().contains("BrightnessAdjustment=\"-0.250\""), "only the changed angle is written");
+}
+
+#[test]
+fn precision_level_and_auto_are_set_saved_and_reopened() {
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    assert_eq!((settings.precision_level, settings.precision_auto), (None, None));
+    settings.precision_level = Some(3);
+    settings.precision_auto = Some(true);
+    document.apply(&settings).unwrap();
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap().settings().unwrap();
+    assert_eq!((reloaded.precision_level, reloaded.precision_auto), (Some(3), Some(true)));
+    assert!(document.xml().contains("KisPrecisionOption/precisionLevel"));
+}
+
+#[test]
+fn precision_reads_the_misspelled_key_and_writes_krita_s_key() {
+    let xml = XML.replace("</Preset>", "<param name=\"KisPresisionOption/precisionLevel\" type=\"string\"><![CDATA[5]]></param></Preset>");
+    let mut document = KppDocument::parse(&kpp(b"zTXt", xml)).unwrap();
+    let mut settings = document.settings().unwrap();
+    assert_eq!(settings.precision_level, Some(5));
+    settings.precision_level = Some(2);
+    document.apply(&settings).unwrap();
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap().settings().unwrap();
+    assert_eq!(reloaded.precision_level, Some(2));
+}
+
+/// A real Krita preset (Ink Pro Artist `inkP 20 Flat Brush.kpp`) with non-default BrightnessAdjustment and
+/// ContrastAdjustment. Skipped when the bundle is not in the checkout.
+#[test]
+fn real_file_image_tip_brightness_and_contrast_are_read() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-brushes/_sweep/bundles/Ink_Pro_Artist/paintoppresets/inkP 20 Flat Brush.kpp");
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!("skipped: {} not found", path.display());
+        return;
+    };
+    let settings = KppDocument::parse(&bytes).unwrap().settings().unwrap();
+    let TipShape::Predefined { image, .. } = settings.tip.unwrap().shape else { panic!("gbr tip") };
+    assert_eq!(image.brightness, 0.08);
+    assert_eq!(image.contrast, 0.12);
+    assert_eq!(image.adjustment_midpoint, 127.0);
+    assert!(image.color_as_mask);
+    assert_eq!(image.brush_application, 0);
 }

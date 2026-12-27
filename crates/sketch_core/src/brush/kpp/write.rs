@@ -1,7 +1,7 @@
 //! Writes only the settings that changed back into the preset XML.
 
 use super::KppError;
-use super::settings::{CurveOption, KppSettings, OptionKind, Sensor, Texture, Tip, TipShape};
+use super::settings::{CurveOption, ImageTipAttributes, KppSettings, OptionKind, Sensor, Texture, Tip, TipShape};
 use super::splice::{Editor, escape, param_text, parse_xml};
 use roxmltree::Document;
 
@@ -37,6 +37,7 @@ pub(super) fn apply_changes(
     if let Some(texture) = new.texture.as_ref() {
         write_texture(&mut editor, old.texture.as_ref(), texture)?;
     }
+    write_precision(&mut editor, old, new)?;
     for (name, before, after) in [
         ("laya_smoothing", &old.laya_smoothing, &new.laya_smoothing),
         ("laya_tags", &old.laya_tags, &new.laya_tags),
@@ -46,6 +47,17 @@ pub(super) fn apply_changes(
         }
     }
     Ok(editor.finish())
+}
+
+/// Writes the precision level and Auto switch when they changed. Always under Krita's key, never the misspelled one.
+fn write_precision(editor: &mut Editor, old: &KppSettings, new: &KppSettings) -> Result<(), KppError> {
+    if let Some(level) = new.precision_level.filter(|level| old.precision_level != Some(*level)) {
+        editor.set_param("KisPrecisionOption/precisionLevel", &level.to_string(), true)?;
+    }
+    if let Some(auto) = new.precision_auto.filter(|auto| old.precision_auto != Some(*auto)) {
+        set_flag(editor, "KisPrecisionOption/AutoPrecisionEnabled", auto)?;
+    }
+    Ok(())
 }
 
 fn set_flag(editor: &mut Editor, name: &str, value: bool) -> Result<(), KppError> {
@@ -93,13 +105,23 @@ fn tip_attributes(tip: &Tip) -> Vec<(&'static str, &'static str, String)> {
             attributes.push(("MaskGenerator", "id", mask_id.clone()));
             attributes.push(("MaskGenerator", "antialiasEdges", u8::from(*antialias).to_string()));
         }
-        TipShape::Predefined { brush_type, filename, scale } => {
+        TipShape::Predefined { brush_type, filename, scale, image } => {
             attributes.push(("Brush", "type", brush_type.clone()));
             attributes.push(("Brush", "filename", filename.clone()));
             push_number(&mut attributes, "Brush", "scale", *scale);
+            push_image_attributes(&mut attributes, image);
         }
     }
     attributes
+}
+
+/// The image-tip attributes of a predefined `<Brush>`. Booleans are written as `1` or `0`, as Krita writes them.
+fn push_image_attributes(attributes: &mut Vec<(&'static str, &'static str, String)>, image: &ImageTipAttributes) {
+    attributes.push(("Brush", "ColorAsMask", u8::from(image.color_as_mask).to_string()));
+    attributes.push(("Brush", "brushApplication", image.brush_application.to_string()));
+    push_number(attributes, "Brush", "BrightnessAdjustment", image.brightness);
+    push_number(attributes, "Brush", "ContrastAdjustment", image.contrast);
+    push_number(attributes, "Brush", "AdjustmentMidPoint", image.adjustment_midpoint);
 }
 
 /// Adds a number unless it is NaN or infinite, so those never reach the file.

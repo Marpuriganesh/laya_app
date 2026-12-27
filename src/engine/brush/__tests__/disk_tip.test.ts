@@ -4,8 +4,12 @@ import {
   clampToRange,
   degreesFromRadians,
   paintedLabel,
+  precisionAutoChange,
+  precisionLevelChange,
   sizeChange,
   spacingChange,
+  tipFlagChange,
+  tipImageNumberChange,
   tipNumberChange,
   tipTextChange,
 } from "@/engine/brush/disk_tip";
@@ -35,5 +39,24 @@ describe("Brush Tip page helpers", () => {
     expect(tipTextChange("tipMaskId", "gauss")).toEqual({ field: "tipMaskId", value: "gauss" });
     expect(sizeChange(33)).toEqual({ field: "size", value: 33 });
     expect(spacingChange(0.7, true)).toEqual({ field: "spacing", value: 0.7, auto: true });
+  });
+});
+
+describe("Brush Tip page: image attributes and precision", () => {
+  it("builds the rust_studio_set changes for the predefined tip attributes and precision", () => {
+    expect(tipFlagChange("tipColorAsMask", true)).toEqual({ field: "tipColorAsMask", value: true });
+    expect(tipImageNumberChange("tipBrushApplication", 0)).toEqual({ field: "tipBrushApplication", value: 0 });
+    expect(tipImageNumberChange("tipBrightness", -0.5)).toEqual({ field: "tipBrightness", value: -0.5 });
+    expect(tipImageNumberChange("tipContrast", 1.25)).toEqual({ field: "tipContrast", value: 1.25 });
+    expect(tipImageNumberChange("tipAdjustmentMidpoint", 90)).toEqual({ field: "tipAdjustmentMidpoint", value: 90 });
+    expect(precisionLevelChange(3)).toEqual({ field: "precisionLevel", value: 3 });
+    expect(precisionAutoChange(false)).toEqual({ field: "precisionAuto", value: false });
+  });
+
+  it("clamps brightness, contrast, midpoint and precision level like Rust", () => {
+    expect(clampToRange(-3, TIP_RANGE.brightness)).toBe(-1);
+    expect(clampToRange(0, TIP_RANGE.contrast)).toBe(0);
+    expect(clampToRange(999, TIP_RANGE.midpoint)).toBe(255);
+    expect(clampToRange(0, TIP_RANGE.precision)).toBe(1);
   });
 });

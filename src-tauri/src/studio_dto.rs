@@ -47,6 +47,7 @@ pub struct StudioSnapshotDto {
     pub tags: Vec<String>,
     pub tip: Option<TipDto>,
     pub spacing: SpacingDto,
+    pub precision: PrecisionDto,
     pub scatter: ScatterDto,
     /// One entry per `OptionKind::ALL`, in that order. Absent options have `present: false`. Values are the merged ones:
     /// the file with the unsaved edits applied.
@@ -109,6 +110,12 @@ pub enum TipShapeDto {
         scale: f32,
         image_width: Option<u32>,
         file_missing: bool,
+        /// Krita's brush attributes for the image. The engine does not apply them yet.
+        color_as_mask: bool,
+        brush_application: i32,
+        brightness: f32,
+        contrast: f32,
+        adjustment_midpoint: f32,
     },
 }
 
@@ -126,6 +133,14 @@ pub struct AutoPaintedDto {
     pub spikes: bool,
     pub density: bool,
     pub randomness: bool,
+}
+
+/// Krita `KisPrecisionOption`. Each value is `null` when the preset does not store it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrecisionDto {
+    pub level: Option<i32>,
+    pub auto: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -224,6 +239,7 @@ pub fn studio_snapshot(source: &StudioSource) -> StudioSnapshotDto {
         tags: split_tags(settings.laya_tags.as_deref()),
         tip: tip.map(|tip| tip_dto(tip, source)),
         spacing: spacing_dto(tip, source.loaded.spacing_pair),
+        precision: PrecisionDto { level: settings.precision_level, auto: settings.precision_auto },
         scatter: ScatterDto { axis_x: settings.scatter_axis_x, axis_y: settings.scatter_axis_y },
         options: OptionKind::ALL
             .iter()
@@ -273,12 +289,17 @@ fn tip_shape_dto(tip: &Tip, source: &StudioSource) -> TipShapeDto {
                 randomness: false,
             },
         },
-        TipShape::Predefined { brush_type, filename, scale } => TipShapeDto::Predefined {
+        TipShape::Predefined { brush_type, filename, scale, image } => TipShapeDto::Predefined {
             brush_type: brush_type.clone(),
             file_name: filename.clone(),
             scale: *scale,
             image_width: source.tip_image_width,
             file_missing: source.tip_file_missing,
+            color_as_mask: image.color_as_mask,
+            brush_application: image.brush_application,
+            brightness: image.brightness,
+            contrast: image.contrast,
+            adjustment_midpoint: image.adjustment_midpoint,
         },
     }
 }
@@ -418,6 +439,8 @@ mod tests {
             paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
+            precision_level: None,
+            precision_auto: None,
         }
     }
 
@@ -514,7 +537,7 @@ mod tests {
     #[test]
     fn missing_predefined_tip_file_is_flagged_and_warned() {
         let tip = Tip {
-            shape: TipShape::Predefined { brush_type: "img".to_string(), filename: "tip.gbr".to_string(), scale: 1.5 },
+            shape: TipShape::Predefined { brush_type: "img".to_string(), filename: "tip.gbr".to_string(), scale: 1.5, image: Default::default() },
             ..auto_tip()
         };
         let snapshot = snapshot_of(&plain_settings(Some(tip)));
@@ -528,7 +551,7 @@ mod tests {
     #[test]
     fn present_predefined_tip_reports_image_width_and_no_warning() {
         let tip = Tip {
-            shape: TipShape::Predefined { brush_type: "img".to_string(), filename: "tip.gbr".to_string(), scale: 1.0 },
+            shape: TipShape::Predefined { brush_type: "img".to_string(), filename: "tip.gbr".to_string(), scale: 1.0, image: Default::default() },
             ..auto_tip()
         };
         let settings = plain_settings(Some(tip));
@@ -664,7 +687,7 @@ mod tests {
     #[test]
     fn predefined_tip_dto_size_is_scale_times_image_width() {
         let mut settings = plain_settings(Some(Tip {
-            shape: TipShape::Predefined { brush_type: "png_brush".to_string(), filename: "tip.png".to_string(), scale: 0.5 },
+            shape: TipShape::Predefined { brush_type: "png_brush".to_string(), filename: "tip.png".to_string(), scale: 0.5, image: Default::default() },
             ..auto_tip()
         }));
         settings.texture = None;

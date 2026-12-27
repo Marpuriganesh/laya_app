@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn auto_tip_preview_refuses_a_predefined_tip() {
         let tip = Tip {
-            shape: TipShape::Predefined { brush_type: "png_brush".to_string(), filename: "tip.png".to_string(), scale: 1.0 },
+            shape: TipShape::Predefined { brush_type: "png_brush".to_string(), filename: "tip.png".to_string(), scale: 1.0, image: Default::default() },
             spacing: 0.1,
             auto_spacing: false,
             angle: 0.0,

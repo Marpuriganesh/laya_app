@@ -793,6 +793,8 @@ mod tests {
             paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
+            precision_level: None,
+            precision_auto: None,
         }
     }
 
@@ -813,7 +815,7 @@ mod tests {
     }
 
     fn image_tip(filename: &str, scale: f32) -> Tip {
-        Tip { shape: TipShape::Predefined { brush_type: "img".into(), filename: filename.into(), scale }, spacing: 0.1, auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0 }
+        Tip { shape: TipShape::Predefined { brush_type: "img".into(), filename: filename.into(), scale, image: Default::default() }, spacing: 0.1, auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0 }
     }
 
     fn curve_option(checked: bool, use_curve: bool, strength: f32, mode: u8, sensors: Vec<Sensor>) -> CurveOption {
@@ -1613,6 +1615,8 @@ mod painted_tests {
             paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
+            precision_level: None,
+            precision_auto: None,
         }
     }
 

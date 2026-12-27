@@ -24,6 +24,14 @@ pub const TIP_SPIKES_RANGE: (f32, f32) = (2.0, 20.0);
 pub const TIP_ANGLE_DEGREES_RANGE: (f32, f32) = (0.0, 360.0);
 /// Krita texture scale slider (`kis_texture_chooser.cpp`, 0 to 2). Zero would divide by zero in the engine.
 pub const TEXTURE_SCALE_RANGE: (f32, f32) = (0.01, 2.0);
+/// Krita `KisBrush` brightness of a predefined tip, -1 to 1. Krita's range is assumed to match the texture slider.
+pub const TIP_BRIGHTNESS_RANGE: (f32, f32) = (-1.0, 1.0);
+/// Krita `KisBrush` contrast of a predefined tip, 0 to 2. Assumed to match the texture slider.
+pub const TIP_CONTRAST_RANGE: (f32, f32) = (0.0, 2.0);
+/// Krita `adjustmentMidpoint` of a predefined tip, raw 0..255 like the cutoffs. Assumed, not checked against Krita.
+pub const TIP_MIDPOINT_RANGE: (f32, f32) = (0.0, 255.0);
+/// Krita `KisPrecisionOption` level. The app assumes 1 to 5, which the sample presets stay within.
+pub const PRECISION_LEVEL_RANGE: (i32, i32) = (1, 5);
 /// Krita texture brightness slider, -1 to 1.
 pub const TEXTURE_BRIGHTNESS_RANGE: (f32, f32) = (-1.0, 1.0);
 /// Krita texture contrast slider, 0 to 2.
@@ -118,6 +126,15 @@ pub enum StudioChange {
     TipSpikes { value: f32 },
     TipDensity { value: f32 },
     TipRandomness { value: f32 },
+    /// Predefined tip `ColorAsMask`.
+    TipColorAsMask { value: bool },
+    /// Predefined tip `brushApplication`: 0 alpha mask, 1 image stamp.
+    TipBrushApplication { value: i32 },
+    TipBrightness { value: f32 },
+    TipContrast { value: f32 },
+    TipAdjustmentMidpoint { value: f32 },
+    PrecisionLevel { value: i32 },
+    PrecisionAuto { value: bool },
     TextureEnabled { value: bool },
     TextureMode { value: u8 },
     TextureScale { value: f32 },
@@ -176,6 +193,11 @@ pub struct TipEdit {
     pub spikes: Option<f32>,
     pub density: Option<f32>,
     pub randomness: Option<f32>,
+    pub color_as_mask: Option<bool>,
+    pub brush_application: Option<i32>,
+    pub brightness: Option<f32>,
+    pub contrast: Option<f32>,
+    pub adjustment_midpoint: Option<f32>,
 }
 
 impl TipEdit {
@@ -229,6 +251,8 @@ pub struct PresetEdits {
     pub options: BTreeMap<&'static str, OptionEdit>,
     pub tip: TipEdit,
     pub texture: TextureEdit,
+    pub precision_level: Option<i32>,
+    pub precision_auto: Option<bool>,
 }
 
 impl PresetEdits {
@@ -263,6 +287,13 @@ impl PresetEdits {
             StudioChange::TipSpikes { value } => self.tip.spikes = Some(value),
             StudioChange::TipDensity { value } => self.tip.density = Some(value),
             StudioChange::TipRandomness { value } => self.tip.randomness = Some(value),
+            StudioChange::TipColorAsMask { value } => self.tip.color_as_mask = Some(value),
+            StudioChange::TipBrushApplication { value } => self.tip.brush_application = Some(value),
+            StudioChange::TipBrightness { value } => self.tip.brightness = Some(value),
+            StudioChange::TipContrast { value } => self.tip.contrast = Some(value),
+            StudioChange::TipAdjustmentMidpoint { value } => self.tip.adjustment_midpoint = Some(value),
+            StudioChange::PrecisionLevel { value } => self.precision_level = Some(value),
+            StudioChange::PrecisionAuto { value } => self.precision_auto = Some(value),
             StudioChange::TextureEnabled { value } => self.texture.enabled = Some(value),
             StudioChange::TextureMode { value } => self.texture.mode = Some(value),
             StudioChange::TextureScale { value } => self.texture.scale = Some(value),
@@ -386,6 +417,18 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         StudioChange::TipSpikes { value } => StudioChange::TipSpikes { value: clamp_finite(value, TIP_SPIKES_RANGE)? },
         StudioChange::TipDensity { value } => StudioChange::TipDensity { value: clamp_finite(value, UNIT_RANGE)? },
         StudioChange::TipRandomness { value } => StudioChange::TipRandomness { value: clamp_finite(value, UNIT_RANGE)? },
+        StudioChange::TipBrushApplication { value } => {
+            if !matches!(value, 0 | 1) {
+                return Err(format!("brush application {value} is not 0 (alpha mask) or 1 (image stamp)"));
+            }
+            StudioChange::TipBrushApplication { value }
+        }
+        StudioChange::TipBrightness { value } => StudioChange::TipBrightness { value: clamp_finite(value, TIP_BRIGHTNESS_RANGE)? },
+        StudioChange::TipContrast { value } => StudioChange::TipContrast { value: clamp_finite(value, TIP_CONTRAST_RANGE)? },
+        StudioChange::TipAdjustmentMidpoint { value } => {
+            StudioChange::TipAdjustmentMidpoint { value: clamp_finite(value, TIP_MIDPOINT_RANGE)? }
+        }
+        StudioChange::PrecisionLevel { value } => StudioChange::PrecisionLevel { value: value.clamp(PRECISION_LEVEL_RANGE.0, PRECISION_LEVEL_RANGE.1) },
         StudioChange::TextureMode { value } => {
             if value > MAX_TEXTURE_MODE {
                 return Err(format!("texture mode {value} is not one of 0 to {MAX_TEXTURE_MODE}"));
@@ -410,6 +453,8 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         StudioChange::TextureOffsetY { value } => StudioChange::TextureOffsetY { value: value.clamp(TEXTURE_OFFSET_RANGE.0, TEXTURE_OFFSET_RANGE.1) },
         // Flags need no clamp: any boolean is a valid value.
         flag @ (StudioChange::TipAntialias { .. }
+        | StudioChange::TipColorAsMask { .. }
+        | StudioChange::PrecisionAuto { .. }
         | StudioChange::TextureEnabled { .. }
         | StudioChange::TextureInvert { .. }
         | StudioChange::TextureAutoInvertOnErase { .. }
@@ -745,6 +790,19 @@ mod tests {
         assert_eq!(fade, StudioChange::TipFadeHorizontal { value: 0.25 });
         let antialias: StudioChange = serde_json::from_str(r#"{"field":"tipAntialias","value":false}"#).unwrap();
         assert_eq!(antialias, StudioChange::TipAntialias { value: false });
+    }
+
+    #[test]
+    fn image_tip_and_precision_changes_are_named_clamped_and_checked() {
+        let mask: StudioChange = serde_json::from_str(r#"{"field":"tipColorAsMask","value":true}"#).unwrap();
+        assert_eq!(mask, StudioChange::TipColorAsMask { value: true });
+        let level: StudioChange = serde_json::from_str(r#"{"field":"precisionLevel","value":3}"#).unwrap();
+        assert_eq!(level, StudioChange::PrecisionLevel { value: 3 });
+        assert_eq!(sanitize_change(StudioChange::PrecisionLevel { value: 9 }).unwrap(), StudioChange::PrecisionLevel { value: 5 });
+        assert_eq!(sanitize_change(StudioChange::PrecisionLevel { value: -2 }).unwrap(), StudioChange::PrecisionLevel { value: 1 });
+        assert!(sanitize_change(StudioChange::TipBrushApplication { value: 2 }).is_err());
+        assert_eq!(sanitize_change(StudioChange::TipBrightness { value: 3.0 }).unwrap(), StudioChange::TipBrightness { value: 1.0 });
+        assert!(sanitize_change(StudioChange::TipContrast { value: f32::NAN }).is_err());
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{is_known_sensor_id, CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape, KRITA_SENSOR_IDS};
+pub use settings::{is_known_sensor_id, CurveOption, CurvePoint, ImageTipAttributes, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape, KRITA_SENSOR_IDS};
 
 /// Why a `.kpp` could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]

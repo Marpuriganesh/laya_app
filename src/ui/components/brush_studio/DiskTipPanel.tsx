@@ -5,16 +5,21 @@ import { useState, type FC } from "react";
 import { useStudioImage } from "@/ui/hooks/useStudioSnapshot";
 import { useDiskDynamicsSnapshot } from "@/ui/hooks/useDiskDynamicsSnapshot";
 import { diskQuickSettings } from "@/engine/brush/disk_quick_settings";
-import { studioClient, type StudioQuickChange, type StudioSnapshot, type StudioTipDto } from "@/engine/brush/studio_client";
+import { studioClient, type StudioPrecisionDto, type StudioQuickChange, type StudioSnapshot, type StudioTipDto } from "@/engine/brush/studio_client";
 import {
+  TIP_APPLICATION_OPTIONS,
   TIP_MASK_OPTIONS,
   TIP_RANGE,
   TIP_SHAPE_OPTIONS,
   clampToRange,
   degreesFromRadians,
   paintedLabel,
+  precisionAutoChange,
+  precisionLevelChange,
   sizeChange,
   spacingChange,
+  tipFlagChange,
+  tipImageNumberChange,
   tipNumberChange,
   tipTextChange,
 } from "@/engine/brush/disk_tip";
@@ -198,7 +203,7 @@ const AutoTipFields: FC<{ tip: AutoTip; send: (change: StudioQuickChange) => voi
   );
 };
 
-/** Predefined tip: the image file (display only), its size, and the angle. */
+/** Predefined tip: the image file (display only), its size, the angle, and Krita's image attributes (not painted yet). */
 const PredefinedTipFields: FC<{ tip: PredefinedTip; send: (change: StudioQuickChange) => void }> = ({ tip, send }) => (
   <Section title="Image">
     <div className="flex flex-col gap-1 text-xs min-w-0">
@@ -233,6 +238,63 @@ const PredefinedTipFields: FC<{ tip: PredefinedTip; send: (change: StudioQuickCh
       suffix="°"
       onCommit={(value) => send(tipNumberChange("tipAngle", clampToRange(value, TIP_RANGE.angle)))}
     />
+    <CheckField
+      label={paintedLabel("Color as mask", false)}
+      checked={tip.colorAsMask}
+      onChange={(value) => send(tipFlagChange("tipColorAsMask", value))}
+    />
+    <ChoiceField
+      label={paintedLabel("Brush application", false)}
+      value={String(tip.brushApplication)}
+      options={TIP_APPLICATION_OPTIONS.map((option) => ({ ...option, painted: true }))}
+      onChange={(value) => send(tipImageNumberChange("tipBrushApplication", Number(value)))}
+    />
+    <NumberField
+      label={paintedLabel("Brightness", false)}
+      value={tip.brightness}
+      min={TIP_RANGE.brightness[0]}
+      max={TIP_RANGE.brightness[1]}
+      step={0.01}
+      onCommit={(value) => send(tipImageNumberChange("tipBrightness", clampToRange(value, TIP_RANGE.brightness)))}
+    />
+    <NumberField
+      label={paintedLabel("Contrast", false)}
+      value={tip.contrast}
+      min={TIP_RANGE.contrast[0]}
+      max={TIP_RANGE.contrast[1]}
+      step={0.01}
+      onCommit={(value) => send(tipImageNumberChange("tipContrast", clampToRange(value, TIP_RANGE.contrast)))}
+    />
+    <NumberField
+      label={paintedLabel("Adjustment midpoint", false)}
+      value={tip.adjustmentMidpoint}
+      min={TIP_RANGE.midpoint[0]}
+      max={TIP_RANGE.midpoint[1]}
+      step={1}
+      onCommit={(value) => send(tipImageNumberChange("tipAdjustmentMidpoint", clampToRange(value, TIP_RANGE.midpoint)))}
+    />
+  </Section>
+);
+
+/**
+ * Krita's precision level and its Auto switch (`KisPrecisionOption`). The engine does not apply them yet. A level the
+ * preset does not store has no box, so nothing is shown as if it were the file's value.
+ */
+const PrecisionFields: FC<{ precision: StudioPrecisionDto; send: (change: StudioQuickChange) => void }> = ({ precision, send }) => (
+  <Section title="Precision">
+    {precision.level === null ? (
+      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">This preset does not store a precision level.</p>
+    ) : (
+      <NumberField
+        label={paintedLabel("Precision level", false)}
+        value={precision.level}
+        min={TIP_RANGE.precision[0]}
+        max={TIP_RANGE.precision[1]}
+        step={1}
+        onCommit={(value) => send(precisionLevelChange(clampToRange(Math.round(value), TIP_RANGE.precision)))}
+      />
+    )}
+    <CheckField label={paintedLabel("Auto", false)} checked={precision.auto === true} onChange={(value) => send(precisionAutoChange(value))} />
   </Section>
 );
 
@@ -269,8 +331,9 @@ export const DiskTipPanel: FC<{
   presetId: string;
   tip: StudioTipDto | null;
   spacing: TipSpacing;
+  precision: StudioPrecisionDto;
   revision: number;
-}> = ({ presetId, tip, spacing, revision }) => {
+}> = ({ presetId, tip, spacing, precision, revision }) => {
   const send = (change: StudioQuickChange) => diskQuickSettings.enqueue(presetId, change);
   if (tip === null) {
     return <p className="text-xs text-zinc-500 dark:text-zinc-400">This brush has no tip. Krita stores a tip for paint brushes.</p>;
@@ -288,6 +351,7 @@ export const DiskTipPanel: FC<{
       </Section>
       {isAuto ? <AutoTipFields tip={tip} send={send} /> : <PredefinedTipFields tip={tip} send={send} />}
       <SpacingFields spacing={spacing} send={send} />
+      <PrecisionFields precision={precision} send={send} />
     </div>
   );
 };
@@ -298,5 +362,7 @@ export const DiskTipPage: FC<{ presetId: string }> = ({ presetId }) => {
   if (snapshot === null || snapshot.presetId !== presetId) {
     return <p className="text-xs text-zinc-500 dark:text-zinc-400">Loading brush tip…</p>;
   }
-  return <DiskTipPanel presetId={presetId} tip={snapshot.tip} spacing={snapshot.spacing} revision={snapshot.revision} />;
+  return (
+    <DiskTipPanel presetId={presetId} tip={snapshot.tip} spacing={snapshot.spacing} precision={snapshot.precision} revision={snapshot.revision} />
+  );
 };

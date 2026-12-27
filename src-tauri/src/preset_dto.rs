@@ -334,6 +334,8 @@ mod tests {
             paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
+            precision_level: None,
+            precision_auto: None,
         }
     }
 
@@ -459,7 +461,7 @@ mod tests {
     fn predefined_tip_uses_scale_times_width_as_round() {
         let mut settings = auto_settings("paintbrush", None);
         settings.tip = Some(Tip {
-            shape: TipShape::Predefined { brush_type: "img".into(), filename: "chalk.png".into(), scale: 0.5 },
+            shape: TipShape::Predefined { brush_type: "img".into(), filename: "chalk.png".into(), scale: 0.5, image: Default::default() },
             spacing: 0.2,
             auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         });
@@ -476,7 +478,7 @@ mod tests {
     fn missing_predefined_tip_falls_back_to_twenty_with_warning() {
         let mut settings = auto_settings("paintbrush", None);
         settings.tip = Some(Tip {
-            shape: TipShape::Predefined { brush_type: "img".into(), filename: "gone.gbr".into(), scale: 1.0 },
+            shape: TipShape::Predefined { brush_type: "img".into(), filename: "gone.gbr".into(), scale: 1.0, image: Default::default() },
             spacing: 0.1,
             auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         });

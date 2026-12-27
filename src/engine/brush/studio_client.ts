@@ -65,6 +65,16 @@ export type StudioTipShapeDto =
       scale: number;
       imageWidth: number | null;
       fileMissing: boolean;
+      /** Krita `ColorAsMask`. The engine does not apply it yet. */
+      colorAsMask: boolean;
+      /** Krita `brushApplication`: 0 alpha mask, 1 image stamp. Not applied yet. */
+      brushApplication: number;
+      /** Krita `brightness`, -1 to 1. Not applied yet. */
+      brightness: number;
+      /** Krita `contrast`, 0 to 2. Not applied yet. */
+      contrast: number;
+      /** Krita `adjustmentMidpoint`, 0 to 255. Not applied yet. */
+      adjustmentMidpoint: number;
     };
 
 /** The tip's angle and size (`diameter`, or `scale * image width`; `null` when the image width is unknown) and shape. */
@@ -118,8 +128,16 @@ export type StudioQuickChange =
   | { field: "textureScale" | "textureBrightness" | "textureContrast" | "textureNeutralPoint" | "textureCutoffLeft" | "textureCutoffRight"; value: number }
   | { field: "textureOffsetX" | "textureOffsetY"; value: number }
   | { field: "tipMaskId" | "tipShapeType"; value: string }
-  | { field: "tipAntialias"; value: boolean }
+  | { field: "tipAntialias" | "tipColorAsMask" | "precisionAuto"; value: boolean }
+  | { field: "tipBrushApplication" | "precisionLevel"; value: number }
+  | { field: "tipBrightness" | "tipContrast" | "tipAdjustmentMidpoint"; value: number }
   | { field: "tipRatio" | "tipFadeHorizontal" | "tipFadeVertical" | "tipAngle" | "tipSpikes" | "tipDensity" | "tipRandomness"; value: number };
+
+/** Krita `KisPrecisionOption`. Each value is `null` when the preset does not store it. */
+export interface StudioPrecisionDto {
+  level: number | null;
+  auto: boolean | null;
+}
 
 /** Unsaved values of one preset. `null` means the file's value is in use. */
 export interface StudioQuickEdits {
@@ -149,6 +167,7 @@ export interface StudioSnapshot {
   tags: string[];
   tip: StudioTipDto | null;
   spacing: { auto: boolean; fixed: number; autoCoeff: number };
+  precision: StudioPrecisionDto;
   scatter: { axisX: boolean; axisY: boolean };
   options: StudioOptionDto[];
   texture: StudioTextureDto | null;

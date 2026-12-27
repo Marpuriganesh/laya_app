@@ -162,7 +162,7 @@ mod tests {
         let mut document = KppDocument::parse(STUDIO_PEN).unwrap();
         let mut settings = document.settings().unwrap();
         settings.tip = Some(Tip {
-            shape: TipShape::Predefined { brush_type: "img".into(), filename: tip_file.into(), scale: 1.0 },
+            shape: TipShape::Predefined { brush_type: "img".into(), filename: tip_file.into(), scale: 1.0, image: Default::default() },
             spacing: 0.1,
             auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         });

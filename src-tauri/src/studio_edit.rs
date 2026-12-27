@@ -5,7 +5,7 @@ use crate::preset_apply::{option_mut, set_base_size};
 use crate::preset_commands::predefined_tip_width;
 use crate::preset_store;
 use crate::studio_session::{OptionEdit, PresetEdits, SensorEdit, SpacingEdit, TextureEdit, TipEdit};
-use sketch_core::brush::kpp::{is_known_sensor_id, CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
+use sketch_core::brush::kpp::{is_known_sensor_id, CurveOption, ImageTipAttributes, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
 use sketch_core::brush::preset_files;
 use sketch_core::brush::preset_load::LoadedBrush;
 use sketch_core::brush::BrushConfig;
@@ -40,7 +40,14 @@ pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, tip_width: O
         }
     }
     apply_tip(settings, &edits.tip)?;
-    apply_texture(settings, &edits.texture)
+    apply_texture(settings, &edits.texture)?;
+    if let Some(level) = edits.precision_level {
+        settings.precision_level = Some(level);
+    }
+    if let Some(auto) = edits.precision_auto {
+        settings.precision_auto = Some(auto);
+    }
+    Ok(())
 }
 
 /// Sets the edited tip fields. Angle, density and randomness are on the tip; the rest are auto-tip fields, which an
@@ -60,6 +67,14 @@ fn apply_tip(settings: &mut KppSettings, edit: &TipEdit) -> Result<(), String> {
     if auto_only && !matches!(tip.shape, TipShape::Auto { .. }) {
         return Err("this preset's tip is an image, so its auto tip settings cannot be saved".to_string());
     }
+    let image_only = edit.color_as_mask.is_some()
+        || edit.brush_application.is_some()
+        || edit.brightness.is_some()
+        || edit.contrast.is_some()
+        || edit.adjustment_midpoint.is_some();
+    if image_only && !matches!(tip.shape, TipShape::Predefined { .. }) {
+        return Err("this preset's tip is an auto tip, so its image tip settings cannot be saved".to_string());
+    }
     if let Some(angle) = edit.angle {
         tip.angle = angle;
     }
@@ -72,7 +87,29 @@ fn apply_tip(settings: &mut KppSettings, edit: &TipEdit) -> Result<(), String> {
     if let TipShape::Auto { ratio, hfade, vfade, mask_id, shape_type, antialias, spikes, .. } = &mut tip.shape {
         set_auto_tip_fields(edit, (ratio, hfade, vfade, mask_id, shape_type, antialias, spikes));
     }
+    if let TipShape::Predefined { image, .. } = &mut tip.shape {
+        set_image_tip_fields(edit, image);
+    }
     Ok(())
+}
+
+/// Copies the edited image-tip attributes onto a predefined tip. Field names follow `push_image_attributes` in the writer.
+fn set_image_tip_fields(edit: &TipEdit, image: &mut ImageTipAttributes) {
+    if let Some(value) = edit.color_as_mask {
+        image.color_as_mask = value;
+    }
+    if let Some(value) = edit.brush_application {
+        image.brush_application = value;
+    }
+    if let Some(value) = edit.brightness {
+        image.brightness = value;
+    }
+    if let Some(value) = edit.contrast {
+        image.contrast = value;
+    }
+    if let Some(value) = edit.adjustment_midpoint {
+        image.adjustment_midpoint = value;
+    }
 }
 
 /// Copies the edited auto-tip fields onto an auto tip. Field names follow `write_tip` in the kpp writer.
@@ -246,6 +283,8 @@ pub fn drop_unchanged(mut edits: PresetEdits, settings: &KppSettings, tip_width:
     edits.drop_empty_options();
     edits.tip = drop_unchanged_tip(edits.tip, settings.tip.as_ref());
     edits.texture = drop_unchanged_texture(edits.texture, settings.texture.as_ref());
+    edits.precision_level = unchanged(edits.precision_level, settings.precision_level, exact);
+    edits.precision_auto = unchanged(edits.precision_auto, settings.precision_auto, exact);
     edits
 }
 
@@ -270,7 +309,19 @@ fn drop_unchanged_tip(mut edit: TipEdit, file: Option<&Tip>) -> TipEdit {
         edit.fade_vertical = unchanged(edit.fade_vertical, Some(*vfade), near);
         edit.spikes = unchanged(edit.spikes, Some(*spikes), near);
     }
+    if let TipShape::Predefined { image, .. } = &file.shape {
+        drop_unchanged_image(&mut edit, image);
+    }
     edit
+}
+
+/// Clears each image-tip field that equals the file's value.
+fn drop_unchanged_image(edit: &mut TipEdit, image: &ImageTipAttributes) {
+    edit.color_as_mask = unchanged(edit.color_as_mask, Some(image.color_as_mask), exact);
+    edit.brush_application = unchanged(edit.brush_application, Some(image.brush_application), exact);
+    edit.brightness = unchanged(edit.brightness, Some(image.brightness), near);
+    edit.contrast = unchanged(edit.contrast, Some(image.contrast), near);
+    edit.adjustment_midpoint = unchanged(edit.adjustment_midpoint, Some(image.adjustment_midpoint), near);
 }
 
 /// Clears each texture field that equals the file's value. Without a file texture every edit is kept, so applying it fails.
@@ -472,12 +523,14 @@ mod tests {
             paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
+            precision_level: None,
+            precision_auto: None,
         }
     }
 
     fn predefined_tip(scale: f32) -> Tip {
         Tip {
-            shape: TipShape::Predefined { brush_type: "img".to_string(), filename: "tip.gbr".to_string(), scale },
+            shape: TipShape::Predefined { brush_type: "img".to_string(), filename: "tip.gbr".to_string(), scale, image: Default::default() },
             ..auto_tip(1.0, 0.1, false)
         }
     }
@@ -675,6 +728,8 @@ mod tests {
             ("use-curve", edits_from(vec![StudioChange::OptionUseCurve { kind: kind("Spacing"), value: true }])),
             ("curve-mode", edits_from(vec![StudioChange::OptionCurveMode { kind: kind("Texture/Strength"), value: 4 }])),
             ("sensors", edits_from(vec![StudioChange::OptionSensors { kind: kind("Rotation"), sensors: vec![sensor_edit("fuzzy", &[(0.0, 0.5), (1.0, 1.0)])] }])),
+            ("precision-level", edits_from(vec![StudioChange::PrecisionLevel { value: 3 }])),
+            ("precision-auto", edits_from(vec![StudioChange::PrecisionAuto { value: true }])),
         ];
         for (label, edits) in cases {
             let (expected, reopened) = save_and_reopen(&edits, &format!("studio_roundtrip_{label}"));
@@ -901,7 +956,7 @@ mod tests {
         let mut document = KppDocument::parse(AUTO_BRUSH).unwrap();
         let mut settings = document.settings().unwrap();
         settings.tip = Some(Tip {
-            shape: TipShape::Predefined { brush_type: "png_brush".into(), filename: "sketch_v2_oil_bristle.png".into(), scale: 0.5 },
+            shape: TipShape::Predefined { brush_type: "png_brush".into(), filename: "sketch_v2_oil_bristle.png".into(), scale: 0.5, image: Default::default() },
             spacing: 0.1,
             auto_spacing: false,
             angle: 0.0,
@@ -988,6 +1043,40 @@ mod tests {
                 ("spacing-auto", StudioChange::Spacing { value: 0.8, auto: true }),
             ],
         );
+    }
+
+    #[test]
+    fn every_predefined_image_attribute_survives_save_and_reopen() {
+        let brushes = brushes_with_bristle();
+        check_each_tip_change(
+            &predefined_fixture(),
+            brushes.path(),
+            vec![
+                ("color-as-mask", StudioChange::TipColorAsMask { value: true }),
+                ("brush-application", StudioChange::TipBrushApplication { value: 0 }),
+                ("brightness", StudioChange::TipBrightness { value: 0.4 }),
+                ("contrast", StudioChange::TipContrast { value: 0.5 }),
+                ("adjustment-midpoint", StudioChange::TipAdjustmentMidpoint { value: 60.0 }),
+            ],
+        );
+    }
+
+    #[test]
+    fn image_attributes_are_refused_on_an_auto_tip() {
+        let mut settings = settings_of(AUTO_BRUSH);
+        let edits = edits_from(vec![StudioChange::TipBrightness { value: 0.2 }]);
+        assert!(apply_edits(&mut settings, &edits, None).is_err());
+    }
+
+    #[test]
+    fn precision_equal_to_the_file_is_dropped() {
+        let mut file = settings_of(AUTO_BRUSH);
+        file.precision_level = Some(2);
+        file.precision_auto = Some(false);
+        let edits = edits_from(vec![StudioChange::PrecisionLevel { value: 2 }, StudioChange::PrecisionAuto { value: false }]);
+        let mut edits = drop_unchanged(edits, &file, None);
+        edits.drop_empty_options();
+        assert_eq!((edits.precision_level, edits.precision_auto), (None, None));
     }
 
     #[test]

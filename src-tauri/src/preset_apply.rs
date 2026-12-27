@@ -382,6 +382,8 @@ mod tests {
             paint_op_action: None,
             laya_smoothing: None,
             laya_tags: None,
+            precision_level: None,
+            precision_auto: None,
         }
     }
 
@@ -650,7 +652,7 @@ mod tests {
     #[test]
     fn predefined_tip_size_needs_a_known_width() {
         let mut settings = auto_settings(Some(Tip {
-            shape: TipShape::Predefined { brush_type: "img".into(), filename: "chalk.png".into(), scale: 0.5 },
+            shape: TipShape::Predefined { brush_type: "img".into(), filename: "chalk.png".into(), scale: 0.5, image: Default::default() },
             spacing: 0.2,
             auto_spacing: false, angle: 0.0, density: 1.0, randomness: 0.0,
         }));
