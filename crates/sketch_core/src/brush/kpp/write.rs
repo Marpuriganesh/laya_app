@@ -183,13 +183,23 @@ fn build_sensors(sensors: &[Sensor]) -> String {
         format!("<curve>{points}</curve>")
     };
     let inner = match sensors {
-        [only] => return format!("<!DOCTYPE params><params id=\"{}\">{}</params>", escape(&only.id), body(only)),
+        [only] => return format!("<!DOCTYPE params><params{}>{}</params>", sensor_attributes(only), body(only)),
         many => many
             .iter()
-            .map(|sensor| format!("<ChildSensor id=\"{}\">{}</ChildSensor>", escape(&sensor.id), body(sensor)))
+            .map(|sensor| format!("<ChildSensor{}>{}</ChildSensor>", sensor_attributes(sensor), body(sensor)))
             .collect::<String>(),
     };
     format!("<!DOCTYPE params><params id=\"sensorslist\">{inner}</params>")
+}
+
+/// The `id` attribute of a sensor element, plus Krita's `angleOffset` for a drawing-angle sensor.
+fn sensor_attributes(sensor: &Sensor) -> String {
+    let id = format!(" id=\"{}\"", escape(&sensor.id));
+    if sensor.id == "drawingangle" {
+        format!("{id} angleOffset=\"{}\"", sensor.angle_offset_deg)
+    } else {
+        id
+    }
 }
 
 fn write_texture(editor: &mut Editor, old: Option<&Texture>, new: &Texture) -> Result<(), KppError> {

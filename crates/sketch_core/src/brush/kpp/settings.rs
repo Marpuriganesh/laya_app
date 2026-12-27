@@ -174,6 +174,8 @@ pub struct Sensor {
     pub id: String,
     /// Control points in file order. Empty means linear.
     pub curve: Vec<CurvePoint>,
+    /// Krita `angleOffset` on a `drawingangle` sensor, in degrees. 0 for every other sensor.
+    pub angle_offset_deg: f32,
 }
 
 /// One Krita curve knot, `input,output,is_corner` in the file.

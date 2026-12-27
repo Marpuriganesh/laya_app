@@ -346,7 +346,7 @@ mod tests {
     }
 
     fn sensor(id: &str, curve: Vec<CurvePoint>) -> Sensor {
-        Sensor { id: id.into(), curve }
+        Sensor { id: id.into(), curve, angle_offset_deg: 0.0 }
     }
 
     #[test]

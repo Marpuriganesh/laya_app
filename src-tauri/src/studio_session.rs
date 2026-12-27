@@ -64,6 +64,7 @@ impl SensorEdit {
                 .iter()
                 .map(|point| CurvePoint { input: point.input, output: point.output, is_corner: point.is_corner })
                 .collect(),
+            angle_offset_deg: 0.0,
         }
     }
 }

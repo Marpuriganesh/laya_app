@@ -494,13 +494,18 @@ fn build_property(option: &CurveOption, name: &str, ignored: &mut Vec<String>) -
     let mut property = PropertyDynamicsConfig { mappings: Vec::new(), calculation_mode, ..Default::default() };
     for sensor in &option.sensors {
         match engine_sensor(&sensor.id) {
-            Ok(sensor_type) => property.mappings.push(SensorDynamicsMapping {
+            Ok(sensor_type) => {
+                if sensor_type == SensorType::StrokeDirection {
+                    property.drawing_angle_offset_deg = finite_or(sensor.angle_offset_deg, 0.0);
+                }
+                property.mappings.push(SensorDynamicsMapping {
                 sensor: sensor_type,
                 curve: DynamicsCurve::from_lut(curve_lut(&sensor.curve)),
                 min_output: 0.0,
                 max_output: 1.0,
                 enabled: true,
-            }),
+                });
+            }
             Err(reason) => ignored.push(format!("{name}: {reason}")),
         }
     }
@@ -796,7 +801,7 @@ mod tests {
     }
 
     fn sensor(id: &str, curve: Vec<CurvePoint>) -> Sensor {
-        Sensor { id: id.into(), curve }
+        Sensor { id: id.into(), curve, angle_offset_deg: 0.0 }
     }
 
     fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
@@ -1351,6 +1356,19 @@ mod tests {
         assert_close(dynamics.size.constant, 0.5);
         assert_close(dynamics.size.mappings[0].max_output, 1.0);
         assert_close(dynamics.size.mappings[1].max_output, 1.0);
+    }
+
+    #[test]
+    fn drawing_angle_rotation_keeps_the_file_angle_offset() {
+        // The flat ColPen preset: Rotation = drawingangle with angleOffset="90", strength 1.
+        let mut ignored = Vec::new();
+        let mut drawing = sensor("drawingangle", Vec::new());
+        drawing.angle_offset_deg = 90.0;
+        let settings = settings_with(vec![(OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![drawing]))]);
+        let (dynamics, _) = build_dynamics(&settings, false, &mut ignored);
+        assert_eq!(dynamics.angle.mappings[0].sensor, SensorType::StrokeDirection);
+        assert_eq!(dynamics.angle.drawing_angle_offset_deg, 90.0);
+        assert!(ignored.is_empty(), "{ignored:?}");
     }
 
     #[test]

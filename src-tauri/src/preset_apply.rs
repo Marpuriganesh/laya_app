@@ -203,7 +203,7 @@ fn apply_dynamics(
             sensor.id = sensor_id.to_string();
             sensor.curve = curve;
         }
-        None => option.sensors.push(Sensor { id: sensor_id.to_string(), curve }),
+        None => option.sensors.push(Sensor { id: sensor_id.to_string(), curve, angle_offset_deg: 0.0 }),
     }
     Ok(())
 }
@@ -226,7 +226,7 @@ fn default_option() -> CurveOption {
         use_curve: false,
         strength: 1.0,
         mode: 0,
-        sensors: vec![Sensor { id: DEFAULT_SENSOR_ID.to_string(), curve: Vec::new() }],
+        sensors: vec![Sensor { id: DEFAULT_SENSOR_ID.to_string(), curve: Vec::new(), angle_offset_deg: 0.0 }],
     }
 }
 
@@ -556,7 +556,7 @@ mod tests {
             let after = settings_of(presets.path(), &id);
             let option = after.option(OptionKind::Size).unwrap();
             assert!(option.checked && option.use_curve, "{id}");
-            assert_eq!(option.sensors[0], Sensor { id: "xtilt".into(), curve: vec![CurvePoint::new(0.0, 0.2), CurvePoint::new(0.5, 0.8), CurvePoint::new(1.0, 1.0)] }, "{id}");
+            assert_eq!(option.sensors[0], Sensor { id: "xtilt".into(), curve: vec![CurvePoint::new(0.0, 0.2), CurvePoint::new(0.5, 0.8), CurvePoint::new(1.0, 1.0)], angle_offset_deg: 0.0 }, "{id}");
             assert_eq!(current_dto(presets.path(), &id).engine_parameters.size_dynamics, incoming.engine_parameters.size_dynamics, "{id}");
         }
     }
@@ -572,8 +572,8 @@ mod tests {
                 strength: 1.0,
                 mode: 0,
                 sensors: vec![
-                    Sensor { id: "pressure".into(), curve: vec![CurvePoint::new(0.0, 0.1), CurvePoint::new(1.0, 1.0)] },
-                    Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.5), CurvePoint::new(1.0, 0.5)] },
+                    Sensor { id: "pressure".into(), curve: vec![CurvePoint::new(0.0, 0.1), CurvePoint::new(1.0, 1.0)], angle_offset_deg: 0.0 },
+                    Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.5), CurvePoint::new(1.0, 0.5)], angle_offset_deg: 0.0 },
                 ],
             },
         )];
@@ -581,8 +581,8 @@ mod tests {
         incoming.engine_parameters.size_dynamics = Some(dynamics("random", &[(0.0, 0.0), (1.0, 1.0)]));
         let edited = apply_dto(&settings, &incoming, None).unwrap();
         let option = edited.option(OptionKind::Size).unwrap();
-        assert_eq!(option.sensors[0], Sensor { id: "fuzzy".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] });
-        assert_eq!(option.sensors[1], Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.5), CurvePoint::new(1.0, 0.5)] });
+        assert_eq!(option.sensors[0], Sensor { id: "fuzzy".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)], angle_offset_deg: 0.0 });
+        assert_eq!(option.sensors[1], Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.5), CurvePoint::new(1.0, 0.5)], angle_offset_deg: 0.0 });
     }
 
     #[test]
@@ -594,7 +594,7 @@ mod tests {
         let option = edited.option(OptionKind::Opacity).unwrap();
         assert!(option.checked && option.use_curve);
         assert_eq!(option.strength, 1.0);
-        assert_eq!(option.sensors, vec![Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] }]);
+        assert_eq!(option.sensors, vec![Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)], angle_offset_deg: 0.0 }]);
     }
 
     #[test]

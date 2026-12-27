@@ -84,8 +84,8 @@ fn every_edit_survives_a_reload_and_keeps_unknown_data() {
     let size = &mut settings.options[0].1;
     size.mode = 2;
     size.sensors = vec![
-        Sensor { id: "pressure".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 0.5)] },
-        Sensor { id: "fuzzy".into(), curve: Vec::new() },
+        Sensor { id: "pressure".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 0.5)], angle_offset_deg: 0.0 },
+        Sensor { id: "fuzzy".into(), curve: Vec::new(), angle_offset_deg: 0.0 },
     ];
     settings.laya_smoothing = Some("{\"windowMs\":100}".into());
     settings.laya_tags = Some("Inking,]]>odd".into());
@@ -254,7 +254,7 @@ fn round_trip(bytes: &[u8]) -> Result<(), String> {
     }
     for (_, option) in &mut settings.options {
         option.strength = 0.5;
-        option.sensors.push(Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] });
+        option.sensors.push(Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)], angle_offset_deg: 0.0 });
     }
     document.apply(&settings).map_err(|error| error.to_string())?;
     let reloaded = KppDocument::parse(&document.to_bytes()).map_err(|error| error.to_string())?;
@@ -265,6 +265,21 @@ fn round_trip(bytes: &[u8]) -> Result<(), String> {
 }
 
 #[test]
+fn drawing_angle_offset_survives_parse_write_parse() {
+    // Krita stores angleOffset on the drawingangle sensor element. Writing it back must keep it.
+    let mut document = load();
+    let mut settings = document.settings().unwrap();
+    let rotation = &mut settings.options[0].1;
+    rotation.sensors = vec![Sensor { id: "drawingangle".into(), curve: Vec::new(), angle_offset_deg: 90.0 }];
+    document.apply(&settings).unwrap();
+    assert!(document.xml().contains("angleOffset=\"90\""), "{}", document.xml());
+    let reloaded = KppDocument::parse(&document.to_bytes()).unwrap();
+    let sensors = &reloaded.settings().unwrap().options[0].1.sensors;
+    assert_eq!(sensors[0].id, "drawingangle");
+    assert_eq!(sensors[0].angle_offset_deg, 90.0);
+}
+
+#[test]
 fn corner_flag_survives_parse_write_parse() {
     let mut document = load();
     let mut settings = document.settings().unwrap();
@@ -272,6 +287,7 @@ fn corner_flag_survives_parse_write_parse() {
     size.sensors = vec![Sensor {
         id: "pressure".into(),
         curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::corner(0.5, 0.2), CurvePoint::new(1.0, 1.0)],
+        angle_offset_deg: 0.0,
     }];
     document.apply(&settings).unwrap();
     assert!(document.xml().contains("0,0,0;0.5,0.2,1;1,1,0;"), "{}", document.xml());

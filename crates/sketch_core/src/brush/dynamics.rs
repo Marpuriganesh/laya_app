@@ -271,11 +271,14 @@ pub struct PropertyDynamicsConfig {
     /// Krita curve strength (`KisCurveOption::computeValueComponents`, KisCurveOption.cpp:156).
     /// It multiplies the whole sensor result. Default 1.
     pub constant: f32,
+    /// Krita drawing-angle sensor `angleOffset` in degrees (`KisDynamicSensorDrawingAngle`, m_angleOffset).
+    /// Only the rotation option reads it, through `absolute_rotation_value`. Default 0.
+    pub drawing_angle_offset_deg: f32,
 }
 
 impl Default for PropertyDynamicsConfig {
     fn default() -> Self {
-        Self { mappings: Vec::new(), calculation_mode: DynamicsCalculationMode::Multiply, constant: 1.0 }
+        Self { mappings: Vec::new(), calculation_mode: DynamicsCalculationMode::Multiply, constant: 1.0, drawing_angle_offset_deg: 0.0 }
     }
 }
 
@@ -317,6 +320,7 @@ impl PropertyDynamicsConfig {
         self.mappings.clear();
         self.calculation_mode = DynamicsCalculationMode::Multiply;
         self.constant = 1.0;
+        self.drawing_angle_offset_deg = 0.0;
     }
 
     /// Evaluates the enabled mappings for one dab. Scaling sensors combine by `calculation_mode`.
@@ -331,8 +335,24 @@ impl PropertyDynamicsConfig {
         fuzzy: FuzzyDab,
         stream: FuzzyStream,
     ) -> DynamicsParts {
+        self.parts_skipping(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream, false)
+    }
+
+    /// `parts` with an option to skip the drawing-angle mappings. The rotation option passes `skip_drawing_angle`
+    /// because Krita treats the drawing angle there as an absolute offset, not a scaling part.
+    fn parts_skipping(
+        &self,
+        event: &StrokeEvent,
+        velocity_px_sec: f32,
+        distance_px: f32,
+        stroke_direction_rad: f32,
+        initial_stroke_direction_rad: f32,
+        fuzzy: FuzzyDab,
+        stream: FuzzyStream,
+        skip_drawing_angle: bool,
+    ) -> DynamicsParts {
         let mut parts = DynamicsParts { scaling: 1.0, has_scaling: false, additive: 0.0, has_additive: false };
-        for m in self.mappings.iter().filter(|m| m.enabled) {
+        for m in self.mappings.iter().filter(|m| m.enabled && !(skip_drawing_angle && m.sensor == SensorType::StrokeDirection)) {
             let value = m.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream);
             if m.sensor.is_additive() {
                 parts.additive += value;
@@ -398,12 +418,24 @@ impl PropertyDynamicsConfig {
         if !self.is_active() {
             return 0.0;
         }
-        let parts = self.parts(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream);
+        let parts = self.parts_skipping(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, stream, true);
         let scaling_part = if parts.has_scaling { -(2.0 * parts.scaling - 1.0) } else { 0.0 };
         let additive_part = if parts.has_additive { parts.additive } else { 0.0 };
-        let raw = self.constant * (scaling_part + additive_part);
+        // Krita: 2 * offset + constant * (scaling + additive). The absolute offset is not multiplied by the strength.
+        let offset = self.absolute_rotation_value(stroke_direction_rad).unwrap_or(0.0);
+        let raw = 2.0 * offset + self.constant * (scaling_part + additive_part);
         let wrapped = wrap_unit_range(raw);
         (1.0 - wrapped) * 0.5
+    }
+
+    /// Krita `KisDynamicSensorDrawingAngle::value`: `v = 0.5 + angle / 2pi + angleOffset / 360`, wrapped to `[0, 1)`,
+    /// then the sensor curve. `angle` is the stroke direction, atan2(dy, dx) with y down. Returns `None` when no
+    /// drawing-angle mapping is enabled. A non-finite angle counts as 0.
+    fn absolute_rotation_value(&self, stroke_direction_rad: f32) -> Option<f32> {
+        let mapping = self.mappings.iter().find(|m| m.enabled && m.sensor == SensorType::StrokeDirection)?;
+        let angle = if stroke_direction_rad.is_finite() { stroke_direction_rad } else { 0.0 };
+        let value = (0.5 + angle / TAU + self.drawing_angle_offset_deg / 360.0).rem_euclid(1.0);
+        Some(mapping.curve.sample(value))
     }
 }
 
@@ -744,6 +776,51 @@ mod tests {
         let raw = dab.per_dab(FuzzyStream::Rotation);
         let got = additive.evaluate_rotation_turns(&event, 0.0, 0.0, 0.0, 0.0, dab, FuzzyStream::Rotation);
         assert!((got - (1.0 - raw) * 0.5).abs() < 1e-6, "{got} vs raw {raw}");
+    }
+
+    /// On-screen tip angle in degrees, mod 360, for a drawing-angle rotation with `offset_deg` and strength `constant`.
+    /// `stroke_deg` is the stroke direction as atan2(dy, dx) with y down, the engine's convention.
+    fn drawing_angle_tip_deg(stroke_deg: f32, offset_deg: f32, constant: f32) -> f32 {
+        let mut prop = fuzzy_prop(SensorType::StrokeDirection, constant);
+        prop.drawing_angle_offset_deg = offset_deg;
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        let turns = prop.evaluate_rotation_turns(&event, 0.0, 0.0, stroke_deg.to_radians(), 0.0, fuzzy_at(0), FuzzyStream::Rotation);
+        (turns * 360.0).rem_euclid(360.0)
+    }
+
+    #[test]
+    fn drawing_angle_offset_90_gives_krita_tip_angle() {
+        // Krita: v = 0.5 + stroke / 360 + 90 / 360, rotation = -(stroke + 90) degrees (y down, mod 360).
+        // Expected on-screen tip angle for strokes 0, 45, 90, 135, 180 and 270 (-90 from atan2).
+        let cases = [(0.0, 270.0), (45.0, 225.0), (90.0, 180.0), (135.0, 135.0), (180.0, 90.0), (-90.0, 0.0)];
+        for (stroke, expected) in cases {
+            let got = drawing_angle_tip_deg(stroke, 90.0, 1.0);
+            let diff = (got - expected).abs().min(360.0 - (got - expected).abs());
+            assert!(diff < 1e-3, "stroke {stroke}: got {got}, expected {expected}");
+        }
+    }
+
+    #[test]
+    fn drawing_angle_offset_is_not_multiplied_by_strength() {
+        // The absolute offset is outside `constant`, so strength 0.5 still gives the -(0 + 90) = 270 degree tip.
+        let got = drawing_angle_tip_deg(0.0, 90.0, 0.5);
+        assert!((got - 270.0).abs() < 1e-3, "{got}");
+    }
+
+    #[test]
+    fn drawing_angle_without_offset_is_minus_stroke() {
+        // Offset 0: the tip is at -stroke (mod 360). Stroke 90 (down) gives 270.
+        let got = drawing_angle_tip_deg(90.0, 0.0, 1.0);
+        assert!((got - 270.0).abs() < 1e-3, "{got}");
+        assert!(drawing_angle_tip_deg(f32::NAN, 0.0, 1.0).is_finite());
+    }
+
+    #[test]
+    fn rotation_without_mappings_is_zero() {
+        // No rotation sensor: the engine keeps the static tip angle.
+        let event = StrokeEvent::new(0.0, 0.0, 0.5, 0.0);
+        let turns = PropertyDynamicsConfig::default().evaluate_rotation_turns(&event, 0.0, 0.0, 1.0, 0.0, fuzzy_at(0), FuzzyStream::Rotation);
+        assert_eq!(turns, 0.0);
     }
 
     #[test]

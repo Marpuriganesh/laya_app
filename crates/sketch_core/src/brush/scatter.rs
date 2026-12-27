@@ -118,7 +118,7 @@ mod tests {
     fn pressure_curve(mode: DynamicsCalculationMode) -> PropertyDynamicsConfig {
         // A linear pressure mapping, as a Krita curve with a straight line gives.
         let mapping = SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 1.0);
-        PropertyDynamicsConfig { mappings: vec![mapping], calculation_mode: mode, constant: 1.0 }
+        PropertyDynamicsConfig { mappings: vec![mapping], calculation_mode: mode, constant: 1.0, drawing_angle_offset_deg: 0.0 }
     }
 
     #[test]

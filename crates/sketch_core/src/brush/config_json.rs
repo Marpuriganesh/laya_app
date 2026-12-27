@@ -251,6 +251,8 @@ fn property_from_json(value: &Value) -> Result<PropertyDynamicsConfig, String> {
         mappings: mappings.iter().map(mapping_from_json).collect::<Result<_, _>>()?,
         calculation_mode,
         constant: num(map, "constant")?,
+        // The JSON form does not carry the drawing-angle offset yet, so it is 0 here.
+        drawing_angle_offset_deg: 0.0,
     })
 }
 

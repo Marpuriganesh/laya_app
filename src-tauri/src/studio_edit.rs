@@ -66,7 +66,13 @@ fn apply_option(settings: &mut KppSettings, kind: OptionKind, edit: &OptionEdit)
 /// Unknown ids are kept as they are, because the app cannot tell what they mean and must not drop them.
 pub fn merge_sensors(requested: &[SensorEdit], existing: &[Sensor]) -> Vec<Sensor> {
     let unknown = existing.iter().filter(|sensor| !is_known_sensor_id(&sensor.id)).cloned();
-    requested.iter().map(SensorEdit::to_sensor).chain(unknown).collect()
+    // The Studio edits only curves, so a drawing-angle sensor keeps the file's `angleOffset`.
+    let kept = requested.iter().map(|edit| {
+        let mut sensor = edit.to_sensor();
+        sensor.angle_offset_deg = existing.iter().find(|old| old.id == sensor.id).map_or(0.0, |old| old.angle_offset_deg);
+        sensor
+    });
+    kept.chain(unknown).collect()
 }
 
 /// Size lives in the tip: `diameter` for auto tips, `scale * width` for predefined tips.
@@ -378,25 +384,25 @@ mod tests {
         let rotation = settings.option(OptionKind::Rotation).unwrap();
         assert!(rotation.checked && rotation.use_curve);
         assert_eq!((rotation.strength, rotation.mode), (0.4, 3));
-        assert_eq!(rotation.sensors, vec![Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] }]);
+        assert_eq!(rotation.sensors, vec![Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)], angle_offset_deg: 0.0 }]);
         assert_eq!((settings.scatter_axis_x, settings.scatter_axis_y), (true, false));
     }
 
     #[test]
     fn sensor_list_replaces_known_sensors_and_keeps_unknown_ids_from_the_file() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
-        let unknown = Sensor { id: "hovering".into(), curve: vec![CurvePoint::corner(0.2, 0.3)] };
-        settings.options = vec![(OptionKind::Size, CurveOption { checked: true, use_curve: true, strength: 1.0, mode: 0, sensors: vec![Sensor { id: "pressure".into(), curve: Vec::new() }, unknown.clone()] })];
+        let unknown = Sensor { id: "hovering".into(), curve: vec![CurvePoint::corner(0.2, 0.3)], angle_offset_deg: 0.0 };
+        settings.options = vec![(OptionKind::Size, CurveOption { checked: true, use_curve: true, strength: 1.0, mode: 0, sensors: vec![Sensor { id: "pressure".into(), curve: Vec::new(), angle_offset_deg: 0.0 }, unknown.clone()] })];
         let edits = edits_from(vec![StudioChange::OptionSensors { kind: kind("Size"), sensors: vec![sensor_edit("speed", &[])] }]);
         apply_edits(&mut settings, &edits, None).unwrap();
         let sensors = &settings.option(OptionKind::Size).unwrap().sensors;
-        assert_eq!(sensors, &vec![Sensor { id: "speed".into(), curve: Vec::new() }, unknown]);
+        assert_eq!(sensors, &vec![Sensor { id: "speed".into(), curve: Vec::new(), angle_offset_deg: 0.0 }, unknown]);
     }
 
     #[test]
     fn drop_unchanged_removes_edits_that_equal_the_file() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
-        settings.options = vec![(OptionKind::Rotation, CurveOption { checked: true, use_curve: false, strength: 0.5, mode: 0, sensors: vec![Sensor { id: "speed".into(), curve: Vec::new() }] })];
+        settings.options = vec![(OptionKind::Rotation, CurveOption { checked: true, use_curve: false, strength: 0.5, mode: 0, sensors: vec![Sensor { id: "speed".into(), curve: Vec::new(), angle_offset_deg: 0.0 }] })];
         let edits = edits_from(vec![
             StudioChange::Size { value: 12.0 },
             StudioChange::Spacing { value: 0.1, auto: false },

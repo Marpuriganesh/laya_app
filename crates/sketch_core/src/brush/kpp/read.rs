@@ -147,6 +147,7 @@ fn read_sensors(text: &str) -> Vec<Sensor> {
             Some(Sensor {
                 id: node.attribute("id")?.to_string(),
                 curve: curve.and_then(|child| child.text()).map(read_curve).unwrap_or_default(),
+                angle_offset_deg: node.attribute("angleOffset").and_then(parse_number).unwrap_or(0.0),
             })
         })
         .collect()
