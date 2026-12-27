@@ -1291,6 +1291,7 @@ fn studio_sensor_id(sensor: SensorType) -> Option<&'static str> {
         SensorType::Velocity => Some("velocity"),
         SensorType::Distance => Some("distance"),
         SensorType::StrokeDirection => Some("stroke_direction"),
+        SensorType::XTilt | SensorType::YTilt => None,
         SensorType::Random | SensorType::InitialStrokeDirection | SensorType::Fuzzy | SensorType::FuzzyStroke => None,
     }
 }

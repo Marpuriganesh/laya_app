@@ -479,6 +479,8 @@ fn engine_sensor(sensor_id: &str) -> Result<SensorType, String> {
         "pressure" => Ok(SensorType::Pressure),
         "declination" => Ok(SensorType::TiltElevation),
         "ascension" => Ok(SensorType::TiltAzimuth),
+        "xtilt" => Ok(SensorType::XTilt),
+        "ytilt" => Ok(SensorType::YTilt),
         "speed" => Ok(SensorType::Velocity),
         "drawingangle" => Ok(SensorType::StrokeDirection),
         "distance" => Ok(SensorType::Distance),
@@ -1185,14 +1187,14 @@ mod tests {
         let mut settings = plain_settings("paintbrush", Some(auto_tip(10.0, 1.0, 1.0, 1.0, 0.1, 0.0)));
         settings.options = vec![
             (OptionKind::Size, curve_option(true, true, 1.0, 4, vec![sensor("pressure", Vec::new())])),
-            (OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("xtilt", Vec::new()), sensor("fuzzy", Vec::new())])),
+            (OptionKind::Rotation, curve_option(true, true, 1.0, 0, vec![sensor("perspective", Vec::new()), sensor("fuzzy", Vec::new())])),
         ];
         let loaded = load(&settings);
         assert!(!loaded.config.dynamics.size.is_active());
-        // The xtilt sensor is refused, the fuzzy sensor is kept, so the rotation is active with one mapping.
+        // The perspective sensor is refused, the fuzzy sensor is kept, so the rotation is active with one mapping.
         assert_eq!(loaded.config.dynamics.angle.mappings.len(), 1);
         assert!(loaded.ignored.iter().any(|line| line.contains("combine mode 4")), "{:?}", loaded.ignored);
-        assert!(loaded.ignored.iter().any(|line| line.contains("xtilt")), "{:?}", loaded.ignored);
+        assert!(loaded.ignored.iter().any(|line| line.contains("perspective")), "{:?}", loaded.ignored);
         assert!(!loaded.ignored.iter().any(|line| line.contains("fuzzy")), "{:?}", loaded.ignored);
     }
 

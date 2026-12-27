@@ -30,10 +30,12 @@ const TEXTURE_BLEND_MODES: [TextureBlendMode; 9] = [
     TextureBlendMode::Parallel,
 ];
 
-const SENSOR_NAMES: [(SensorType, &str); 10] = [
+const SENSOR_NAMES: [(SensorType, &str); 12] = [
     (SensorType::Pressure, "pressure"),
     (SensorType::TiltElevation, "tilt_elevation"),
     (SensorType::TiltAzimuth, "tilt_azimuth"),
+    (SensorType::XTilt, "x_tilt"),
+    (SensorType::YTilt, "y_tilt"),
     (SensorType::Velocity, "velocity"),
     (SensorType::Distance, "distance"),
     (SensorType::Random, "random"),

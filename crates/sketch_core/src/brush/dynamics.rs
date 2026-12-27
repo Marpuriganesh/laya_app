@@ -1,6 +1,6 @@
 use super::fuzzy::{FuzzyDab, FuzzyStream};
 use crate::stroke::StrokeEvent;
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Krita default `maxAllowedSpeedValue` (30 px/ms) in window points per second.
 pub const KRITA_MAX_SPEED_PX_PER_SEC: f32 = 30_000.0;
@@ -12,8 +12,12 @@ pub enum SensorType {
     Pressure,
     /// Stylus tilt elevation angle relative to the surface (0.0 = flat, 1.0 = perpendicular).
     TiltElevation,
-    /// Stylus tilt azimuth direction around the compass (0.0 to 1.0 representing 0 to 360 deg).
+    /// Krita tilt direction (`ascension`). Additive, like Krita's `KisDynamicSensorTiltDirection::isAdditive`.
     TiltAzimuth,
+    /// Krita `xtilt`: `1 - |xTilt| / 60`, in [0, 1].
+    XTilt,
+    /// Krita `ytilt`: `1 - |yTilt| / 60`, in [0, 1].
+    YTilt,
     /// Instantaneous stroke velocity in pixels per second.
     Velocity,
     /// Continuous distance traveled along the stroke trajectory.
@@ -36,6 +40,8 @@ impl SensorType {
             "pressure" => Self::Pressure,
             "tiltelevation" | "tilt_elevation" | "tilt-elevation" | "elevation" => Self::TiltElevation,
             "tiltazimuth" | "tilt_azimuth" | "tilt-azimuth" | "azimuth" => Self::TiltAzimuth,
+            "xtilt" | "x_tilt" | "tilt_x" => Self::XTilt,
+            "ytilt" | "y_tilt" | "tilt_y" => Self::YTilt,
             "velocity" | "speed" => Self::Velocity,
             "distance" | "length" => Self::Distance,
             "random" | "jitter" => Self::Random,
@@ -47,10 +53,10 @@ impl SensorType {
         }
     }
 
-    /// Krita additive sensors (`KisDynamicSensorFuzzyBase::isAdditive`) are summed into one
-    /// additive part. Scaling sensors are multiplied (or combined by mode) into one scaling part.
+    /// Krita additive sensors (`KisDynamicSensorFuzzyBase::isAdditive`, `KisDynamicSensorTiltDirection::isAdditive`)
+    /// are summed into one additive part. Scaling sensors are multiplied (or combined by mode) into one scaling part.
     pub fn is_additive(&self) -> bool {
-        matches!(self, Self::Fuzzy | Self::FuzzyStroke)
+        matches!(self, Self::Fuzzy | Self::FuzzyStroke | Self::TiltAzimuth)
     }
 }
 
@@ -150,7 +156,7 @@ impl SensorDynamicsMapping {
         stream: FuzzyStream,
     ) -> f32 {
         if self.sensor.is_additive() {
-            return self.evaluate_additive(fuzzy, stream);
+            return self.evaluate_additive(event, fuzzy, stream);
         }
         if !self.enabled {
             return self.max_output;
@@ -162,10 +168,8 @@ impl SensorDynamicsMapping {
                 // event.tilt_elevation() returns [0, pi/2]
                 (event.tilt_elevation() / FRAC_PI_2).clamp(0.0, 1.0)
             }
-            SensorType::TiltAzimuth => {
-                // event.tilt_azimuth() returns [-pi, pi] -> map to [0.0, 1.0]
-                ((event.tilt_azimuth() + PI) / TAU).clamp(0.0, 1.0)
-            }
+            SensorType::XTilt => event.x_tilt_sensor().clamp(0.0, 1.0),
+            SensorType::YTilt => event.y_tilt_sensor().clamp(0.0, 1.0),
             SensorType::Velocity => {
                 // Krita: speed / maxAllowedSpeedValue, clamped to 1. The default max is 30 px/ms (kis_painting_information_builder.cpp:49,
                 // :137), which is 30000 px/s in our units.
@@ -189,26 +193,33 @@ impl SensorDynamicsMapping {
                 };
                 norm.clamp(0.0, 1.0)
             }
-            SensorType::Fuzzy | SensorType::FuzzyStroke => unreachable!("additive sensors return above"),
+            SensorType::Fuzzy | SensorType::FuzzyStroke | SensorType::TiltAzimuth => unreachable!("additive sensors return above"),
         };
 
         let response = self.curve.sample(raw_sensor);
         self.min_output + response * (self.max_output - self.min_output)
     }
 
-    /// Krita fuzzy path: the random value in `[-1, 1]` goes through the curve on `[0, 1]`
+    /// Krita additive path: the sensor value in `[-1, 1]` goes through the curve on `[0, 1]`
     /// (`additiveToScaling` then the curve then `scalingToAdditive`, KisDynamicSensor.cpp:39-46).
     /// A disabled sensor returns 0, which adds nothing.
-    fn evaluate_additive(&self, fuzzy: FuzzyDab, stream: FuzzyStream) -> f32 {
+    fn evaluate_additive(&self, event: &StrokeEvent, fuzzy: FuzzyDab, stream: FuzzyStream) -> f32 {
         if !self.enabled {
             return 0.0;
         }
-        let random = match self.sensor {
+        let scaled = match self.sensor {
+            SensorType::TiltAzimuth => (event.tilt_azimuth() / TAU + 0.5).clamp(0.0, 1.0),
+            _ => 0.5 * (1.0 + self.additive_random(fuzzy, stream)),
+        };
+        2.0 * self.curve.sample(scaled) - 1.0
+    }
+
+    /// The fuzzy value in `[-1, 1]` for a fuzzy sensor (per dab or per stroke).
+    fn additive_random(&self, fuzzy: FuzzyDab, stream: FuzzyStream) -> f32 {
+        match self.sensor {
             SensorType::FuzzyStroke => fuzzy.per_stroke(stream),
             _ => fuzzy.per_dab(stream),
-        };
-        let scaled = 0.5 * (1.0 + random);
-        2.0 * self.curve.sample(scaled) - 1.0
+        }
     }
 }
 
@@ -511,6 +522,7 @@ impl BrushDynamicsConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::PI;
     use super::*;
     use crate::brush::fuzzy::{FuzzyDab, FuzzyStream};
 
@@ -556,6 +568,28 @@ mod tests {
         // Half max velocity (15000 / 30000 = 0.5)
         let out = mapping.evaluate(&event, 15000.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
         assert!((out - 0.6).abs() < 0.05);
+    }
+
+    #[test]
+    fn xtilt_and_ytilt_sensors_are_krita_one_minus_deg_over_sixty() {
+        // NSEvent tilt_x = 0.5 is 30 degrees: xtilt = 1 - 30/60 = 0.5. tilt_y = 0 leaves ytilt at 1.
+        let event = StrokeEvent::with_tilt(0.0, 0.0, 1.0, 0.0, 0.5, 0.0);
+        let x = SensorDynamicsMapping::new(SensorType::XTilt, 0.0, 1.0);
+        let y = SensorDynamicsMapping::new(SensorType::YTilt, 0.0, 1.0);
+        let fuzzy = FuzzyDab::new(0, 0);
+        assert!((x.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Size) - 0.5).abs() < 1e-5);
+        assert!((y.evaluate(&event, 0.0, 0.0, 0.0, 0.0, fuzzy, FuzzyStream::Size) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn tilt_direction_is_additive_like_krita() {
+        // Krita: tilt direction is additive, so its value is in [-1, 1] and the size factor is 0.5 * (1 + additive).
+        // NSEvent tilt_x = -0.5 is 30 degrees toward the right, so direction = 0.75 turns, additive value 0.5.
+        let event = StrokeEvent::with_tilt(0.0, 0.0, 1.0, 0.0, -0.5, 0.0);
+        let mapping = SensorDynamicsMapping::new(SensorType::TiltAzimuth, 0.0, 1.0);
+        assert!(mapping.sensor.is_additive());
+        let value = mapping.evaluate(&event, 0.0, 0.0, 0.0, 0.0, FuzzyDab::new(0, 0), FuzzyStream::Size);
+        assert!((value - 0.5).abs() < 1e-4, "{value}");
     }
 
     #[test]
