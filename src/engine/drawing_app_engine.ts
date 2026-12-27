@@ -16,7 +16,35 @@ import { globalRustBrushBridge, type BrushPresetLoadResult, type PresetCurveDto 
 import { globalWasmBrushBridge } from "./wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256, type CurvePoint } from "./math/dynamics_curve";
 import { deepEqual } from "./brush/preset_repository";
+import { diskQuickSettings, type QuickValues } from "./brush/disk_quick_settings";
+import type { StudioQuickChange } from "./brush/studio_client";
 import { isPropertyActive, multiDynamicsFromPresetCurves, sendPropertyToBridge } from "./brush/native_dynamics";
+
+/** The four quick settings of the engine at one moment, for finding what a call changed. */
+interface NativeQuickState {
+  size: number;
+  opacity: number;
+  flow: number;
+  spacing: number;
+  auto: boolean;
+}
+
+/** The engine parameters a Rust quick-value update sets. Spacing follows the Studio: coefficient in auto mode. */
+function quickValuesAsParams(values: QuickValues): Partial<PixelBrushParameters> {
+  const spacing = values.spacing;
+  return {
+    ...(values.size !== undefined ? { baseSizePx: values.size } : {}),
+    ...(values.opacity !== undefined ? { baseOpacity: values.opacity } : {}),
+    ...(values.flow !== undefined ? { baseFlow: values.flow } : {}),
+    ...(spacing
+      ? {
+          spacingFraction: spacing.value,
+          autoSpacing: spacing.auto,
+          ...(spacing.auto ? { autoSpacingCoeff: spacing.value } : { fixedSpacingFraction: spacing.value }),
+        }
+      : {}),
+  };
+}
 
 /**
  * A disk preset is a `.kpp` file in the presets folder. Its id is the file name.
@@ -659,6 +687,7 @@ export class DrawingAppEngine implements IDrawingEngine {
 
     if (this.activeBrush.engineParameters.engineId === "pixelbrush") {
       const currentParams = this.activeBrush.engineParameters;
+      const quickBefore = this.currentQuickState();
       if (this.nativeLoadedPresetId !== null && changesNativeReleasingField(currentParams, updates)) {
         this.releaseNativeOwnership();
       }
@@ -672,7 +701,6 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (typeof updates.baseFlow === "number") this.brushFlow = updates.baseFlow;
       if (typeof updates.baseSizePx === "number") this.brushSize = updates.baseSizePx;
       if (typeof updates.baseOpacity === "number") this.brushOpacity = updates.baseOpacity;
-      if (this.nativeLoadedPresetId !== null) this.pushNativeSpacingIfChanged(currentParams, updatedParams);
       if (updates.sizeDynamics !== undefined) {
         this.sizeByPressure = updates.sizeDynamics ? updates.sizeDynamics.isEnabled : false;
       }
@@ -710,16 +738,57 @@ export class DrawingAppEngine implements IDrawingEngine {
       }
 
       this.syncBrushConfigToRust();
+      this.sendQuickChanges(quickBefore);
     }
   }
 
-  /** Sends a changed spacing or auto flag to the native engine. Dabs keep their ownership; nothing else is sent. */
-  private pushNativeSpacingIfChanged(before: PixelBrushParameters, after: PixelBrushParameters): void {
-    if (globalRustBrushBridge.isMutedNow) return;
-    const spacingChanged = before.spacingFraction !== after.spacingFraction;
-    const autoChanged = (before.autoSpacing ?? false) !== (after.autoSpacing ?? false);
-    if (!spacingChanged && !autoChanged) return;
-    void globalRustBrushBridge.setSpacing(after.spacingFraction, after.autoSpacing ?? false);
+  /** The four quick settings the Studio keeps as unsaved edits of a disk preset: size, opacity, flow, spacing. */
+  private currentQuickState(): NativeQuickState {
+    const params = this.activeBrush?.engineParameters;
+    return {
+      size: this.brushSize,
+      opacity: this.brushOpacity,
+      flow: this.brushFlow,
+      spacing: this.brushSpacing,
+      auto: params?.engineId === "pixelbrush" ? (params.autoSpacing ?? false) : false,
+    };
+  }
+
+  /** The disk preset id whose quick settings go through Rust, or `null` for every other brush. */
+  private nativeQuickPresetId(): string | null {
+    if (this.nativeLoadedPresetId === null) return null;
+    return this.activeBrush?.presetId === this.nativeLoadedPresetId ? this.nativeLoadedPresetId : null;
+  }
+
+  /**
+   * Queues the quick settings that changed since `before` for Rust. Rust keeps them as unsaved edits and applies
+   * them to the native engine; the UI then follows Rust's `brush-changed`. Other brushes send nothing here.
+   */
+  private sendQuickChanges(before: NativeQuickState): void {
+    const presetId = this.nativeQuickPresetId();
+    if (presetId === null) return;
+    const after = this.currentQuickState();
+    const changes: StudioQuickChange[] = [];
+    if (after.size !== before.size) changes.push({ field: "size", value: after.size });
+    if (after.opacity !== before.opacity) changes.push({ field: "opacity", value: after.opacity });
+    if (after.flow !== before.flow) changes.push({ field: "flow", value: after.flow });
+    if (after.spacing !== before.spacing || after.auto !== before.auto) {
+      changes.push({ field: "spacing", value: after.spacing, auto: after.auto });
+    }
+    for (const change of changes) diskQuickSettings.enqueue(presetId, change);
+  }
+
+  /**
+   * Shows the values Rust holds for the active disk preset. Local only: nothing is sent back, so the
+   * native engine is not written twice and no echo is started.
+   */
+  public applyNativeQuickValues(values: QuickValues): void {
+    if (!this.activeBrush || this.activeBrush.engineParameters.engineId !== "pixelbrush") return;
+    if (values.size !== undefined) this.brushSize = values.size;
+    if (values.opacity !== undefined) this.brushOpacity = values.opacity;
+    if (values.flow !== undefined) this.brushFlow = values.flow;
+    if (values.spacing !== undefined) this.brushSpacing = values.spacing.value;
+    this.syncActivePresetEngineParams(quickValuesAsParams(values));
   }
 
   public getActiveBrush(): BrushPreset | null {
@@ -936,9 +1005,11 @@ export class DrawingAppEngine implements IDrawingEngine {
   }
 
   public setBrushSize(sizePx: number): void {
+    const quickBefore = this.currentQuickState();
     this.brushSize = Math.max(1, sizePx);
     this.syncActivePresetEngineParams({ baseSizePx: this.brushSize });
     this.syncBrushConfigToRust();
+    this.sendQuickChanges(quickBefore);
   }
 
   public getBrushSize(): number {
@@ -950,9 +1021,11 @@ export class DrawingAppEngine implements IDrawingEngine {
   }
 
   public setBrushOpacity(opacityNormalized: number): void {
+    const quickBefore = this.currentQuickState();
     this.brushOpacity = Math.max(0, Math.min(1, opacityNormalized));
     this.syncActivePresetEngineParams({ baseOpacity: this.brushOpacity });
     this.syncBrushConfigToRust();
+    this.sendQuickChanges(quickBefore);
   }
 
   public setBlendMode(mode: BlendMode): void {
@@ -1069,17 +1142,21 @@ export class DrawingAppEngine implements IDrawingEngine {
     return this.brushSoftness;
   }
   public setBrushSpacing(spacingFraction: number): void {
+    const quickBefore = this.currentQuickState();
     this.brushSpacing = Math.max(0.01, Math.min(10.0, spacingFraction));
     this.syncActivePresetEngineParams({ spacingFraction: this.brushSpacing });
     this.syncBrushConfigToRust();
+    this.sendQuickChanges(quickBefore);
   }
   public getBrushSpacing(): number {
     return this.brushSpacing;
   }
   public setBrushFlow(flow: number): void {
+    const quickBefore = this.currentQuickState();
     this.brushFlow = Math.max(0.0, Math.min(1.0, flow));
     this.syncActivePresetEngineParams({ baseFlow: this.brushFlow });
     this.syncBrushConfigToRust();
+    this.sendQuickChanges(quickBefore);
   }
   public getBrushFlow(): number {
     return this.brushFlow;

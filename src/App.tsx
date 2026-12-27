@@ -2,6 +2,7 @@ import { useCallback, useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useDocumentStore, type DocumentState } from "@/ui/hooks/useDocumentStore";
 import { useDetachedWindowSync } from "@/ui/hooks/useDetachedWindowSync";
+import { useDiskQuickSettingsSync } from "@/ui/hooks/useDiskQuickSettingsSync";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 import { useSpringLoadedToolShortcuts } from "@/ui/hooks/useSpringLoadedToolShortcuts";
 import { useClearActiveLayerShortcut } from "@/ui/hooks/useClearActiveLayerShortcut";
@@ -67,6 +68,7 @@ const selectMainWindowState = (state: DocumentState) => ({
 });
 
 function MainWindow() {
+  useDiskQuickSettingsSync();
   useDetachedWindowSync({ role: "main" });
   const { resolvedTheme } = useTheme();
 

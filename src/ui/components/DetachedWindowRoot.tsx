@@ -4,6 +4,7 @@ import type { DetachablePanelId } from "@/types/window";
 import { DETACHABLE_PANEL_CONFIGS } from "@/types/window";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { useDetachedWindowSync } from "@/ui/hooks/useDetachedWindowSync";
+import { useDiskQuickSettingsSync } from "@/ui/hooks/useDiskQuickSettingsSync";
 import { DetachedWindowLayout } from "@/ui/components/DetachedWindowLayout";
 import { ColorPickerPopover } from "@/ui/components/ColorPickerPopover";
 import { LayersPanelContent } from "@/ui/components/LayersPanelContent";
@@ -32,6 +33,7 @@ export const DetachedWindowRoot: FC<DetachedWindowRootProps> = ({ panelId }) => 
       role: "detached",
       panelId,
     });
+  useDiskQuickSettingsSync();
   const studioCancelRef = useRef<(() => void) | null>(null);
   // The studio's close button restores the opening brush; without a mounted studio it just closes.
   const handleStudioWindowClose = useCallback(() => {

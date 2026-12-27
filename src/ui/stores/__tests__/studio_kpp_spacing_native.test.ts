@@ -72,7 +72,9 @@ describe("a .kpp brush's spacing edits go to the native engine without releasing
     applyStudioDraft(draft.preset, draft.smoothing, draft.pressureCurve);
     await flush();
 
-    expect(callsTo("rust_brush_set_spacing")).toEqual([{ spacing: 2.5, autoSpacing: true }]);
+    expect(callsTo("rust_studio_set")).toEqual([
+      { presetId: "ink.kpp", change: { field: "spacing", value: 2.5, auto: true } },
+    ]);
     expect(callsTo("rust_brush_clear_dynamics")).toEqual([]);
     expect(callsTo("rust_resource_set_active_tip")).toEqual([]);
     expect(callsTo("rust_brush_load_preset")).toEqual([]);
@@ -87,6 +89,6 @@ describe("a .kpp brush's spacing edits go to the native engine without releasing
     applyStudioDraft(opening.preset, opening.smoothing, opening.pressureCurve);
     await flush();
 
-    expect(callsTo("rust_brush_set_spacing")).toEqual([]);
+    expect(callsTo("rust_studio_set")).toEqual([]);
   });
 });

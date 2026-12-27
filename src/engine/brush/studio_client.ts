@@ -1,5 +1,6 @@
 // Read-only Brush Studio commands (src-tauri/src/studio_commands.rs). Rust maps the .kpp; the UI only shows it.
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface StudioPointDto {
   input: number;
@@ -62,8 +63,25 @@ export interface StudioTextureDto {
   patternMissing: boolean;
 }
 
+/** One quick-setting edit, as `rust_studio_set` takes it. Rust clamps the value. */
+export type StudioQuickChange =
+  | { field: "size" | "opacity" | "flow"; value: number }
+  | { field: "spacing"; value: number; auto: boolean };
+
+/** Unsaved values of one preset. `null` means the file's value is in use. */
+export interface StudioQuickEdits {
+  size: number | null;
+  opacity: number | null;
+  flow: number | null;
+  spacing: { value: number; auto: boolean } | null;
+}
+
 export interface StudioSnapshot {
   revision: number;
+  /** Unsaved quick settings of this preset, as Rust holds them. */
+  unsaved: StudioQuickEdits;
+  /** True when `unsaved` has any value. */
+  dirty: boolean;
   presetId: string;
   name: string;
   paintopId: string;
@@ -93,6 +111,12 @@ function toImageBytes(bytes: number[] | null): Uint8Array | null {
 
 export const studioClient = {
   open: (presetId: string) => invoke<StudioSnapshot>("rust_studio_open", { presetId }),
+  /** Sets one quick setting as unsaved. Resolves with the new revision. */
+  setQuick: (presetId: string, change: StudioQuickChange) =>
+    invoke<number>("rust_studio_set", { presetId, change }),
+  /** Subscribes to `brush-changed`, the full snapshot Rust sends after every change, in every window. */
+  onBrushChanged: (handler: (snapshot: StudioSnapshot) => void): Promise<UnlistenFn> =>
+    listen<StudioSnapshot>("brush-changed", (event) => handler(event.payload)),
   tipImage: async (presetId: string) =>
     toImageBytes(await invoke<number[] | null>("rust_studio_tip_image", { presetId })),
   patternImage: async (presetId: string) =>
