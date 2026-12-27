@@ -104,7 +104,7 @@ fn read_asset(dir: &Path, file_name: &str) -> Option<AssetFile> {
 
 /// Last path component, accepting `/` and `\` separators. Empty, `.`, `..` and NUL names are refused,
 /// so a name like `../secret.png` can only ever resolve to `secret.png` inside the folder.
-fn safe_asset_name(file_name: &str) -> Option<&str> {
+pub fn safe_asset_name(file_name: &str) -> Option<&str> {
     let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let is_plain = !name.is_empty() && name != "." && name != ".." && !name.contains('\0');
     is_plain.then_some(name)

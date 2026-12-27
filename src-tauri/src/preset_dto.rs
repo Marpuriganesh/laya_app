@@ -195,7 +195,7 @@ fn join_warnings(first: Option<String>, second: Option<String>) -> Option<String
 }
 
 /// Splits `a,b,c` into trimmed, non-empty tags. Missing or blank input gives `[]`.
-fn split_tags(laya_tags: Option<&str>) -> Vec<String> {
+pub(crate) fn split_tags(laya_tags: Option<&str>) -> Vec<String> {
     laya_tags
         .unwrap_or("")
         .split(',')
