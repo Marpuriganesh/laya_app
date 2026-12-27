@@ -1,25 +1,89 @@
-//! Unsaved Brush Studio edits of the four quick settings (size, opacity, flow, spacing), kept per preset id in
-//! Tauri managed state. They survive switching brushes and are lost only when the app exits.
-//! Each change bumps one monotonically increasing revision, so the UI can tell snapshots apart.
+//! Unsaved Brush Studio edits per preset id, kept in Tauri managed state. They survive switching brushes and are
+//! lost only when the app exits. Each change bumps one monotonically increasing revision, so the UI can tell
+//! snapshots apart.
 
 use crate::brush_commands::KRITA_SPACING_RANGE;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde::{Deserialize, Deserializer, Serialize};
+use sketch_core::brush::kpp::{is_known_sensor_id, CurvePoint, OptionKind, Sensor};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 /// Krita's brush size limit (`KisSizeOption`), in pixels. Zero would make the dab vanish.
 pub const SIZE_RANGE: (f32, f32) = (0.01, 1000.0);
-/// Opacity and flow are fractions.
+/// Opacity, flow, curve strengths and curve points are fractions.
 pub const UNIT_RANGE: (f32, f32) = (0.0, 1.0);
+/// Scatter's strength clamp (Krita `KisScatterOption`, [0, 5]). Other options use `UNIT_RANGE`.
+pub const SCATTER_STRENGTH_RANGE: (f32, f32) = (0.0, 5.0);
+/// Krita combine modes: 0 multiply, 1 add, 2 max, 3 min, 4 difference.
+pub const MAX_CURVE_MODE: u8 = 4;
+
+/// A Krita curve option name on the wire, e.g. `"Rotation"` or `"Texture/Strength"`. Anything else is rejected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KindName(pub OptionKind);
+
+impl<'de> Deserialize<'de> for KindName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        OptionKind::from_name(&name).map(KindName).ok_or_else(|| serde::de::Error::custom(format!("unknown option kind {name}")))
+    }
+}
+
+/// Which scatter axis a change sets.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScatterAxisId {
+    X,
+    Y,
+}
+
+/// One curve knot as the UI sends it: `isCorner` is Krita's corner flag.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointEdit {
+    pub input: f32,
+    pub output: f32,
+    #[serde(default)]
+    pub is_corner: bool,
+}
+
+/// One sensor of a curve option: its Krita id and its knots. No points means linear.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SensorEdit {
+    pub id: String,
+    #[serde(default)]
+    pub points: Vec<PointEdit>,
+}
+
+impl SensorEdit {
+    /// The file form of this sensor.
+    pub fn to_sensor(&self) -> Sensor {
+        Sensor {
+            id: self.id.clone(),
+            curve: self
+                .points
+                .iter()
+                .map(|point| CurvePoint { input: point.input, output: point.output, is_corner: point.is_corner })
+                .collect(),
+        }
+    }
+}
 
 /// One requested edit from the UI, e.g. `{"field":"spacing","value":0.1,"auto":false}`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// `optionStrength` with kind `Opacity` or `Flow` is the same edit as `opacity` or `flow`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "field", rename_all = "camelCase")]
 pub enum StudioChange {
     Size { value: f32 },
     Opacity { value: f32 },
     Flow { value: f32 },
     Spacing { value: f32, auto: bool },
+    ScatterAxis { axis: ScatterAxisId, value: bool },
+    OptionEnabled { kind: KindName, value: bool },
+    OptionStrength { kind: KindName, value: f32 },
+    OptionUseCurve { kind: KindName, value: bool },
+    OptionCurveMode { kind: KindName, value: u8 },
+    /// Replaces the whole sensor list of the option. Unknown ids already in the file are kept.
+    OptionSensors { kind: KindName, sensors: Vec<SensorEdit> },
 }
 
 /// Spacing edit: `value` is the fixed spacing, or the auto coefficient when `auto` is on (Krita `useAutoSpacing`).
@@ -30,14 +94,35 @@ pub struct SpacingEdit {
     pub auto: bool,
 }
 
+/// Unsaved values of one curve option. `None` means the file's value is kept.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionEdit {
+    pub enabled: Option<bool>,
+    pub strength: Option<f32>,
+    pub use_curve: Option<bool>,
+    pub curve_mode: Option<u8>,
+    pub sensors: Option<Vec<SensorEdit>>,
+}
+
+impl OptionEdit {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Unsaved values of one preset. `None` means the file's value is kept.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+/// Opacity and flow strength live in `opacity` and `flow`. `options` holds every other option, keyed by its name.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetEdits {
     pub size: Option<f32>,
     pub opacity: Option<f32>,
     pub flow: Option<f32>,
     pub spacing: Option<SpacingEdit>,
+    pub scatter_axis_x: Option<bool>,
+    pub scatter_axis_y: Option<bool>,
+    pub options: BTreeMap<&'static str, OptionEdit>,
 }
 
 impl PresetEdits {
@@ -46,14 +131,32 @@ impl PresetEdits {
         *self == Self::default()
     }
 
-    /// Stores one already clamped change in its field.
-    fn record(&mut self, change: StudioChange) {
+    /// Stores one already sanitized change in its field.
+    pub fn record(&mut self, change: StudioChange) {
         match change {
             StudioChange::Size { value } => self.size = Some(value),
             StudioChange::Opacity { value } => self.opacity = Some(value),
             StudioChange::Flow { value } => self.flow = Some(value),
             StudioChange::Spacing { value, auto } => self.spacing = Some(SpacingEdit { value, auto }),
+            StudioChange::ScatterAxis { axis: ScatterAxisId::X, value } => self.scatter_axis_x = Some(value),
+            StudioChange::ScatterAxis { axis: ScatterAxisId::Y, value } => self.scatter_axis_y = Some(value),
+            StudioChange::OptionStrength { kind: KindName(OptionKind::Opacity), value } => self.opacity = Some(value),
+            StudioChange::OptionStrength { kind: KindName(OptionKind::Flow), value } => self.flow = Some(value),
+            StudioChange::OptionEnabled { kind, value } => self.option_mut(kind.0).enabled = Some(value),
+            StudioChange::OptionStrength { kind, value } => self.option_mut(kind.0).strength = Some(value),
+            StudioChange::OptionUseCurve { kind, value } => self.option_mut(kind.0).use_curve = Some(value),
+            StudioChange::OptionCurveMode { kind, value } => self.option_mut(kind.0).curve_mode = Some(value),
+            StudioChange::OptionSensors { kind, sensors } => self.option_mut(kind.0).sensors = Some(sensors),
         }
+    }
+
+    fn option_mut(&mut self, kind: OptionKind) -> &mut OptionEdit {
+        self.options.entry(kind.name()).or_default()
+    }
+
+    /// Removes the option entries that hold no value, so an empty entry never counts as an edit.
+    pub fn drop_empty_options(&mut self) {
+        self.options.retain(|_, edit| !edit.is_empty());
     }
 }
 
@@ -61,7 +164,7 @@ impl PresetEdits {
 #[derive(Debug, Default)]
 pub struct StudioSession {
     revision: u64,
-    edits: HashMap<String, PresetEdits>,
+    edits: BTreeMap<String, PresetEdits>,
 }
 
 /// Tauri managed state for the Studio. Same pattern as `BrushEngineState`.
@@ -77,19 +180,22 @@ impl StudioSession {
 
     /// Unsaved edits of `preset_id`, or none.
     pub fn edits_of(&self, preset_id: &str) -> PresetEdits {
-        self.edits.get(preset_id).copied().unwrap_or_default()
+        self.edits.get(preset_id).cloned().unwrap_or_default()
     }
 
-    /// Stores a change (already clamped by `sanitize_change`). Returns the new revision.
-    pub fn record(&mut self, preset_id: &str, change: StudioChange) -> u64 {
-        self.edits.entry(preset_id.to_string()).or_default().record(change);
+    /// Replaces the unsaved edits of `preset_id`. Empty edits remove the entry. Returns the new revision.
+    pub fn store(&mut self, preset_id: &str, edits: PresetEdits) -> u64 {
+        if edits.is_empty() {
+            self.edits.remove(preset_id);
+        } else {
+            self.edits.insert(preset_id.to_string(), edits);
+        }
         self.bump()
     }
 
     /// Drops the unsaved edits of `preset_id`. Returns the new revision.
     pub fn clear(&mut self, preset_id: &str) -> u64 {
-        self.edits.remove(preset_id);
-        self.bump()
+        self.store(preset_id, PresetEdits::default())
     }
 
     /// Increments the revision: each change gets a larger number than the one before.
@@ -99,7 +205,7 @@ impl StudioSession {
     }
 }
 
-/// Rejects NaN and infinite values, then clamps the number into Krita's range.
+/// Rejects NaN and infinite values, then clamps the number into the range.
 /// Zero and negative values clamp to the range minimum, so they never reach the file.
 pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
     Ok(match change {
@@ -109,7 +215,66 @@ pub fn sanitize_change(change: StudioChange) -> Result<StudioChange, String> {
         StudioChange::Spacing { value, auto } => {
             StudioChange::Spacing { value: clamp_finite(value, KRITA_SPACING_RANGE)?, auto }
         }
+        StudioChange::ScatterAxis { axis, value } => StudioChange::ScatterAxis { axis, value },
+        StudioChange::OptionEnabled { kind, value } => {
+            if !kind.0.is_checkable() {
+                return Err(format!("{} has no checkbox", kind.0.name()));
+            }
+            StudioChange::OptionEnabled { kind, value }
+        }
+        StudioChange::OptionStrength { kind, value } => {
+            StudioChange::OptionStrength { kind, value: clamp_finite(value, strength_range(kind.0))? }
+        }
+        StudioChange::OptionUseCurve { kind, value } => StudioChange::OptionUseCurve { kind, value },
+        StudioChange::OptionCurveMode { kind, value } => {
+            if value > MAX_CURVE_MODE {
+                return Err(format!("curve mode {value} is not one of 0 to {MAX_CURVE_MODE}"));
+            }
+            StudioChange::OptionCurveMode { kind, value }
+        }
+        StudioChange::OptionSensors { kind, sensors } => {
+            StudioChange::OptionSensors { kind, sensors: sanitize_sensors(sensors)? }
+        }
     })
+}
+
+/// The strength range of a curve option: Scatter has its own, the rest use the unit range.
+fn strength_range(kind: OptionKind) -> (f32, f32) {
+    match kind {
+        OptionKind::Scatter => SCATTER_STRENGTH_RANGE,
+        _ => UNIT_RANGE,
+    }
+}
+
+/// Checks each sensor id is known and unique, and each knot is finite and within the unit square.
+fn sanitize_sensors(sensors: Vec<SensorEdit>) -> Result<Vec<SensorEdit>, String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for sensor in &sensors {
+        if !is_known_sensor_id(&sensor.id) {
+            return Err(format!("unknown sensor id {}", sensor.id));
+        }
+        if seen.contains(&sensor.id.as_str()) {
+            return Err(format!("sensor {} is listed twice", sensor.id));
+        }
+        seen.push(&sensor.id);
+    }
+    sensors
+        .into_iter()
+        .map(|sensor| {
+            let points = sensor
+                .points
+                .into_iter()
+                .map(|point| {
+                    Ok(PointEdit {
+                        input: clamp_finite(point.input, UNIT_RANGE)?,
+                        output: clamp_finite(point.output, UNIT_RANGE)?,
+                        is_corner: point.is_corner,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(SensorEdit { id: sensor.id, points })
+        })
+        .collect()
 }
 
 fn clamp_finite(value: f32, range: (f32, f32)) -> Result<f32, String> {
@@ -128,6 +293,18 @@ mod tests {
             StudioChange::Size { value } => Ok(value),
             _ => unreachable!(),
         }
+    }
+
+    fn kind(name: &str) -> KindName {
+        KindName(OptionKind::from_name(name).unwrap())
+    }
+
+    fn sensor(id: &str, points: Vec<PointEdit>) -> SensorEdit {
+        SensorEdit { id: id.to_string(), points }
+    }
+
+    fn point(input: f32, output: f32, is_corner: bool) -> PointEdit {
+        PointEdit { input, output, is_corner }
     }
 
     #[test]
@@ -159,39 +336,94 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_values_are_rejected_for_every_field() {
+    fn non_finite_values_are_rejected_for_every_number() {
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(sanitize_change(StudioChange::Size { value }).is_err());
             assert!(sanitize_change(StudioChange::Opacity { value }).is_err());
             assert!(sanitize_change(StudioChange::Flow { value }).is_err());
             assert!(sanitize_change(StudioChange::Spacing { value, auto: false }).is_err());
+            assert!(sanitize_change(StudioChange::OptionStrength { kind: kind("Rotation"), value }).is_err());
+            let point = PointEdit { input: value, output: 0.5, is_corner: false };
+            assert!(sanitize_change(StudioChange::OptionSensors { kind: kind("Size"), sensors: vec![sensor("pressure", vec![point])] }).is_err());
         }
     }
 
     #[test]
-    fn change_json_uses_field_tag() {
-        let spacing: StudioChange = serde_json::from_str(r#"{"field":"spacing","value":0.2,"auto":true}"#).unwrap();
-        assert_eq!(spacing, StudioChange::Spacing { value: 0.2, auto: true });
-        let size: StudioChange = serde_json::from_str(r#"{"field":"size","value":9}"#).unwrap();
-        assert_eq!(size, StudioChange::Size { value: 9.0 });
-        assert!(serde_json::from_str::<StudioChange>(r#"{"field":"hardness","value":1}"#).is_err());
+    fn option_strength_clamps_per_option_range() {
+        let rotation = sanitize_change(StudioChange::OptionStrength { kind: kind("Rotation"), value: 3.0 }).unwrap();
+        let scatter = sanitize_change(StudioChange::OptionStrength { kind: kind("Scatter"), value: 9.0 }).unwrap();
+        let negative = sanitize_change(StudioChange::OptionStrength { kind: kind("Softness"), value: -1.0 }).unwrap();
+        assert_eq!(rotation, StudioChange::OptionStrength { kind: kind("Rotation"), value: 1.0 });
+        assert_eq!(scatter, StudioChange::OptionStrength { kind: kind("Scatter"), value: SCATTER_STRENGTH_RANGE.1 });
+        assert_eq!(negative, StudioChange::OptionStrength { kind: kind("Softness"), value: 0.0 });
     }
 
     #[test]
-    fn every_change_bumps_the_revision_and_never_goes_back() {
+    fn enabled_is_refused_for_the_options_without_a_checkbox() {
+        assert!(sanitize_change(StudioChange::OptionEnabled { kind: kind("Opacity"), value: false }).is_err());
+        assert!(sanitize_change(StudioChange::OptionEnabled { kind: kind("Flow"), value: true }).is_err());
+        assert!(sanitize_change(StudioChange::OptionEnabled { kind: kind("Scatter"), value: true }).is_ok());
+    }
+
+    #[test]
+    fn curve_mode_above_difference_is_rejected() {
+        assert!(sanitize_change(StudioChange::OptionCurveMode { kind: kind("Size"), value: 4 }).is_ok());
+        assert!(sanitize_change(StudioChange::OptionCurveMode { kind: kind("Size"), value: 5 }).is_err());
+    }
+
+    #[test]
+    fn sensor_ids_must_be_known_and_unique() {
+        let unknown = StudioChange::OptionSensors { kind: kind("Size"), sensors: vec![sensor("hovering", vec![])] };
+        let twice = StudioChange::OptionSensors { kind: kind("Size"), sensors: vec![sensor("pressure", vec![]), sensor("pressure", vec![])] };
+        assert!(sanitize_change(unknown).is_err());
+        assert!(sanitize_change(twice).is_err());
+    }
+
+    #[test]
+    fn sensor_points_clamp_into_the_unit_square() {
+        let change = StudioChange::OptionSensors {
+            kind: kind("Size"),
+            sensors: vec![sensor("pressure", vec![point(-0.5, 1.5, true)])],
+        };
+        let StudioChange::OptionSensors { sensors, .. } = sanitize_change(change).unwrap() else { unreachable!() };
+        assert_eq!(sensors[0].points, vec![point(0.0, 1.0, true)]);
+    }
+
+    #[test]
+    fn change_json_uses_field_tag_and_krita_names() {
+        let spacing: StudioChange = serde_json::from_str(r#"{"field":"spacing","value":0.2,"auto":true}"#).unwrap();
+        assert_eq!(spacing, StudioChange::Spacing { value: 0.2, auto: true });
+        let strength: StudioChange = serde_json::from_str(r#"{"field":"optionStrength","kind":"Texture/Strength","value":0.5}"#).unwrap();
+        assert_eq!(strength, StudioChange::OptionStrength { kind: kind("Texture/Strength"), value: 0.5 });
+        let sensors: StudioChange = serde_json::from_str(
+            r#"{"field":"optionSensors","kind":"Rotation","sensors":[{"id":"pressure","points":[{"input":0,"output":1,"isCorner":true}]}]}"#,
+        )
+        .unwrap();
+        let StudioChange::OptionSensors { sensors, .. } = sensors else { unreachable!() };
+        assert_eq!(sensors[0].points, vec![point(0.0, 1.0, true)]);
+        let axis: StudioChange = serde_json::from_str(r#"{"field":"scatterAxis","axis":"y","value":false}"#).unwrap();
+        assert_eq!(axis, StudioChange::ScatterAxis { axis: ScatterAxisId::Y, value: false });
+        assert!(serde_json::from_str::<StudioChange>(r#"{"field":"hardness","value":1}"#).is_err());
+        assert!(serde_json::from_str::<StudioChange>(r#"{"field":"optionEnabled","kind":"Bogus","value":true}"#).is_err());
+    }
+
+    #[test]
+    fn every_store_bumps_the_revision_and_never_goes_back() {
         let mut session = StudioSession::default();
-        let first = session.record("a.kpp", StudioChange::Opacity { value: 0.5 });
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::Opacity { value: 0.5 });
+        let first = session.store("a.kpp", edits);
         let second = session.clear("a.kpp");
-        let third = session.record("b.kpp", StudioChange::Flow { value: 0.3 });
+        let third = session.store("b.kpp", PresetEdits { flow: Some(0.3), ..PresetEdits::default() });
         assert_eq!((first, second, third), (1, 2, 3));
         assert_eq!(session.revision(), 3);
     }
 
     #[test]
-    fn edits_are_per_preset_and_revert_drops_only_that_preset() {
+    fn edits_are_per_preset_and_clear_drops_only_that_preset() {
         let mut session = StudioSession::default();
-        session.record("a.kpp", StudioChange::Size { value: 20.0 });
-        session.record("b.kpp", StudioChange::Opacity { value: 0.4 });
+        session.store("a.kpp", PresetEdits { size: Some(20.0), ..PresetEdits::default() });
+        session.store("b.kpp", PresetEdits { opacity: Some(0.4), ..PresetEdits::default() });
         session.clear("a.kpp");
         assert!(session.edits_of("a.kpp").is_empty());
         assert_eq!(session.edits_of("b.kpp").opacity, Some(0.4));
@@ -204,9 +436,29 @@ mod tests {
 
     #[test]
     fn later_change_to_same_field_replaces_the_value() {
-        let mut session = StudioSession::default();
-        session.record("a.kpp", StudioChange::Spacing { value: 0.1, auto: false });
-        session.record("a.kpp", StudioChange::Spacing { value: 0.7, auto: true });
-        assert_eq!(session.edits_of("a.kpp").spacing, Some(SpacingEdit { value: 0.7, auto: true }));
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::Spacing { value: 0.1, auto: false });
+        edits.record(StudioChange::Spacing { value: 0.7, auto: true });
+        assert_eq!(edits.spacing, Some(SpacingEdit { value: 0.7, auto: true }));
+    }
+
+    #[test]
+    fn opacity_and_flow_strength_route_to_their_quick_fields() {
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::OptionStrength { kind: kind("Opacity"), value: 0.3 });
+        edits.record(StudioChange::OptionStrength { kind: kind("Flow"), value: 0.6 });
+        assert_eq!((edits.opacity, edits.flow), (Some(0.3), Some(0.6)));
+        assert!(edits.options.is_empty());
+    }
+
+    #[test]
+    fn option_entries_hold_only_their_own_fields_and_empty_ones_are_dropped() {
+        let mut edits = PresetEdits::default();
+        edits.record(StudioChange::OptionUseCurve { kind: kind("Size"), value: true });
+        edits.record(StudioChange::OptionCurveMode { kind: kind("Size"), value: 2 });
+        assert_eq!(edits.options["Size"], OptionEdit { use_curve: Some(true), curve_mode: Some(2), ..OptionEdit::default() });
+        edits.options.insert("Flow", OptionEdit::default());
+        edits.drop_empty_options();
+        assert_eq!(edits.options.len(), 1);
     }
 }

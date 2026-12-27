@@ -47,7 +47,8 @@ pub struct StudioSnapshotDto {
     pub tip: Option<TipDto>,
     pub spacing: SpacingDto,
     pub scatter: ScatterDto,
-    /// One entry per `OptionKind::ALL`, in that order. Absent options have `present: false`.
+    /// One entry per `OptionKind::ALL`, in that order. Absent options have `present: false`. Values are the merged ones:
+    /// the file with the unsaved edits applied.
     pub options: Vec<OptionDto>,
     pub texture: Option<TextureDto>,
     /// Preset settings the engine does not apply, as the loader reports them.
@@ -134,6 +135,8 @@ pub struct OptionDto {
     pub curve_mode: u8,
     /// Every sensor the file lists for this option, in file order.
     pub sensors: Vec<SensorDto>,
+    /// True when the engine applies this option to the dabs. Says what is painted, not what is stored.
+    pub painted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -184,7 +187,10 @@ pub fn studio_snapshot(source: &StudioSource) -> StudioSnapshotDto {
         tip: tip.map(|tip| tip_dto(tip, source)),
         spacing: spacing_dto(tip, source.loaded.spacing_pair),
         scatter: ScatterDto { axis_x: settings.scatter_axis_x, axis_y: settings.scatter_axis_y },
-        options: OptionKind::ALL.iter().map(|&kind| option_dto(kind, settings.option(kind))).collect(),
+        options: OptionKind::ALL
+            .iter()
+            .map(|&kind| option_dto(kind, settings.option(kind), source.loaded.painted.contains(&kind)))
+            .collect(),
         texture: settings.texture.as_ref().map(|texture| texture_dto(texture, source.pattern_missing)),
         ignored: source.loaded.ignored.clone(),
         warnings: warnings(source),
@@ -234,8 +240,8 @@ fn spacing_dto(tip: Option<&Tip>, pair: SpacingPair) -> SpacingDto {
 }
 
 /// A stored option copies its flags and sensors. An absent option gets neutral values with `present: false`.
-fn option_dto(kind: OptionKind, option: Option<&CurveOption>) -> OptionDto {
-    let kind_name = kind.prefix().trim_end_matches('/');
+fn option_dto(kind: OptionKind, option: Option<&CurveOption>, painted: bool) -> OptionDto {
+    let kind_name = kind.name();
     match option {
         Some(option) => OptionDto {
             kind: kind_name,
@@ -246,6 +252,7 @@ fn option_dto(kind: OptionKind, option: Option<&CurveOption>) -> OptionDto {
             strength: option.strength,
             curve_mode: option.mode,
             sensors: option.sensors.iter().map(sensor_dto).collect(),
+            painted,
         },
         None => OptionDto {
             kind: kind_name,
@@ -256,6 +263,7 @@ fn option_dto(kind: OptionKind, option: Option<&CurveOption>) -> OptionDto {
             strength: ABSENT_STRENGTH,
             curve_mode: 0,
             sensors: Vec::new(),
+            painted,
         },
     }
 }

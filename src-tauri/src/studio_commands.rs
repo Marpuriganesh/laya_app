@@ -1,14 +1,14 @@
-//! Brush Studio commands. Opening is read-only. Set, revert and save keep unsaved edits in `StudioState`,
-//! update the live engine config when the preset is loaded, and emit `brush-changed` with the snapshot.
+//! Brush Studio commands. Opening is read-only. Set, revert and save keep unsaved edits in `StudioState`, re-apply
+//! them to the live engine when the preset is loaded, and emit `brush-changed` with the snapshot.
 
-use crate::brush_commands::apply_edits_if_loaded;
+use crate::brush_commands::{install_engine_config, live_config_of_loaded};
 use crate::studio_dto::{studio_snapshot, StudioSnapshotDto, StudioSource};
-use crate::studio_edit::{config_values_as_edits, save_edits};
+use crate::studio_edit::{apply_edits, drop_unchanged, edited_load, save_edits};
 use crate::studio_images::{pattern_png_for_file, tip_png_for_file};
 use crate::studio_session::{sanitize_change, PresetEdits, StudioChange, StudioState};
 use crate::{preset_commands, preset_store, resources};
-use sketch_core::brush::kpp::TipShape;
-use sketch_core::brush::preset_files::{self, safe_asset_name};
+use sketch_core::brush::kpp::{KppSettings, TipShape};
+use sketch_core::brush::preset_files::safe_asset_name;
 use sketch_core::brush::BrushConfig;
 use std::fs;
 use std::path::Path;
@@ -23,18 +23,25 @@ pub async fn rust_studio_open(app: AppHandle, state: State<'_, StudioState>, pre
     snapshot_with_session(&app, &state, &preset_id)
 }
 
-/// Sets one quick setting of `preset_id` as unsaved. Returns the new revision.
+/// Sets one field of `preset_id` as unsaved. A value equal to the file's is not kept as an edit. Returns the new revision.
 #[tauri::command]
 pub async fn rust_studio_set(app: AppHandle, state: State<'_, StudioState>, preset_id: String, change: StudioChange) -> Result<u64, String> {
     preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
-    ensure_preset_exists(&app, &preset_id)?;
     let change = sanitize_change(change)?;
+    let (presets_dir, brushes_dir) = preset_commands::preset_dirs(&app)?;
+    let file = file_settings(&presets_dir, &preset_id)?;
+    let tip_width = preset_commands::predefined_tip_width(&brushes_dir, file.tip.as_ref().map(|tip| &tip.shape));
     let (revision, edits) = {
         let mut session = state.inner.lock().unwrap();
-        let revision = session.record(&preset_id, change);
-        (revision, session.edits_of(&preset_id))
+        let mut edits = session.edits_of(&preset_id);
+        edits.record(change);
+        let edits = drop_unchanged(edits, &file, tip_width);
+        // Refuse here what a save could not write (for example a size on a predefined tip of unknown width).
+        apply_edits(&mut file.clone(), &edits, tip_width)?;
+        let revision = session.store(&preset_id, edits.clone());
+        (revision, edits)
     };
-    apply_edits_if_loaded(&preset_id, &edits);
+    reinstall_if_loaded(&app, &preset_id, &edits)?;
     emit_brush_changed(&app, &state, &preset_id)?;
     Ok(revision)
 }
@@ -43,9 +50,8 @@ pub async fn rust_studio_set(app: AppHandle, state: State<'_, StudioState>, pres
 #[tauri::command]
 pub async fn rust_studio_revert(app: AppHandle, state: State<'_, StudioState>, preset_id: String) -> Result<u64, String> {
     preset_store::validate_id(&preset_id).map_err(|error| error.to_string())?;
-    let saved = saved_values(&app, &preset_id)?;
     let revision = state.inner.lock().unwrap().clear(&preset_id);
-    apply_edits_if_loaded(&preset_id, &saved);
+    reinstall_if_loaded(&app, &preset_id, &PresetEdits::default())?;
     emit_brush_changed(&app, &state, &preset_id)?;
     Ok(revision)
 }
@@ -74,23 +80,22 @@ fn emit_brush_changed(app: &AppHandle, state: &StudioState, preset_id: &str) -> 
     app.emit(BRUSH_CHANGED_EVENT, snapshot).map_err(|error| error.to_string())
 }
 
-/// The file snapshot plus the session's revision and unsaved edits of the preset.
+/// The merged snapshot plus the session's revision and unsaved edits of the preset.
 fn snapshot_with_session(app: &AppHandle, state: &StudioState, preset_id: &str) -> Result<StudioSnapshotDto, String> {
-    let snapshot = build_snapshot(app, preset_id)?;
-    let session = state.inner.lock().unwrap();
-    Ok(snapshot.with_session(session.revision(), session.edits_of(preset_id)))
+    let (revision, edits) = {
+        let session = state.inner.lock().unwrap();
+        (session.revision(), session.edits_of(preset_id))
+    };
+    Ok(build_snapshot(app, preset_id, &edits)?.with_session(revision, edits))
 }
 
-/// The snapshot of preset `preset_id`, read from disk. Nothing is installed in the engine.
-fn build_snapshot(app: &AppHandle, preset_id: &str) -> Result<StudioSnapshotDto, String> {
+/// The snapshot of preset `preset_id` with `edits` applied to the file. Reads files only; the engine is not touched.
+fn build_snapshot(app: &AppHandle, preset_id: &str, edits: &PresetEdits) -> Result<StudioSnapshotDto, String> {
     preset_store::validate_id(preset_id).map_err(|error| error.to_string())?;
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(app)?;
     let patterns_dir = resources::get_resources_root(app).join("patterns");
-    let document = preset_store::load(&presets_dir, preset_id).map_err(|error| error.to_string())?;
-    let settings = document.settings().map_err(|error| error.to_string())?;
     // `base` only supplies app-level fields; the loader's ignored list and engine support do not depend on it.
-    let loaded = preset_files::load_brush_from_files(&presets_dir.join(preset_id), &brushes_dir, &patterns_dir, &BrushConfig::default())
-        .map_err(|error| error.to_string())?;
+    let (settings, loaded) = edited_load(&presets_dir, &brushes_dir, &patterns_dir, preset_id, edits, &BrushConfig::default())?;
     let tip_shape = settings.tip.as_ref().map(|tip| &tip.shape);
     let tip_image_width = preset_commands::predefined_tip_width(&brushes_dir, tip_shape);
     let tip_file_missing = match tip_shape {
@@ -109,19 +114,25 @@ fn build_snapshot(app: &AppHandle, preset_id: &str) -> Result<StudioSnapshotDto,
     Ok(studio_snapshot(&source))
 }
 
-/// The file's four quick values as edits. Putting the engine back to them is how a revert takes effect.
-fn saved_values(app: &AppHandle, preset_id: &str) -> Result<PresetEdits, String> {
+/// Puts the live engine in step with `edits` when `preset_id` is the loaded preset. The config is built by the same
+/// load a reopen uses. The pressure curve stays, because the file does not hold it. Other presets are not touched.
+fn reinstall_if_loaded(app: &AppHandle, preset_id: &str, edits: &PresetEdits) -> Result<(), String> {
+    let Some(live) = live_config_of_loaded(preset_id) else {
+        return Ok(());
+    };
     let (presets_dir, brushes_dir) = preset_commands::preset_dirs(app)?;
     let patterns_dir = resources::get_resources_root(app).join("patterns");
-    let loaded = preset_files::load_brush_from_files(&presets_dir.join(preset_id), &brushes_dir, &patterns_dir, &BrushConfig::default())
-        .map_err(|error| error.to_string())?;
-    Ok(config_values_as_edits(&loaded.config))
+    let (_, loaded) = edited_load(&presets_dir, &brushes_dir, &patterns_dir, preset_id, edits, &live)?;
+    if loaded.engine_supported {
+        let config = BrushConfig { pressure_lut: live.pressure_lut.clone(), ..loaded.config };
+        install_engine_config(config, preset_id)?;
+    }
+    Ok(())
 }
 
-/// Fails for a preset that is not in the presets folder (unknown id or deleted file).
-fn ensure_preset_exists(app: &AppHandle, preset_id: &str) -> Result<(), String> {
-    let (presets_dir, _) = preset_commands::preset_dirs(app)?;
-    preset_store::load(&presets_dir, preset_id).map(|_| ()).map_err(|error| error.to_string())
+/// The settings stored in the file of `preset_id`. Fails for a preset that is not in the presets folder.
+fn file_settings(presets_dir: &Path, preset_id: &str) -> Result<KppSettings, String> {
+    preset_store::load(presets_dir, preset_id).map_err(|error| error.to_string())?.settings().map_err(|error| error.to_string())
 }
 
 /// PNG bytes of the predefined tip image of `preset_id`. `null` when the preset has no image tip, the file is

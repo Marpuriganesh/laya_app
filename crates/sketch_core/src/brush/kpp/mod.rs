@@ -14,7 +14,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape};
+pub use settings::{is_known_sensor_id, CurveOption, CurvePoint, KppSettings, OptionKind, Sensor, SpacingPair, Texture, Tip, TipShape, KRITA_SENSOR_IDS};
 
 /// Why a `.kpp` could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,14 @@ impl KppDocument {
         let current = read::read_settings(&document);
         self.xml = write::apply_changes(&self.xml, &document, &current, settings)?;
         Ok(())
+    }
+
+    /// A copy of the `.kpp` bytes `template` with its preset XML replaced by `xml` and the PNG chunks kept.
+    /// Lets tests build presets the editor does not write, such as shared curves.
+    pub fn with_xml(template: &[u8], xml: &str) -> Result<Vec<u8>, KppError> {
+        let (png, _) = png::PresetPng::parse(template)?;
+        splice::parse_xml(xml)?;
+        Ok(png.write(xml))
     }
 
     /// Serializes back to `.kpp`. An unchanged document returns its original bytes.

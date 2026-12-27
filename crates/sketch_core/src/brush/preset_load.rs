@@ -69,6 +69,8 @@ pub struct LoadedBrush {
     pub dynamics_curves: Vec<SensorCurve>,
     /// Both spacing values the tip stores. `config.spacing` is the one in use.
     pub spacing_pair: SpacingPair,
+    /// Options the engine applies to the dabs, in `OptionKind::ALL` order. See `painted_options`.
+    pub painted: Vec<OptionKind>,
 }
 
 /// One Krita sensor curve of a dynamics option. `param` is the engine parameter name (`size`, `opacity`, ...).
@@ -102,7 +104,8 @@ pub fn load_brush(settings: &KppSettings, base: &BrushConfig, assets: &BrushAsse
     config.texture = apply_texture(settings.texture.as_ref(), settings.option(OptionKind::TextureStrength), assets.pattern.as_ref(), settings.erase, &mut ignored);
     config.scatter = build_scatter(settings, &mut ignored);
     note_unapplied(settings, &mut ignored);
-    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves, spacing_pair: SpacingPair::default() }
+    let painted = painted_options(settings, &config);
+    LoadedBrush { paintop_id: settings.paintop_id.clone(), engine_supported: true, config, ignored, dynamics_curves, spacing_pair: SpacingPair::default(), painted }
 }
 
 fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush {
@@ -113,7 +116,41 @@ fn unsupported_engine(settings: &KppSettings, base: &BrushConfig) -> LoadedBrush
         ignored: vec![format!("engine {} is not supported; kept the current brush", settings.paintop_id)],
         dynamics_curves: Vec::new(),
         spacing_pair: SpacingPair::default(),
+        painted: Vec::new(),
     }
+}
+
+/// The options whose value reaches the dabs. Size, spacing and rotation are always applied (diameter, step and
+/// angle). Softness and ratio are applied on auto tips, or through their curve. Opacity and flow when the file stores
+/// them. Scatter when checked. Texture strength when a texture is applied. Any other curve with a mapping counts too.
+fn painted_options(settings: &KppSettings, config: &BrushConfig) -> Vec<OptionKind> {
+    let auto_tip = matches!(config.tip_type, BrushTipType::Auto { .. });
+    OptionKind::ALL
+        .into_iter()
+        .filter(|&kind| match kind {
+            OptionKind::Size | OptionKind::Spacing | OptionKind::Rotation => true,
+            OptionKind::Softness => auto_tip || has_mappings(&config.dynamics, kind),
+            OptionKind::Ratio => auto_tip || has_mappings(&config.dynamics, kind),
+            OptionKind::Opacity | OptionKind::Flow => settings.option(kind).is_some() || has_mappings(&config.dynamics, kind),
+            OptionKind::Scatter => config.scatter.enabled,
+            OptionKind::TextureStrength => config.texture.is_some(),
+        })
+        .collect()
+}
+
+fn has_mappings(dynamics: &BrushDynamicsConfig, kind: OptionKind) -> bool {
+    let property = match kind {
+        OptionKind::Size => &dynamics.size,
+        OptionKind::Opacity => &dynamics.opacity,
+        OptionKind::Flow => &dynamics.flow,
+        OptionKind::Rotation => &dynamics.angle,
+        OptionKind::Softness => &dynamics.softness,
+        OptionKind::Spacing => &dynamics.spacing,
+        OptionKind::Ratio => &dynamics.ratio,
+        OptionKind::TextureStrength => &dynamics.texture_strength,
+        OptionKind::Scatter => return false,
+    };
+    !property.mappings.is_empty()
 }
 
 /// Copies `base` and clears every field the preset describes, so nothing leaks from the previous brush.
@@ -1509,5 +1546,60 @@ mod tests {
         // AutoInvertOnErase flips Invert only while the brush erases.
         assert!(!texture_config(&ghost_lines_texture(), TextureBlendMode::Subtract, pattern.clone(), 1.0, false).invert);
         assert!(texture_config(&ghost_lines_texture(), TextureBlendMode::Subtract, pattern, 1.0, true).invert);
+    }
+}
+
+#[cfg(test)]
+mod painted_tests {
+    use super::*;
+    use crate::brush::kpp::{CurveOption, Tip, TipShape};
+
+    fn settings_with(tip: Option<Tip>, options: Vec<(OptionKind, CurveOption)>) -> KppSettings {
+        KppSettings {
+            name: "Painted".to_string(),
+            paintop_id: PIXEL_PAINTOP.to_string(),
+            tip,
+            airbrush: false,
+            erase: false,
+            scatter_axis_x: true,
+            scatter_axis_y: true,
+            options,
+            texture: None,
+            paint_op_action: None,
+            laya_smoothing: None,
+            laya_tags: None,
+        }
+    }
+
+    fn auto_tip() -> Tip {
+        Tip {
+            shape: TipShape::Auto { diameter: 10.0, ratio: 1.0, hfade: 1.0, vfade: 1.0, mask_id: "default".into(), antialias: true, spikes: 2.0 },
+            spacing: 0.1,
+            auto_spacing: false,
+            angle: 0.0,
+            density: 1.0,
+            randomness: 0.0,
+        }
+    }
+
+    fn painted_of(settings: &KppSettings) -> Vec<OptionKind> {
+        load_brush(settings, &BrushConfig::default(), &BrushAssets::default()).painted
+    }
+
+    #[test]
+    fn base_values_and_stored_strengths_are_painted_but_unchecked_scatter_is_not() {
+        let unchecked = CurveOption { checked: false, use_curve: false, strength: 2.0, mode: 0, sensors: Vec::new() };
+        let settings = settings_with(Some(auto_tip()), vec![(OptionKind::Scatter, unchecked)]);
+        let painted = painted_of(&settings);
+        assert_eq!(painted, vec![OptionKind::Size, OptionKind::Rotation, OptionKind::Softness, OptionKind::Spacing, OptionKind::Ratio]);
+    }
+
+    #[test]
+    fn checked_scatter_and_stored_flow_are_painted() {
+        let scatter = CurveOption { checked: true, use_curve: false, strength: 0.4, mode: 0, sensors: Vec::new() };
+        let flow = CurveOption { checked: true, use_curve: false, strength: 0.6, mode: 0, sensors: Vec::new() };
+        let settings = settings_with(None, vec![(OptionKind::Scatter, scatter), (OptionKind::Flow, flow)]);
+        let painted = painted_of(&settings);
+        assert!(painted.contains(&OptionKind::Scatter) && painted.contains(&OptionKind::Flow));
     }
 }

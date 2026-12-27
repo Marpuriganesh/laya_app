@@ -75,6 +75,28 @@ pub enum TipShape {
 }
 
 /// The dynamics-capable options. Each is stored under the same key pattern.
+/// Sensor ids the Studio accepts. Only ids already used by this app's sensor tables (the preset mapping and the engine's
+/// `engine_sensor`), so an edit can never write an id Krita would not read back.
+pub const KRITA_SENSOR_IDS: [&str; 12] = [
+    "pressure",
+    "xtilt",
+    "ytilt",
+    "declination",
+    "ascension",
+    "speed",
+    "drawingangle",
+    "rotation",
+    "fuzzy",
+    "fuzzystroke",
+    "distance",
+    "fade",
+];
+
+/// True for a sensor id in `KRITA_SENSOR_IDS`.
+pub fn is_known_sensor_id(id: &str) -> bool {
+    KRITA_SENSOR_IDS.contains(&id)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionKind {
     Size,
@@ -106,6 +128,16 @@ impl OptionKind {
     /// Only Opacity and Flow. Every other curve option has a checkbox.
     pub fn is_checkable(self) -> bool {
         !matches!(self, Self::Opacity | Self::Flow)
+    }
+
+    /// Krita option name without the trailing slash, e.g. `Size` or `Texture/Strength`. The Studio uses it as the key.
+    pub fn name(self) -> &'static str {
+        self.prefix().trim_end_matches('/')
+    }
+
+    /// The option with this `name()`, or `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     pub fn prefix(self) -> &'static str {

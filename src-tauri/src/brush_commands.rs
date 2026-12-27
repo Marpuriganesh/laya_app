@@ -6,7 +6,7 @@ use sketch_core::{
 };
 use sketch_core::brush::preset_load::SensorCurve;
 use crate::preset_dto::{curve_point_dto, CurvePointDto};
-use crate::studio_edit::apply_edits_to_config;
+use crate::studio_edit::edited_load;
 use crate::studio_session::{PresetEdits, StudioState};
 use crate::{preset_store, resources};
 use tauri::State;
@@ -15,7 +15,6 @@ use tauri::State;
 const DEFAULT_ARTWORK_WIDTH: u32 = 2480;
 const DEFAULT_ARTWORK_HEIGHT: u32 = 3508;
 use sketch_core::brush::kpp::SpacingPair;
-use sketch_core::brush::preset_files;
 use std::sync::Mutex;
 
 /// Shared application state managing the active Rust composite canvas stack and brush engine.
@@ -931,12 +930,20 @@ pub async fn rust_resource_set_active_pattern(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrushConfigDto {
-    pub diameter: f32,
-    pub spacing: f32,
+    /// `None` keeps the engine's current size. A loaded preset owns it, so a config write must not overwrite it.
+    #[serde(default)]
+    pub diameter: Option<f32>,
+    /// `None` keeps the engine's current spacing (see `diameter`).
+    #[serde(default)]
+    pub spacing: Option<f32>,
     pub softness: f32,
     pub color: [u8; 4],
-    pub opacity: f32,
-    pub flow: f32,
+    /// `None` keeps the engine's current opacity (see `diameter`).
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    /// `None` keeps the engine's current flow (see `diameter`).
+    #[serde(default)]
+    pub flow: Option<f32>,
     #[serde(default)]
     pub is_erase: bool,
     #[serde(default = "default_true")]
@@ -981,14 +988,15 @@ impl From<BrushConfigDto> for BrushConfig {
         };
 
         Self {
-            diameter: dto.diameter,
-            spacing: dto.spacing,
+            // Placeholders: `rust_brush_set_config` replaces them with the engine's values when the DTO omits them.
+            diameter: dto.diameter.unwrap_or_default(),
+            spacing: dto.spacing.unwrap_or_default(),
             // The DTO has no auto flag. The write in `rust_brush_set_config` keeps the preset's value.
             auto_spacing: false,
             softness: dto.softness,
             color: dto.color,
-            opacity: dto.opacity,
-            flow: dto.flow,
+            opacity: dto.opacity.unwrap_or_default(),
+            flow: dto.flow.unwrap_or_default(),
             size_by_pressure: dto.size_by_pressure.unwrap_or(false),
             opacity_by_pressure: dto.opacity_by_pressure.unwrap_or(false),
             is_erase: dto.is_erase,
@@ -1008,6 +1016,16 @@ impl From<BrushConfigDto> for BrushConfig {
             scatter: Default::default(),
         }
     }
+}
+
+/// Size, spacing, opacity and flow of a config write. A value the DTO omits keeps the engine's current one.
+fn kept_levels(dto: &BrushConfigDto, current: &BrushConfig) -> (f32, f32, f32, f32) {
+    (
+        dto.diameter.unwrap_or(current.diameter),
+        dto.spacing.unwrap_or(current.spacing),
+        dto.opacity.unwrap_or(current.opacity),
+        dto.flow.unwrap_or(current.flow),
+    )
 }
 
 /// Picks the tip for a config write. A write that carries no tip fields keeps the current tip,
@@ -1047,7 +1065,12 @@ pub async fn rust_brush_set_config(config: BrushConfigDto) -> Result<(), String>
         let carries_tip = config.aspect_ratio.is_some() || config.angle_radians.is_some();
         let size_by_pressure = config.size_by_pressure;
         let opacity_by_pressure = config.opacity_by_pressure;
+        let (diameter, spacing, opacity, flow) = kept_levels(&config, &session.engine.config);
         let mut new_config: BrushConfig = config.into();
+        new_config.diameter = diameter;
+        new_config.spacing = spacing;
+        new_config.opacity = opacity;
+        new_config.flow = flow;
         new_config.pressure_lut = existing_lut;
         new_config.moving_average = existing_moving_average;
         new_config.pull_string = existing_pull_string;
@@ -1320,13 +1343,11 @@ pub async fn rust_brush_load_preset(app: tauri::AppHandle, state: State<'_, Stud
     let (presets_dir, brushes_dir) = crate::preset_commands::preset_dirs(&app)?;
     let patterns_dir = resources::get_resources_root(&app).join("patterns");
     let base = current_engine_config()?;
-    let mut loaded = preset_files::load_brush_from_files(&presets_dir.join(&preset_id), &brushes_dir, &patterns_dir, &base)
-        .map_err(|error| error.to_string())?;
+    let unsaved = state.inner.lock().unwrap().edits_of(&preset_id);
+    let (_, mut loaded) = edited_load(&presets_dir, &brushes_dir, &patterns_dir, &preset_id, &unsaved, &base)?;
     if loaded.config.is_erase {
         loaded.config.blend_mode = ColorBlendMode::Erase;
     }
-    let unsaved = state.inner.lock().unwrap().edits_of(&preset_id);
-    apply_edits_to_config(&mut loaded.config, &unsaved);
     if cfg!(debug_assertions) {
         match crate::brush_record::capture_preset(&presets_dir.join(&preset_id), &brushes_dir, &patterns_dir) {
             Ok(copy) => crate::brush_record::note_preset(copy),
@@ -1349,7 +1370,7 @@ fn current_engine_config() -> Result<BrushConfig, String> {
     Ok(session.engine.config.clone())
 }
 
-fn install_engine_config(config: BrushConfig, preset_id: &str) -> Result<(), String> {
+pub(crate) fn install_engine_config(config: BrushConfig, preset_id: &str) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let session = guard.as_mut().ok_or("native brush engine is not running")?;
     session.engine.config = config;
@@ -1378,13 +1399,13 @@ fn load_result_dto(config: &BrushConfig, engine_supported: bool, ignored: Vec<St
     }
 }
 
-/// Applies `edits` to the live engine config, but only when `preset_id` is the preset loaded in the engine.
-/// A preset that is not loaded leaves the engine alone.
-pub(crate) fn apply_edits_if_loaded(preset_id: &str, edits: &PresetEdits) {
-    let mut guard = GLOBAL_SESSION.lock().unwrap();
-    if let Some(session) = guard.as_mut().filter(|session| session.loaded_preset_id.as_deref() == Some(preset_id)) {
-        apply_edits_to_config(&mut session.engine.config, edits);
-    }
+/// The live engine config, but only when `preset_id` is the preset loaded in the engine. `None` for any other preset.
+pub(crate) fn live_config_of_loaded(preset_id: &str) -> Option<BrushConfig> {
+    let guard = GLOBAL_SESSION.lock().unwrap();
+    guard
+        .as_ref()
+        .filter(|session| session.loaded_preset_id.as_deref() == Some(preset_id))
+        .map(|session| session.engine.config.clone())
 }
 
 /// Krita's range for both spacing values (`KisSpacingSelectionWidget`): 0.01 to 10.
@@ -1527,14 +1548,29 @@ mod tests {
         assert_eq!(dto.opacity_by_pressure, None);
     }
 
+    #[test]
+    fn test_levels_omitted_by_the_dto_keep_the_engine_values() {
+        let dto: BrushConfigDto = serde_json::from_str(r#"{"softness":0,"color":[0,0,0,255]}"#).unwrap();
+        assert_eq!((dto.diameter, dto.spacing, dto.opacity, dto.flow), (None, None, None, None));
+        let current = BrushConfig { diameter: 14.0, spacing: 0.3, opacity: 0.6, flow: 0.4, ..BrushConfig::default() };
+        assert_eq!(kept_levels(&dto, &current), (14.0, 0.3, 0.6, 0.4));
+    }
+
+    #[test]
+    fn test_levels_sent_by_the_dto_win_over_the_engine() {
+        let dto = BrushConfigDto { diameter: Some(5.0), spacing: Some(0.2), opacity: Some(0.9), flow: Some(0.8), ..base_dto() };
+        let current = BrushConfig { diameter: 14.0, spacing: 0.3, opacity: 0.6, flow: 0.4, ..BrushConfig::default() };
+        assert_eq!(kept_levels(&dto, &current), (5.0, 0.2, 0.9, 0.8));
+    }
+
     fn base_dto() -> BrushConfigDto {
         BrushConfigDto {
-            diameter: 20.0,
-            spacing: 0.1,
+            diameter: Some(20.0),
+            spacing: Some(0.1),
             softness: 0.0,
             color: [0, 0, 0, 255],
-            opacity: 1.0,
-            flow: 1.0,
+            opacity: Some(1.0),
+            flow: Some(1.0),
             size_by_pressure: Some(false),
             opacity_by_pressure: Some(false),
             is_erase: false,
@@ -1707,7 +1743,7 @@ mod bundle_dynamics_fixture {
             if !name.ends_with(".kpp") {
                 continue;
             }
-            match preset_files::load_brush_from_files(&presets_dir.join(&name), &brushes_dir, &patterns_dir, &base) {
+            match sketch_core::brush::preset_files::load_brush_from_files(&presets_dir.join(&name), &brushes_dir, &patterns_dir, &base) {
                 Ok(loaded) => {
                     fixture.insert(name, studio_curves(&loaded.dynamics_curves));
                 }

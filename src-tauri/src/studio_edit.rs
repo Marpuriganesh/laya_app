@@ -1,13 +1,18 @@
-//! Maps unsaved Studio edits onto a preset's settings (for saving) and onto the live engine config.
-//! Only the four edited fields change; every other setting keeps its value.
+//! Maps unsaved Studio edits onto a preset's settings. `edited_load` is the one path to an edited engine config,
+//! so the snapshot, the live engine and a reopened file agree. Only edited fields change; the rest keep their values.
 
 use crate::preset_apply::{option_mut, set_base_size};
 use crate::preset_commands::predefined_tip_width;
 use crate::preset_store;
-use crate::studio_session::{PresetEdits, SpacingEdit};
-use sketch_core::brush::kpp::{KppSettings, OptionKind, Tip, TipShape};
+use crate::studio_session::{OptionEdit, PresetEdits, SensorEdit, SpacingEdit};
+use sketch_core::brush::kpp::{is_known_sensor_id, CurveOption, KppSettings, OptionKind, Sensor, SpacingPair, Tip, TipShape};
+use sketch_core::brush::preset_files;
+use sketch_core::brush::preset_load::LoadedBrush;
 use sketch_core::brush::BrushConfig;
 use std::path::Path;
+
+/// Two floats closer than this are the same setting.
+const FLOAT_TOLERANCE: f32 = 1e-5;
 
 /// Writes the unsaved `edits` into `settings`. A size edit on a predefined tip needs the tip image width.
 pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, tip_width: Option<u32>) -> Result<(), String> {
@@ -23,7 +28,45 @@ pub fn apply_edits(settings: &mut KppSettings, edits: &PresetEdits, tip_width: O
     if let Some(spacing) = edits.spacing {
         set_spacing(settings, spacing)?;
     }
+    if let Some(axis_x) = edits.scatter_axis_x {
+        settings.scatter_axis_x = axis_x;
+    }
+    if let Some(axis_y) = edits.scatter_axis_y {
+        settings.scatter_axis_y = axis_y;
+    }
+    for kind in OptionKind::ALL {
+        if let Some(option_edit) = edits.options.get(kind.name()) {
+            apply_option(settings, kind, option_edit);
+        }
+    }
     Ok(())
+}
+
+/// Sets the edited fields of one curve option. The option is added with defaults when the file lacks it.
+fn apply_option(settings: &mut KppSettings, kind: OptionKind, edit: &OptionEdit) {
+    let option = option_mut(settings, kind);
+    if let Some(enabled) = edit.enabled {
+        option.checked = enabled;
+    }
+    if let Some(strength) = edit.strength {
+        option.strength = strength;
+    }
+    if let Some(use_curve) = edit.use_curve {
+        option.use_curve = use_curve;
+    }
+    if let Some(mode) = edit.curve_mode {
+        option.mode = mode;
+    }
+    if let Some(sensors) = &edit.sensors {
+        option.sensors = merge_sensors(sensors, &option.sensors);
+    }
+}
+
+/// The new sensor list: the requested sensors, then the file's sensors whose ids this app does not know.
+/// Unknown ids are kept as they are, because the app cannot tell what they mean and must not drop them.
+pub fn merge_sensors(requested: &[SensorEdit], existing: &[Sensor]) -> Vec<Sensor> {
+    let unknown = existing.iter().filter(|sensor| !is_known_sensor_id(&sensor.id)).cloned();
+    requested.iter().map(SensorEdit::to_sensor).chain(unknown).collect()
 }
 
 /// Size lives in the tip: `diameter` for auto tips, `scale * width` for predefined tips.
@@ -49,34 +92,102 @@ fn tip_or_error(settings: &mut KppSettings) -> Result<&mut Tip, String> {
     settings.tip.as_mut().ok_or_else(|| "this preset has no tip, so its size and spacing cannot be saved".to_string())
 }
 
-/// Writes the unsaved `edits` into the engine config. Only the edited fields change.
-pub fn apply_edits_to_config(config: &mut BrushConfig, edits: &PresetEdits) {
-    if let Some(size) = edits.size {
-        config.diameter = size;
-    }
-    if let Some(opacity) = edits.opacity {
-        config.opacity = opacity;
-    }
-    if let Some(flow) = edits.flow {
-        config.flow = flow;
-    }
-    if let Some(spacing) = edits.spacing {
-        config.spacing = spacing.value;
-        config.auto_spacing = spacing.auto;
+/// The size a preset's file gives: the auto diameter, or `scale * width` for a predefined tip. `None` when the width is unknown.
+fn file_size(settings: &KppSettings, tip_width: Option<u32>) -> Option<f32> {
+    match &settings.tip.as_ref()?.shape {
+        TipShape::Auto { diameter, .. } => Some(*diameter),
+        TipShape::Predefined { scale, .. } => tip_width.filter(|width| *width > 0).map(|width| scale * width as f32),
     }
 }
 
-/// The four values of `config` as edits, so the engine can be set back to a saved state.
-pub fn config_values_as_edits(config: &BrushConfig) -> PresetEdits {
-    PresetEdits {
-        size: Some(config.diameter),
-        opacity: Some(config.opacity),
-        flow: Some(config.flow),
-        spacing: Some(SpacingEdit { value: config.spacing, auto: config.auto_spacing }),
+/// Removes every edit that already equals the file's value, so a change back to the file reads as clean.
+/// An edit the file does not have yet (an option it lacks, say) is kept.
+pub fn drop_unchanged(mut edits: PresetEdits, settings: &KppSettings, tip_width: Option<u32>) -> PresetEdits {
+    edits.size = unchanged(edits.size, file_size(settings, tip_width), near);
+    edits.opacity = unchanged(edits.opacity, strength_of(settings, OptionKind::Opacity), near);
+    edits.flow = unchanged(edits.flow, strength_of(settings, OptionKind::Flow), near);
+    edits.spacing = unchanged(edits.spacing, settings.tip.as_ref().map(spacing_of_tip), same_spacing);
+    edits.scatter_axis_x = unchanged(edits.scatter_axis_x, Some(settings.scatter_axis_x), exact);
+    edits.scatter_axis_y = unchanged(edits.scatter_axis_y, Some(settings.scatter_axis_y), exact);
+    for kind in OptionKind::ALL {
+        if let (Some(edit), Some(option)) = (edits.options.get_mut(kind.name()), settings.option(kind)) {
+            drop_unchanged_option(edit, option);
+        }
     }
+    edits.drop_empty_options();
+    edits
+}
+
+/// Clears each field of `edit` that equals the file's option. The sensors count as equal when the merged list is the file's.
+fn drop_unchanged_option(edit: &mut OptionEdit, option: &CurveOption) {
+    edit.enabled = unchanged(edit.enabled, Some(option.checked), exact);
+    edit.strength = unchanged(edit.strength, Some(option.strength), near);
+    edit.use_curve = unchanged(edit.use_curve, Some(option.use_curve), exact);
+    edit.curve_mode = unchanged(edit.curve_mode, Some(option.mode), exact);
+    let same_sensors = edit.sensors.as_ref().is_some_and(|sensors| merge_sensors(sensors, &option.sensors) == option.sensors);
+    if same_sensors {
+        edit.sensors = None;
+    }
+}
+
+/// `edit` unless it equals `file`, in which case `None` (the file's value is kept).
+fn unchanged<T: Copy>(edit: Option<T>, file: Option<T>, same: fn(T, T) -> bool) -> Option<T> {
+    match (edit, file) {
+        (Some(value), Some(saved)) if same(value, saved) => None,
+        _ => edit,
+    }
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= FLOAT_TOLERANCE * a.abs().max(1.0)
+}
+
+fn exact<T: PartialEq>(a: T, b: T) -> bool {
+    a == b
+}
+
+fn same_spacing(a: SpacingEdit, b: SpacingEdit) -> bool {
+    a.auto == b.auto && near(a.value, b.value)
+}
+
+fn spacing_of_tip(tip: &Tip) -> SpacingEdit {
+    SpacingEdit { value: tip.spacing, auto: tip.auto_spacing }
+}
+
+fn strength_of(settings: &KppSettings, kind: OptionKind) -> Option<f32> {
+    settings.option(kind).map(|option| option.strength)
+}
+
+/// The file's pair with the value in use replaced by the edited spacing, which is what a save writes.
+fn spacing_pair_after(pair: SpacingPair, tip: Option<&Tip>) -> SpacingPair {
+    match tip {
+        None => pair,
+        Some(tip) if tip.auto_spacing => SpacingPair { auto_coeff: tip.spacing, ..pair },
+        Some(tip) => SpacingPair { fixed: tip.spacing, ..pair },
+    }
+}
+
+/// The file of `preset_id` with `edits` applied, and the engine config that loads from it. The Studio snapshot and
+/// the live engine both use this, so an unsaved edit shows and plays exactly as the saved file would load.
+pub fn edited_load(
+    presets_dir: &Path,
+    brushes_dir: &Path,
+    patterns_dir: &Path,
+    preset_id: &str,
+    edits: &PresetEdits,
+    base: &BrushConfig,
+) -> Result<(KppSettings, LoadedBrush), String> {
+    let document = preset_store::load(presets_dir, preset_id).map_err(|error| error.to_string())?;
+    let mut settings = document.settings().map_err(|error| error.to_string())?;
+    let tip_width = predefined_tip_width(brushes_dir, settings.tip.as_ref().map(|tip| &tip.shape));
+    apply_edits(&mut settings, edits, tip_width)?;
+    let spacing = spacing_pair_after(document.spacing_pair(), settings.tip.as_ref());
+    let loaded = preset_files::load_brush_from_settings(&settings, spacing, brushes_dir, patterns_dir, base);
+    Ok((settings, loaded))
 }
 
 /// Saves `edits` into preset `preset_id`: overwrites it, or saves a copy named `new_name` and returns its id.
+/// The file keeps every value the edits do not touch.
 pub fn save_edits(
     presets_dir: &Path,
     brushes_dir: &Path,
@@ -105,10 +216,29 @@ mod tests {
     use super::*;
     use crate::preset_dto::{preset_dto, PresetDto};
     use crate::preset_store::test_support::TestDir;
-    use sketch_core::brush::kpp::{CurveOption, KppDocument};
+    use crate::studio_session::{KindName, PointEdit, ScatterAxisId, StudioChange};
+    use sketch_core::brush::kpp::{CurvePoint, KppDocument, Sensor};
     use std::fs;
 
     const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
+
+    /// A preset whose Rotation curve is shared: both sensors use the one `RotationcommonCurve`.
+    const SHARED_ROTATION_XML: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Preset paintopid=\"paintbrush\" name=\"Shared\">",
+        "<param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" BrushVersion=\"2\" spacing=\"0.1\" angle=\"0\" density=\"1\" randomness=\"0\"><MaskGenerator type=\"circle\" id=\"default\" antialiasEdges=\"1\" diameter=\"10\" ratio=\"1\" hfade=\"1\" vfade=\"1\" spikes=\"2\"/></Brush>]]></param>",
+        "<param name=\"PressureRotation\" type=\"internal\">true</param>",
+        "<param name=\"RotationUseCurve\" type=\"internal\">true</param>",
+        "<param name=\"RotationValue\" type=\"internal\">1</param>",
+        "<param name=\"RotationcurveMode\" type=\"internal\">1</param>",
+        "<param name=\"RotationUseSameCurve\" type=\"internal\">true</param>",
+        "<param name=\"RotationcommonCurve\" type=\"string\"><![CDATA[0,0.25;1,1;]]></param>",
+        "<param name=\"RotationSensor\" type=\"string\"><![CDATA[<!DOCTYPE params><params id=\"sensorslist\"><ChildSensor id=\"pressure\"></ChildSensor><ChildSensor id=\"speed\"></ChildSensor></params>]]></param>",
+        "</Preset>"
+    );
+
+    fn settings_of(bytes: &[u8]) -> KppSettings {
+        KppDocument::parse(bytes).unwrap().settings().unwrap()
+    }
 
     fn auto_tip(diameter: f32, spacing: f32, auto_spacing: bool) -> Tip {
         Tip {
@@ -161,6 +291,26 @@ mod tests {
         settings.option(OptionKind::Opacity).map(|option: &CurveOption| option.strength).unwrap()
     }
 
+    fn kind(name: &str) -> KindName {
+        KindName(OptionKind::from_name(name).unwrap())
+    }
+
+    /// Edits made through the same change path the command uses (`record`), so tests cover the real routing.
+    fn edits_from(changes: Vec<StudioChange>) -> PresetEdits {
+        let mut edits = PresetEdits::default();
+        for change in changes {
+            edits.record(change);
+        }
+        edits
+    }
+
+    fn sensor_edit(id: &str, points: &[(f32, f32)]) -> SensorEdit {
+        SensorEdit {
+            id: id.to_string(),
+            points: points.iter().map(|&(input, output)| PointEdit { input, output, is_corner: false }).collect(),
+        }
+    }
+
     #[test]
     fn size_sets_auto_tip_diameter() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
@@ -195,92 +345,229 @@ mod tests {
     }
 
     #[test]
-    fn fixed_spacing_writes_spacing_and_keeps_auto_off() {
+    fn fixed_and_auto_spacing_write_the_tip_value_and_flag() {
         let mut settings = settings_with(Some(auto_tip(12.0, 0.1, true)));
-        let edits = PresetEdits { spacing: Some(SpacingEdit { value: 0.25, auto: false }), ..PresetEdits::default() };
-        apply_edits(&mut settings, &edits, None).unwrap();
-        let tip = settings.tip.unwrap();
-        assert_eq!((tip.spacing, tip.auto_spacing), (0.25, false));
-    }
-
-    #[test]
-    fn auto_spacing_writes_the_coefficient_and_sets_the_flag() {
-        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
-        let edits = PresetEdits { spacing: Some(SpacingEdit { value: 2.0, auto: true }), ..PresetEdits::default() };
-        apply_edits(&mut settings, &edits, None).unwrap();
-        let tip = settings.tip.unwrap();
-        assert_eq!((tip.spacing, tip.auto_spacing), (2.0, true));
-    }
-
-    #[test]
-    fn opacity_and_flow_write_their_option_strengths() {
-        let mut settings = settings_with(None);
-        let edits = PresetEdits { opacity: Some(0.4), flow: Some(0.6), ..PresetEdits::default() };
-        apply_edits(&mut settings, &edits, None).unwrap();
-        assert_eq!(opacity_of(&settings), 0.4);
-        assert_eq!(settings.option(OptionKind::Flow).unwrap().strength, 0.6);
+        let fixed = PresetEdits { spacing: Some(SpacingEdit { value: 0.25, auto: false }), ..PresetEdits::default() };
+        apply_edits(&mut settings, &fixed, None).unwrap();
+        assert_eq!((settings.tip.as_ref().unwrap().spacing, settings.tip.as_ref().unwrap().auto_spacing), (0.25, false));
+        let auto = PresetEdits { spacing: Some(SpacingEdit { value: 2.0, auto: true }), ..PresetEdits::default() };
+        apply_edits(&mut settings, &auto, None).unwrap();
+        assert_eq!((settings.tip.as_ref().unwrap().spacing, settings.tip.as_ref().unwrap().auto_spacing), (2.0, true));
     }
 
     #[test]
     fn empty_edits_change_nothing() {
-        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        let before = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        let mut settings = before.clone();
         apply_edits(&mut settings, &PresetEdits::default(), None).unwrap();
-        let tip = settings.tip.unwrap();
-        assert!(matches!(tip.shape, TipShape::Auto { diameter, .. } if diameter == 12.0));
-        assert_eq!((tip.spacing, tip.auto_spacing), (0.1, false));
+        assert_eq!(settings, before);
     }
 
     #[test]
-    fn engine_config_gets_only_the_edited_fields() {
-        let mut config = BrushConfig::default();
-        let before = config.clone();
-        let edits = PresetEdits { size: Some(7.0), spacing: Some(SpacingEdit { value: 3.0, auto: true }), ..PresetEdits::default() };
-        apply_edits_to_config(&mut config, &edits);
-        assert_eq!((config.diameter, config.spacing, config.auto_spacing), (7.0, 3.0, true));
-        assert_eq!((config.opacity, config.flow), (before.opacity, before.flow));
+    fn option_fields_and_scatter_axes_are_written() {
+        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        let edits = edits_from(vec![
+            StudioChange::OptionEnabled { kind: kind("Rotation"), value: true },
+            StudioChange::OptionStrength { kind: kind("Rotation"), value: 0.4 },
+            StudioChange::OptionUseCurve { kind: kind("Rotation"), value: true },
+            StudioChange::OptionCurveMode { kind: kind("Rotation"), value: 3 },
+            StudioChange::OptionSensors { kind: kind("Rotation"), sensors: vec![sensor_edit("speed", &[(0.0, 0.0), (1.0, 1.0)])] },
+            StudioChange::ScatterAxis { axis: ScatterAxisId::Y, value: false },
+        ]);
+        apply_edits(&mut settings, &edits, None).unwrap();
+        let rotation = settings.option(OptionKind::Rotation).unwrap();
+        assert!(rotation.checked && rotation.use_curve);
+        assert_eq!((rotation.strength, rotation.mode), (0.4, 3));
+        assert_eq!(rotation.sensors, vec![Sensor { id: "speed".into(), curve: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)] }]);
+        assert_eq!((settings.scatter_axis_x, settings.scatter_axis_y), (true, false));
     }
 
     #[test]
-    fn config_values_round_trip_as_edits() {
-        let mut config = BrushConfig::default();
-        config.opacity = 0.2;
-        config.auto_spacing = true;
-        let edits = config_values_as_edits(&config);
-        assert_eq!(edits.opacity, Some(0.2));
-        assert_eq!(edits.spacing, Some(SpacingEdit { value: config.spacing, auto: true }));
-    }
-
-    fn write_studio_pen(presets: &Path) {
-        fs::write(presets.join("Pen.kpp"), STUDIO_PEN).unwrap();
-    }
-
-    fn dto_of(presets: &Path) -> PresetDto {
-        let settings = KppDocument::parse(&fs::read(presets.join("Pen.kpp")).unwrap()).unwrap().settings().unwrap();
-        preset_dto("Pen.kpp", &settings, Vec::new(), None)
+    fn sensor_list_replaces_known_sensors_and_keeps_unknown_ids_from_the_file() {
+        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        let unknown = Sensor { id: "hovering".into(), curve: vec![CurvePoint::corner(0.2, 0.3)] };
+        settings.options = vec![(OptionKind::Size, CurveOption { checked: true, use_curve: true, strength: 1.0, mode: 0, sensors: vec![Sensor { id: "pressure".into(), curve: Vec::new() }, unknown.clone()] })];
+        let edits = edits_from(vec![StudioChange::OptionSensors { kind: kind("Size"), sensors: vec![sensor_edit("speed", &[])] }]);
+        apply_edits(&mut settings, &edits, None).unwrap();
+        let sensors = &settings.option(OptionKind::Size).unwrap().sensors;
+        assert_eq!(sensors, &vec![Sensor { id: "speed".into(), curve: Vec::new() }, unknown]);
     }
 
     #[test]
-    fn save_then_reopen_keeps_the_change_and_leaves_other_params_untouched() {
-        let presets = TestDir::new("studio_save_reopen");
-        let brushes = TestDir::new("studio_save_reopen_brushes");
-        write_studio_pen(presets.path());
-        let before = dto_of(presets.path());
-        let edits = PresetEdits { opacity: Some(0.25), ..PresetEdits::default() };
+    fn drop_unchanged_removes_edits_that_equal_the_file() {
+        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        settings.options = vec![(OptionKind::Rotation, CurveOption { checked: true, use_curve: false, strength: 0.5, mode: 0, sensors: vec![Sensor { id: "speed".into(), curve: Vec::new() }] })];
+        let edits = edits_from(vec![
+            StudioChange::Size { value: 12.0 },
+            StudioChange::Spacing { value: 0.1, auto: false },
+            StudioChange::OptionStrength { kind: kind("Rotation"), value: 0.5 },
+            StudioChange::OptionSensors { kind: kind("Rotation"), sensors: vec![sensor_edit("speed", &[])] },
+            StudioChange::ScatterAxis { axis: ScatterAxisId::X, value: true },
+        ]);
+        assert!(drop_unchanged(edits, &settings, None).is_empty());
+    }
 
-        assert_eq!(save_edits(presets.path(), brushes.path(), "Pen.kpp", &edits, None).unwrap(), "Pen.kpp");
+    #[test]
+    fn drop_unchanged_keeps_real_changes_and_options_the_file_lacks() {
+        let mut settings = settings_with(Some(auto_tip(12.0, 0.1, false)));
+        settings.options = vec![(OptionKind::Rotation, CurveOption { checked: true, use_curve: false, strength: 0.5, mode: 0, sensors: Vec::new() })];
+        let edits = edits_from(vec![
+            StudioChange::Size { value: 13.0 },
+            StudioChange::OptionStrength { kind: kind("Rotation"), value: 0.5 },
+            StudioChange::OptionStrength { kind: kind("Softness"), value: 0.5 },
+        ]);
+        let kept = drop_unchanged(edits, &settings, None);
+        assert_eq!(kept.size, Some(13.0));
+        assert!(!kept.options.contains_key("Rotation"));
+        assert_eq!(kept.options["Softness"].strength, Some(0.5));
+    }
 
-        let after = dto_of(presets.path());
-        assert_eq!(after.engine_parameters.base_opacity, 0.25);
-        let mut expected = after;
-        expected.engine_parameters.base_opacity = before.engine_parameters.base_opacity;
-        assert_eq!(serde_json::to_value(&expected).unwrap(), serde_json::to_value(&before).unwrap());
+    #[test]
+    fn engine_load_of_edits_equals_loading_the_saved_file() {
+        let presets = TestDir::new("studio_edit_load_equal");
+        let brushes = TestDir::new("studio_edit_load_equal_brushes");
+        let patterns = TestDir::new("studio_edit_load_equal_patterns");
+        fs::write(presets.path().join("Pen.kpp"), STUDIO_PEN).unwrap();
+        let edits = edits_from(vec![
+            StudioChange::Size { value: 9.0 },
+            StudioChange::Flow { value: 0.35 },
+            StudioChange::OptionEnabled { kind: kind("Scatter"), value: true },
+            StudioChange::OptionStrength { kind: kind("Scatter"), value: 2.0 },
+        ]);
+        let base = BrushConfig::default();
+        let (_, live) = edited_load(presets.path(), brushes.path(), patterns.path(), "Pen.kpp", &edits, &base).unwrap();
+        save_edits(presets.path(), brushes.path(), "Pen.kpp", &edits, None).unwrap();
+        let (_, reopened) = edited_load(presets.path(), brushes.path(), patterns.path(), "Pen.kpp", &PresetEdits::default(), &base).unwrap();
+        assert_eq!(live.config, reopened.config);
+        assert_eq!(live.painted, reopened.painted);
+        assert_eq!(live.ignored, reopened.ignored);
+    }
+
+    /// Options sorted into  order. An option the edit adds is appended, but the file lists them in its own order.
+    fn in_kind_order(mut settings: KppSettings) -> KppSettings {
+        settings.options.sort_by_key(|(kind, _)| OptionKind::ALL.iter().position(|candidate| candidate == kind));
+        settings
+    }
+
+    /// Saves `edits` to a fresh copy of the studio pen and returns the file's settings after the reopen.
+    fn save_and_reopen(edits: &PresetEdits, label: &str) -> (KppSettings, KppSettings) {
+        let presets = TestDir::new(label);
+        let brushes = TestDir::new(&format!("{label}_brushes"));
+        fs::write(presets.path().join("Pen.kpp"), STUDIO_PEN).unwrap();
+        let before = settings_of(STUDIO_PEN);
+        let mut expected = before.clone();
+        apply_edits(&mut expected, edits, predefined_tip_width(brushes.path(), before.tip.as_ref().map(|tip| &tip.shape))).unwrap();
+        save_edits(presets.path(), brushes.path(), "Pen.kpp", edits, None).unwrap();
+        let reopened = settings_of(&fs::read(presets.path().join("Pen.kpp")).unwrap());
+        (expected, reopened)
+    }
+
+    #[test]
+    fn every_field_survives_save_and_reopen() {
+        let cases = vec![
+            ("size", edits_from(vec![StudioChange::Size { value: 21.0 }])),
+            ("opacity", edits_from(vec![StudioChange::Opacity { value: 0.2 }])),
+            ("flow", edits_from(vec![StudioChange::Flow { value: 0.7 }])),
+            ("spacing", edits_from(vec![StudioChange::Spacing { value: 3.0, auto: true }])),
+            ("scatter-x", edits_from(vec![StudioChange::ScatterAxis { axis: ScatterAxisId::X, value: false }])),
+            ("scatter-y", edits_from(vec![StudioChange::ScatterAxis { axis: ScatterAxisId::Y, value: false }])),
+            ("enabled", edits_from(vec![StudioChange::OptionEnabled { kind: kind("Ratio"), value: true }])),
+            ("strength", edits_from(vec![StudioChange::OptionStrength { kind: kind("Softness"), value: 0.33 }])),
+            ("use-curve", edits_from(vec![StudioChange::OptionUseCurve { kind: kind("Spacing"), value: true }])),
+            ("curve-mode", edits_from(vec![StudioChange::OptionCurveMode { kind: kind("Texture/Strength"), value: 4 }])),
+            ("sensors", edits_from(vec![StudioChange::OptionSensors { kind: kind("Rotation"), sensors: vec![sensor_edit("fuzzy", &[(0.0, 0.5), (1.0, 1.0)])] }])),
+        ];
+        for (label, edits) in cases {
+            let (expected, reopened) = save_and_reopen(&edits, &format!("studio_roundtrip_{label}"));
+            assert_eq!(in_kind_order(reopened), in_kind_order(expected), "{label} did not survive save and reopen");
+        }
+    }
+
+    #[test]
+    fn save_writes_only_the_changed_params() {
+        let presets = TestDir::new("studio_only_changed");
+        let brushes = TestDir::new("studio_only_changed_brushes");
+        fs::write(presets.path().join("Pen.kpp"), STUDIO_PEN).unwrap();
+        let before = KppDocument::parse(STUDIO_PEN).unwrap();
+        let edits = edits_from(vec![StudioChange::OptionStrength { kind: kind("Ratio"), value: 0.8 }]);
+        save_edits(presets.path(), brushes.path(), "Pen.kpp", &edits, None).unwrap();
+        let after = KppDocument::parse(&fs::read(presets.path().join("Pen.kpp")).unwrap()).unwrap();
+        let changed = changed_params(before.xml(), after.xml());
+        assert!(changed.iter().all(|name| name.contains("Ratio")), "unexpected params changed: {changed:?}");
+        assert!(!changed.is_empty());
+    }
+
+    /// Names of the `<param>` elements whose text differs between two preset XML strings. Params are matched by name.
+    fn changed_params(before: &str, after: &str) -> Vec<String> {
+        let before = params_by_name(before);
+        let after = params_by_name(after);
+        let mut names: Vec<String> = before.keys().chain(after.keys()).cloned().collect();
+        names.sort();
+        names.dedup();
+        names.into_iter().filter(|name| before.get(name) != after.get(name)).collect()
+    }
+
+    fn params_by_name(xml: &str) -> std::collections::BTreeMap<String, String> {
+        xml.split("<param name=\"")
+            .skip(1)
+            .filter_map(|block| {
+                let name = block.split('"').next()?.to_string();
+                let body = block.split("</param>").next()?.to_string();
+                Some((name, body))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_curve_strength_edit_keeps_the_shared_curve() {
+        let presets = TestDir::new("studio_shared_strength");
+        let brushes = TestDir::new("studio_shared_strength_brushes");
+        let shared = KppDocument::with_xml(STUDIO_PEN, SHARED_ROTATION_XML).unwrap();
+        fs::write(presets.path().join("Shared.kpp"), &shared).unwrap();
+        let edits = edits_from(vec![StudioChange::OptionStrength { kind: kind("Rotation"), value: 0.6 }]);
+        save_edits(presets.path(), brushes.path(), "Shared.kpp", &edits, None).unwrap();
+        let saved = KppDocument::parse(&fs::read(presets.path().join("Shared.kpp")).unwrap()).unwrap();
+        let rotation = saved.settings().unwrap().option(OptionKind::Rotation).unwrap().clone();
+        assert_eq!(rotation.strength, 0.6);
+        assert!(saved.xml().contains("<param name=\"RotationUseSameCurve\" type=\"internal\">true</param>"));
+        assert!(rotation.sensors.iter().all(|sensor| sensor.curve == vec![CurvePoint::new(0.0, 0.25), CurvePoint::new(1.0, 1.0)]));
+    }
+
+    #[test]
+    fn shared_curve_sensor_edit_switches_to_per_sensor_curves() {
+        let presets = TestDir::new("studio_shared_sensors");
+        let brushes = TestDir::new("studio_shared_sensors_brushes");
+        let shared = KppDocument::with_xml(STUDIO_PEN, SHARED_ROTATION_XML).unwrap();
+        fs::write(presets.path().join("Shared.kpp"), &shared).unwrap();
+        let edits = edits_from(vec![StudioChange::OptionSensors {
+            kind: kind("Rotation"),
+            sensors: vec![sensor_edit("pressure", &[(0.0, 0.0), (0.5, 0.9), (1.0, 1.0)]), sensor_edit("speed", &[])],
+        }]);
+        save_edits(presets.path(), brushes.path(), "Shared.kpp", &edits, None).unwrap();
+        let saved = KppDocument::parse(&fs::read(presets.path().join("Shared.kpp")).unwrap()).unwrap();
+        assert!(saved.xml().contains("<param name=\"RotationUseSameCurve\" type=\"internal\">false</param>"));
+        let rotation = saved.settings().unwrap().option(OptionKind::Rotation).unwrap().clone();
+        assert_eq!(rotation.sensors[0].curve.len(), 3);
+        assert!(rotation.sensors[1].curve.is_empty());
+    }
+
+    #[test]
+    fn value_equal_to_the_file_is_clean_after_reload() {
+        let presets = TestDir::new("studio_equal_clean");
+        let brushes = TestDir::new("studio_equal_clean_brushes");
+        let shared = KppDocument::with_xml(STUDIO_PEN, SHARED_ROTATION_XML).unwrap();
+        fs::write(presets.path().join("Shared.kpp"), &shared).unwrap();
+        let (settings, _) = edited_load(presets.path(), brushes.path(), brushes.path(), "Shared.kpp", &PresetEdits::default(), &BrushConfig::default()).unwrap();
+        let file_strength = settings.option(OptionKind::Rotation).unwrap().strength;
+        let edits = edits_from(vec![StudioChange::OptionStrength { kind: kind("Rotation"), value: file_strength }]);
+        assert!(drop_unchanged(edits, &settings, None).is_empty());
     }
 
     #[test]
     fn save_as_new_copies_the_edit_and_keeps_the_source() {
         let presets = TestDir::new("studio_save_new");
         let brushes = TestDir::new("studio_save_new_brushes");
-        write_studio_pen(presets.path());
+        fs::write(presets.path().join("Pen.kpp"), STUDIO_PEN).unwrap();
         let source_before = fs::read(presets.path().join("Pen.kpp")).unwrap();
         let edits = PresetEdits { flow: Some(0.5), ..PresetEdits::default() };
 
@@ -296,8 +583,9 @@ mod tests {
     fn unsaved_edit_wins_over_the_dto_on_an_old_style_save() {
         let presets = TestDir::new("studio_overlay");
         let brushes = TestDir::new("studio_overlay_brushes");
-        write_studio_pen(presets.path());
-        let mut incoming = dto_of(presets.path());
+        fs::write(presets.path().join("Pen.kpp"), STUDIO_PEN).unwrap();
+        let dto = preset_dto("Pen.kpp", &settings_of(STUDIO_PEN), Vec::new(), None);
+        let mut incoming: PresetDto = dto;
         incoming.engine_parameters.base_opacity = 0.9;
         let edits = PresetEdits { opacity: Some(0.2), ..PresetEdits::default() };
 

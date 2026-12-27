@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 
 use super::config::BrushConfig;
-use super::kpp::{KppDocument, KppError, KppSettings, TipShape};
+use super::kpp::{KppDocument, KppError, KppSettings, SpacingPair, TipShape};
 use super::preset_load::{load_brush, AssetFile, BrushAssets, LoadedBrush};
 
 /// Why a preset file could not be turned into a brush. A missing tip or pattern is not an error:
@@ -74,13 +74,25 @@ pub fn load_brush_from_files(
     let bytes = fs::read(kpp_path)?;
     let document = KppDocument::parse(&bytes)?;
     let settings = document.settings()?;
+    Ok(load_brush_from_settings(&settings, document.spacing_pair(), brushes_dir, patterns_dir, base))
+}
+
+/// The engine config of `settings`, with its tip and pattern read from the given folders. `spacing_pair` is
+/// the pair the file keeps. The Studio uses this for edited settings, so a live edit and a reopen load the same way.
+pub fn load_brush_from_settings(
+    settings: &KppSettings,
+    spacing_pair: SpacingPair,
+    brushes_dir: &Path,
+    patterns_dir: &Path,
+    base: &BrushConfig,
+) -> LoadedBrush {
     let assets = BrushAssets {
-        tip: find_tip_asset(&settings, brushes_dir),
-        pattern: find_pattern_asset(&settings, patterns_dir),
+        tip: find_tip_asset(settings, brushes_dir),
+        pattern: find_pattern_asset(settings, patterns_dir),
     };
-    let mut loaded = load_brush(&settings, base, &assets);
-    loaded.spacing_pair = document.spacing_pair();
-    Ok(loaded)
+    let mut loaded = load_brush(settings, base, &assets);
+    loaded.spacing_pair = spacing_pair;
+    loaded
 }
 
 fn find_tip_asset(settings: &KppSettings, brushes_dir: &Path) -> Option<AssetFile> {
