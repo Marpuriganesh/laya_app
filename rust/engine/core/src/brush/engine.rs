@@ -1249,6 +1249,50 @@ mod tests {
         assert!(distinct > a.len() / 2, "per-dab fuzzy varies the size of most dabs");
     }
 
+    /// Dab log of a fuzzy stroke (size, rotation, opacity and scatter) with the given stabiliser config.
+    fn fuzzy_stabilised_dabs(moving_average: bool, pull_string: bool) -> Vec<DabRecord> {
+        use crate::brush::dynamics::DynamicsCurve;
+        use crate::brush::scatter::ScatterConfig;
+        use crate::stroke::{moving_average::MovingAverageConfig, pull_string::PullStringConfig};
+        let mut config = dab_log_test_engine().config;
+        config.dynamics.set_sensor_mapping("size", SensorType::Fuzzy, true, 0.0, 1.0, DynamicsCurve::linear());
+        config.dynamics.set_sensor_mapping("angle", SensorType::Fuzzy, true, 0.0, 1.0, DynamicsCurve::linear());
+        config.dynamics.set_sensor_mapping("opacity", SensorType::Fuzzy, true, 0.0, 1.0, DynamicsCurve::linear());
+        config.scatter = ScatterConfig { enabled: true, strength: 1.0, ..Default::default() };
+        config.moving_average = MovingAverageConfig { enabled: moving_average, window_ms: 100.0, velocity_multiplier: 1.5, weight: 0.0 };
+        config.pull_string = PullStringConfig { enabled: pull_string, ..Default::default() };
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(256, 128);
+        engine.set_stroke_seed(7);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(10.0, 32.0, 0.5, 0.0), &mut canvas);
+        for step in 1..=40 {
+            engine.paint_to(StrokeEvent::new(10.0 + step as f32 * 4.0, 32.0, 0.5, step as f32 * 0.02), &mut canvas);
+        }
+        engine.finish_stroke(&mut canvas);
+        engine.take_dab_log()
+    }
+
+    fn distinct_count(values: &[f32]) -> usize {
+        values.iter().filter(|v| (**v - values[0]).abs() > 1e-3).count()
+    }
+
+    /// Regression guard: a stabiliser must not stop fuzzy size, rotation, opacity or scatter from varying per dab.
+    #[test]
+    fn fuzzy_dynamics_vary_with_and_without_each_stabiliser() {
+        for (label, ma, ps) in [("none", false, false), ("average", true, false), ("string", false, true), ("both", true, true)] {
+            let dabs = fuzzy_stabilised_dabs(ma, ps);
+            assert!(dabs.len() > 40, "{label}: a 160 px stroke stamps many dabs");
+            let sizes: Vec<f32> = dabs.iter().map(|d| d.diameter).collect();
+            let angles: Vec<f32> = dabs.iter().map(|d| d.angle_radians).collect();
+            let alphas: Vec<f32> = dabs.iter().map(|d| d.opacity).collect();
+            let offsets_y: Vec<f32> = dabs.iter().map(|d| d.y).collect();
+            for (name, values) in [("size", &sizes), ("angle", &angles), ("opacity", &alphas), ("scatter", &offsets_y)] {
+                assert!(distinct_count(values) > values.len() / 2, "{label}: fuzzy {name} should vary per dab");
+            }
+        }
+    }
+
     #[test]
     fn fuzzystroke_size_is_the_same_on_every_dab() {
         let diameters = fuzzy_stroke_diameters(SensorType::FuzzyStroke, 7);
