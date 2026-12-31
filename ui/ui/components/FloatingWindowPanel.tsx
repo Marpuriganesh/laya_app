@@ -1,6 +1,7 @@
-import type { ReactNode, FC } from "react";
+import { useEffect, type ReactNode, type FC } from "react";
 import { X, GripHorizontal } from "lucide-react";
 import { useDraggableWindow } from "@/ui/hooks/useDraggableWindow";
+import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
 
 export interface FloatingWindowPanelProps {
   id?: string;
@@ -12,6 +13,8 @@ export interface FloatingWindowPanelProps {
   height?: number | (() => number);
   initialOffset?: { x: number; y: number };
   anchorClassName?: string;
+  /** Right inset in px matching anchorClassName (right-4 = 16, right-6 = 24). Defaults to 16 */
+  anchorRight?: number;
   zIndex?: number;
   headerActions?: ReactNode;
   children: ReactNode;
@@ -31,29 +34,40 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
   height = 480,
   initialOffset = { x: 0, y: 0 },
   anchorClassName = "fixed right-4 top-16",
+  anchorRight = 16,
   zIndex = 40,
   headerActions,
   children,
 }) => {
-  const { headerProps, windowStyle } = useDraggableWindow({
+  const { headerProps, windowStyle, windowRef } = useDraggableWindow({
     initialOffset,
     windowWidth: width,
     windowHeight: height,
     margin: 16,
+    anchorRight,
     magneticBand: 24,
     snapDistance: 45,
   });
+
+  // Native overlay rects must follow open/close and the snap transition (translate 0.36s) end.
+  useEffect(() => {
+    triggerNativeUiRectsSync();
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   return (
     <div
+      ref={windowRef}
       role="dialog"
       data-native-ui="floating-panel"
+      onTransitionEnd={triggerNativeUiRectsSync}
       className={`${anchorClassName} rounded-xl bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-white/5 text-zinc-900 dark:text-zinc-100 shadow-2xl flex flex-col overflow-hidden backdrop-blur-md select-none animate-in fade-in zoom-in-95 duration-100 transition-colors`}
       style={{
         width: `${width}px`,
         zIndex,
+        // Keep the whole panel inside the viewport minus the navbar and bottom margin, so the header stays reachable.
+        maxHeight: "calc(100vh - 80px)",
         ...windowStyle,
       }}
     >
@@ -87,7 +101,7 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
       </div>
 
       {/* Panel Content Body */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden bg-white/95 dark:bg-zinc-900/95 transition-colors">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-white/95 dark:bg-zinc-900/95 transition-colors">
         {children}
       </div>
     </div>

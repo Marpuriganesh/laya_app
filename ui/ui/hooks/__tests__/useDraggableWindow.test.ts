@@ -3,6 +3,7 @@ import {
   calculateWindowBoundaries,
   applyMagneticResistance,
   calculateSnappedPosition,
+  reclampPosition,
 } from "../useDraggableWindow";
 
 describe("calculateWindowBoundaries", () => {
@@ -121,5 +122,73 @@ describe("calculateSnappedPosition", () => {
     const snapped = calculateSnappedPosition(-300, 250, homeX, homeY, boundaries, snapDistance);
     expect(snapped.snappedX).toBe(-300);
     expect(snapped.snappedY).toBe(250);
+  });
+});
+
+describe("bottom margin flush (top-16 anchor, 16px margin)", () => {
+  // Panel top sits at navbar 64px. Bottom edge must land exactly 16px above viewport bottom:
+  // 64 + wh + maxY = vh - 16
+  it("lands the rendered panel bottom exactly 16px above the viewport bottom", () => {
+    const vh = 900;
+    const wh = 437;
+    const bounds = calculateWindowBoundaries(1440, vh, 480, wh, 64, 16);
+    expect(64 + wh + bounds.maxY).toBe(vh - 16);
+  });
+
+  it("uses the real rendered height, not a static estimate", () => {
+    const shortBounds = calculateWindowBoundaries(1440, 900, 480, 400, 64, 16);
+    const staticBounds = calculateWindowBoundaries(1440, 900, 480, 620, 64, 16);
+    expect(shortBounds.maxY).toBe(900 - 64 - 400 - 16);
+    expect(shortBounds.maxY).toBeGreaterThan(staticBounds.maxY);
+  });
+
+  it("keeps maxY at 0 (header reachable) when the panel is taller than the viewport", () => {
+    const bounds = calculateWindowBoundaries(1440, 500, 480, 700, 64, 16);
+    expect(bounds.maxY).toBe(0);
+    expect(bounds.minY).toBe(0);
+  });
+
+  it("uses anchorRight to compute the left bound (right-6 = 24px)", () => {
+    // Left edge = vw - anchorRight - ww + x must stay >= margin => minX = -(vw - ww - anchorRight - margin)
+    const bounds = calculateWindowBoundaries(1920, 1080, 480, 600, 64, 16, 24);
+    expect(bounds.minX).toBe(-(1920 - 480 - 24 - 16));
+    expect(1920 - 24 - 480 + bounds.minX).toBe(16);
+  });
+
+  it("defaults anchorRight to margin (right-4 behaviour unchanged)", () => {
+    const withDefault = calculateWindowBoundaries(1920, 1080, 320, 520, 64, 16);
+    const explicit = calculateWindowBoundaries(1920, 1080, 320, 520, 64, 16, 16);
+    expect(withDefault).toEqual(explicit);
+  });
+});
+
+describe("reclampPosition", () => {
+  const before = { minX: -1000, maxX: 0, minY: 0, maxY: 400 };
+
+  it("keeps a flush-bottom panel flush when the panel grows (bottom edge stays 16px margin)", () => {
+    const after = { minX: -1000, maxX: 0, minY: 0, maxY: 300 };
+    expect(reclampPosition({ x: 0, y: 400 }, before, after)).toEqual({ x: 0, y: 300 });
+  });
+
+  it("keeps a flush-bottom panel flush when the panel shrinks", () => {
+    const after = { minX: -1000, maxX: 0, minY: 0, maxY: 500 };
+    expect(reclampPosition({ x: 0, y: 400 }, before, after)).toEqual({ x: 0, y: 500 });
+  });
+
+  it("only clamps a panel floating above the bottom", () => {
+    const after = { minX: -1000, maxX: 0, minY: 0, maxY: 300 };
+    expect(reclampPosition({ x: 0, y: 100 }, before, after)).toEqual({ x: 0, y: 100 });
+    expect(reclampPosition({ x: 0, y: 350 }, before, after)).toEqual({ x: 0, y: 300 });
+  });
+
+  it("clamps X when the viewport narrows and returns the same object when nothing changes", () => {
+    const position = { x: -500, y: 10 };
+    const narrower = { minX: -200, maxX: 0, minY: 0, maxY: 400 };
+    expect(reclampPosition(position, before, narrower)).toEqual({ x: -200, y: 10 });
+    expect(reclampPosition(position, before, before)).toBe(position);
+  });
+
+  it("with no previous bounds, only clamps", () => {
+    expect(reclampPosition({ x: 0, y: 400 }, null, { minX: -1000, maxX: 0, minY: 0, maxY: 300 })).toEqual({ x: 0, y: 300 });
   });
 });

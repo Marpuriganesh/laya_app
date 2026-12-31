@@ -32,6 +32,7 @@ export const BrushLibraryPopover: FC<BrushLibraryPopoverProps> = ({
       height={620}
       initialOffset={{ x: 0, y: 0 }}
       anchorClassName="fixed right-6 top-16"
+      anchorRight={24}
     >
       <div className="h-145 w-full flex flex-col">
         <BrushLibraryContent

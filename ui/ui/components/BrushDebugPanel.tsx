@@ -379,6 +379,7 @@ export const BrushDebugPanel: FC<BrushDebugPanelProps> = ({ isOpen, onClose }) =
       width={360}
       height={580}
       anchorClassName="fixed right-6 top-16"
+      anchorRight={24}
       zIndex={45}
       headerActions={headerActions}
     >

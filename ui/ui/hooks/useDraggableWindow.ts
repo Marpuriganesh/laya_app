@@ -20,19 +20,23 @@ export function calculateWindowBoundaries(
   windowWidth: number,
   windowHeight: number,
   navbarOffset = 64,
-  margin = 16
+  margin = 16,
+  anchorRight = margin
 ): WindowBoundaries {
   const safeViewportWidth = Math.max(0, viewportWidth);
   const safeViewportHeight = Math.max(0, viewportHeight);
   const safeWindowWidth = Math.max(0, windowWidth);
   const safeWindowHeight = Math.max(0, windowHeight);
 
-  // Popovers are anchored at right: (right-4 = 16px from right edge).
-  // Translating X to the left requires negative values.
-  const rawMinX = -(Math.max(0, safeViewportWidth - safeWindowWidth - margin * 2));
+  // Panels are anchored at right: anchorRight px from the right edge (right-4 = 16, right-6 = 24).
+  // Left travel stops when the panel's left edge reaches `margin` from the left edge:
+  // minX = -(vw - ww - anchorRight - margin). Translating X to the left requires negative values.
+  const rawMinX = -(Math.max(0, safeViewportWidth - safeWindowWidth - anchorRight - margin));
   const minX = rawMinX === 0 ? 0 : rawMinX;
   const maxX = 0;
   const minY = 0; // Strictly below navbar (64px from top, below 56px navbar)
+  // Top anchor sits at navbarOffset, so the panel's bottom edge stops exactly `margin` above the viewport bottom:
+  // top + wh + y = vh - margin  =>  y = vh - navbarOffset - wh - margin.
   const maxY = Math.max(0, safeViewportHeight - navbarOffset - safeWindowHeight - margin);
 
   return { minX, maxX, minY, maxY };
@@ -107,6 +111,26 @@ export function calculateSnappedPosition(
   return { snappedX: targetX, snappedY: targetY };
 }
 
+/**
+ * Re-fits a stored position after bounds change (viewport resize or panel height change).
+ * A position that sat flush on the previous bottom edge stays flush on the new one,
+ * so a panel that grows or shrinks keeps its bottom margin. Other axes are only clamped.
+ */
+export function reclampPosition(
+  position: { x: number; y: number },
+  previousBounds: WindowBoundaries | null,
+  nextBounds: WindowBoundaries,
+  tolerance = 0.5
+): { x: number; y: number } {
+  const wasFlushToBottom = previousBounds !== null && position.y >= previousBounds.maxY - tolerance;
+  const nextY = wasFlushToBottom
+    ? nextBounds.maxY
+    : Math.max(nextBounds.minY, Math.min(nextBounds.maxY, position.y));
+  const nextX = Math.max(nextBounds.minX, Math.min(nextBounds.maxX, position.x));
+  if (nextX === position.x && nextY === position.y) return position;
+  return { x: nextX, y: nextY };
+}
+
 export interface UseDraggableWindowOptions {
   /** Initial offset { x, y } relative to right-4 top-16 anchor. Defaults to { x: 0, y: 0 } */
   initialOffset?: { x: number; y: number };
@@ -118,6 +142,8 @@ export interface UseDraggableWindowOptions {
   minY?: number;
   /** Viewport margin in px. Defaults to 16 */
   margin?: number;
+  /** Distance from the right viewport edge the panel is anchored at (right-4 = 16, right-6 = 24). Defaults to 16 */
+  anchorRight?: number;
   /** Distance in px to trigger soft magnetic drag damping. Defaults to 24 */
   magneticBand?: number;
   /** Snap attraction distance on pointer release. Defaults to 45 */
@@ -143,6 +169,8 @@ export interface UseDraggableWindowResult {
   resetPosition: () => void;
   /** Programmatic position setter */
   setPosition: (position: { x: number; y: number }) => void;
+  /** Callback ref to attach to the window root element; enables live height measurement */
+  windowRef: (element: HTMLElement | null) => void;
 }
 
 /**
@@ -155,19 +183,25 @@ export function useDraggableWindow(options: UseDraggableWindowOptions): UseDragg
     windowWidth,
     windowHeight,
     margin = 16,
+    anchorRight = 16,
     magneticBand = 24,
     snapDistance = 45,
   } = options;
 
   const [position, setPosition] = useState<{ x: number; y: number }>(initialOffset);
   const [isDragging, setIsDragging] = useState(false);
+  const [windowElement, setWindowElement] = useState<HTMLElement | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
 
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef({ pointerX: 0, pointerY: 0, startX: 0, startY: 0 });
+  const lastBoundsRef = useRef<WindowBoundaries | null>(null);
 
+  // Live height from the rendered element wins over the static estimate (content-sized panels).
   const getEffectiveHeight = useCallback((): number => {
+    if (measuredHeight !== null) return measuredHeight;
     return typeof windowHeight === "function" ? windowHeight() : windowHeight;
-  }, [windowHeight]);
+  }, [windowHeight, measuredHeight]);
 
   // Compute live boundaries based on current viewport
   const getBoundaries = useCallback((): WindowBoundaries => {
@@ -179,29 +213,37 @@ export function useDraggableWindow(options: UseDraggableWindowOptions): UseDragg
       windowWidth,
       getEffectiveHeight(),
       64,
-      margin
+      margin,
+      anchorRight
     );
-  }, [windowWidth, getEffectiveHeight, margin]);
+  }, [windowWidth, getEffectiveHeight, margin, anchorRight]);
 
-  // Multi-Monitor / Viewport Resize Auto-Recovery:
-  // When window moves to a smaller screen or display resolution changes, clamp position smoothly.
+  // Observe the rendered element so bounds track its real height (content, collapse, max-height).
+  useEffect(() => {
+    if (!windowElement || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setMeasuredHeight(windowElement.offsetHeight));
+    // ResizeObserver fires once on observe(), which supplies the initial measurement.
+    observer.observe(windowElement);
+    return () => {
+      observer.disconnect();
+      setMeasuredHeight(null);
+    };
+  }, [windowElement]);
+
+  // Re-fit position whenever bounds change: viewport resize (multi-monitor) or measured height change.
+  // Flush-bottom windows stay flush to the bottom margin; others are clamped.
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    const handleResize = () => {
-      const bounds = getBoundaries();
-      setPosition((prevPosition) => {
-        const clampedX = Math.max(bounds.minX, Math.min(bounds.maxX, prevPosition.x));
-        const clampedY = Math.max(bounds.minY, Math.min(bounds.maxY, prevPosition.y));
-        if (clampedX === prevPosition.x && clampedY === prevPosition.y) {
-          return prevPosition;
-        }
-        return { x: clampedX, y: clampedY };
-      });
+    const reclamp = () => {
+      const nextBounds = getBoundaries();
+      const previousBounds = lastBoundsRef.current;
+      lastBoundsRef.current = nextBounds;
+      setPosition((prevPosition) => reclampPosition(prevPosition, previousBounds, nextBounds));
     };
 
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    window.addEventListener("resize", reclamp);
+    return () => window.removeEventListener("resize", reclamp);
   }, [getBoundaries]);
 
   const handlePointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
@@ -307,5 +349,6 @@ export function useDraggableWindow(options: UseDraggableWindowOptions): UseDragg
     windowStyle,
     resetPosition,
     setPosition,
+    windowRef: setWindowElement,
   };
 }
