@@ -100,6 +100,33 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
         paint_blocked,
         loaded_preset_id,
     });
+    drop(guard);
+    // A new canvas is white, so the GPU mirror must take all of it. Flag off: skipped entirely.
+    #[cfg(target_os = "macos")]
+    if crate::gpu_canvas::requested() {
+        let _ = rust_overlay_gpu_upload(0, 0, 0, 0);
+    }
+}
+
+/// Mirrors a dirty rect of the CPU display framebuffer into the GPU canvas. `w` or `h` <= 0 uploads the whole canvas.
+/// Returns false when the GPU path failed and the caller must fall back to CPU paint. Returns true when the GPU path is
+/// off. Called on the main thread after each paint, end-of-stroke, and display refresh.
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_overlay_gpu_upload(x: i32, y: i32, w: i32, h: i32) -> bool {
+    let guard = GLOBAL_SESSION.lock().unwrap();
+    let Some(session) = guard.as_ref() else {
+        return true;
+    };
+    let stack = &session.stack;
+    let rect = if w <= 0 || h <= 0 { None } else { Some([x, y, w, h]) };
+    crate::gpu_canvas::upload_display(
+        stack.get_display_pixels(),
+        stack.display_framebuffer.stride,
+        stack.width as u32,
+        stack.height as u32,
+        rect,
+    )
 }
 
 #[unsafe(no_mangle)]

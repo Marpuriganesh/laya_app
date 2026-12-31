@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <string.h>
+#import <stdio.h>
 #import "native_overlay.h"
 #import "ui_blocking_rects.h"
 
@@ -55,7 +56,10 @@ static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
 // The Metal view sits over the artboard only. The cursor overlay sits above it and takes the cursor and tail.
 static NSView *g_gpu_canvas_view = nil;
 static NSView *g_cursor_overlay_view = nil;
+static BOOL g_gpu_present_pending = NO;
 static void sync_gpu_canvas_frame(void);
+static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h);
+static void gpu_canvas_fallback(const char *reason);
 
 static BOOL is_point_in_ui(NSPoint loc, float winH) {
     // 1. Built-in Fixed UI Regions:
@@ -355,7 +359,9 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     if (!g_is_drawing) return;
     g_is_drawing = NO;
     int32_t ex = 0, ey = 0, ew = 0, eh = 0;
-    rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
+    if (rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh) && ew > 0 && eh > 0) {
+        gpu_canvas_upload_and_schedule(ex, ey, ew, eh);
+    }
     g_tail_preview_rect = NSZeroRect;
     g_tail_redraw_pending = NO;
     g_last_pressure = 0.0f;
@@ -392,6 +398,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     int32_t dx = 0, dy = 0, dw = 0, dh = 0;
     bool hasDirty = rust_overlay_begin_stroke_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
     if (hasDirty && dw > 0 && dh > 0) {
+        gpu_canvas_upload_and_schedule(dx, dy, dw, dh);
         [self invalidateTailPreviewWithDirtyRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
         [self setNeedsFullRedraw];
@@ -427,6 +434,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     int32_t dx = 0, dy = 0, dw = 0, dh = 0;
     bool hasDirty = rust_overlay_paint_event_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
     if (hasDirty && dw > 0 && dh > 0) {
+        gpu_canvas_upload_and_schedule(dx, dy, dw, dh);
         [self invalidateTailPreviewWithDirtyRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
         [self setNeedsFullRedraw];
@@ -446,7 +454,9 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     if (g_is_drawing) {
         g_is_drawing = NO;
         int32_t ex = 0, ey = 0, ew = 0, eh = 0;
-        rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
+        if (rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh) && ew > 0 && eh > 0) {
+            gpu_canvas_upload_and_schedule(ex, ey, ew, eh);
+        }
         // Pen up: the tail is committed or dropped, so no preview rect survives and the reticle returns to nominal size.
         g_tail_preview_rect = NSZeroRect;
         g_tail_redraw_pending = NO;
@@ -496,8 +506,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     g_tail_preview_rect = tailRect;
     if (!NSContainsRect(dirtyRect, tailRect)) {
         g_tail_redraw_pending = YES;
-        // The tail is redrawn by the workspace (under the GPU tint), so its invalidation goes to the workspace.
-        [self setNeedsDisplayInRect:tailRect];
+        [self setNeedsOverlayDisplayInRect:tailRect];
     }
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
@@ -579,20 +588,24 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [paperPath setLineWidth:1.0f];
         [paperPath stroke];
 
-        // 3. Draw the invalidated part of the Rust canvas onto the artboard paper.
-        [self drawCanvasPixelsInDirtyRect:dirtyRect paperPath:paperPath context:ctx];
+        // 3. Draw the invalidated part of the Rust canvas onto the artboard paper. With the GPU canvas on, the Metal view draws it.
+        if (!g_gpu_canvas_view) {
+            [self drawCanvasPixelsInDirtyRect:dirtyRect paperPath:paperPath context:ctx];
+        }
     }
 
-    // 3.5. Release tail: canvas content, so it stays under the GPU tint like the canvas pixels do.
-    [self drawTailInDirtyRect:dirtyRect context:ctx];
-    // 4. Brush cursor. With the GPU spike on, the overlay view draws it above the Metal view.
+    // 3.5. Release tail: canvas content. With the GPU canvas on, the overlay draws it above the Metal view instead.
+    if (!g_gpu_canvas_view) {
+        [self drawTailInDirtyRect:dirtyRect context:ctx];
+    }
+    // 4. Brush cursor. With the GPU canvas on, the overlay view draws it above the Metal view.
     if (!g_cursor_overlay_view) {
         [self drawCursorInDirtyRect:dirtyRect context:ctx];
     }
 }
 
-// Draws the release tail. It is canvas content, so the workspace draws it below the GPU tint, like the canvas pixels.
-// The preview is an opaque composite (paper included), so drawing it above the tint would show it untinted.
+// Draws the release tail. With the GPU canvas off the workspace draws it over the canvas pixels. With it on, the overlay
+// draws it above the Metal canvas, because the tail is an opaque composite that must cover the canvas beneath it.
 - (void)drawTailInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
     if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) return;
     NSBezierPath *paperPath = [NSBezierPath bezierPathWithRoundedRect:g_artboard_rect xRadius:2.0f yRadius:2.0f];
@@ -649,8 +662,9 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 
 @end
 
-// Stage 0 spike: a CAMetalLayer view over the artboard rect only. It never takes clicks, so input keeps going to the
-// canvas monitor and the webview. Its drawable follows the view size in points and the window's backing scale.
+// GPU canvas (SKETCH_GPU=1): a CAMetalLayer view over the visible part of the artboard only. It never takes clicks, so
+// input keeps going to the canvas monitor and the webview. Its size changes with the visible part; the presenter only
+// reconfigures its swapchain when the pixel size changes.
 @interface NativeGpuCanvasView : NSView
 @end
 
@@ -676,29 +690,11 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     return NO;
 }
 
-- (void)setFrameSize:(NSSize)newSize {
-    [super setFrameSize:newSize];
-    [self syncDrawableSize];
-}
-
-- (void)viewDidChangeBackingProperties {
-    [super viewDidChangeBackingProperties];
-    [self syncDrawableSize];
-}
-
-// Sets the layer scale to the window's backing scale and sizes the swapchain in device pixels, then presents once.
-- (void)syncDrawableSize {
-    CGFloat scale = self.window.backingScaleFactor;
-    if (scale <= 0) scale = 1.0;
-    self.layer.contentsScale = scale;
-    rust_gpu_canvas_resize((float)self.bounds.size.width, (float)self.bounds.size.height, (float)scale);
-    rust_gpu_canvas_render();
-}
-
 @end
 
-// Stage 0 spike: transparent view above the Metal view and below the webview. It draws the release tail and the brush
-// cursor, so both stay visible over the GPU canvas. hitTest returns nil, so it takes no clicks.
+// GPU canvas: transparent view above the Metal view and below the webview. It draws the release tail and the brush
+// cursor, so both stay above the canvas. It also re-syncs the Metal view when the window size or backing scale changes.
+// hitTest returns nil, so it takes no clicks.
 @interface NativeCursorOverlayView : NSView
 @end
 
@@ -712,23 +708,85 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     return nil;
 }
 
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    sync_gpu_canvas_frame();
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    sync_gpu_canvas_frame();
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (!ctx) return;
+    [g_active_workspace_view drawTailInDirtyRect:dirtyRect context:ctx];
     [g_active_workspace_view drawCursorInDirtyRect:dirtyRect context:ctx];
 }
 
 @end
 
-// Moves the Metal view to the artboard rect and presents. Called whenever the artboard rect changes.
+// Places the Metal view over the visible part of the artboard (artboard clipped to the window) and presents, with the
+// artboard's top-left given in device px relative to that view. Called on every artboard, window, or backing change.
 static void sync_gpu_canvas_frame(void) {
-    if (!g_gpu_canvas_view) return;
-    [g_gpu_canvas_view setFrame:g_artboard_rect];
-    rust_gpu_canvas_render();
+    if (!g_gpu_canvas_view || !g_active_workspace_view.superview) return;
+    NSView *contentView = g_active_workspace_view.superview;
+    CGFloat scale = contentView.window.backingScaleFactor;
+    if (scale <= 0) scale = 1.0;
+    NSRect visible = NSIntersectionRect(g_artboard_rect, contentView.bounds);
+    if (visible.size.width <= 0 || visible.size.height <= 0) {
+        g_gpu_canvas_view.hidden = YES;
+        return;
+    }
+    g_gpu_canvas_view.hidden = NO;
+    g_gpu_canvas_view.layer.contentsScale = scale;
+    [g_gpu_canvas_view setFrame:visible];
+    // Drawable row 0 is the view's top edge (the view is not flipped, so the top edge is maxY).
+    float originX = (float)((NSMinX(g_artboard_rect) - NSMinX(visible)) * scale);
+    float originY = (float)((NSMaxY(visible) - NSMaxY(g_artboard_rect)) * scale);
+    // Corner radius is 2 pt, the same as the CG paper path.
+    BOOL presented = rust_gpu_canvas_present_view((float)visible.size.width, (float)visible.size.height, (float)scale,
+                                                  originX, originY,
+                                                  (float)(g_artboard_rect.size.width * scale),
+                                                  (float)(g_artboard_rect.size.height * scale),
+                                                  (float)(2.0 * scale));
+    if (!presented) {
+        gpu_canvas_fallback("present failed");
+    }
 }
 
-// Adds the Metal view and cursor overlay between the workspace view and the webview, then starts the GPU surface.
-// If the surface cannot start, both views are removed and the app keeps today's CPU path.
+// Uploads a CPU dirty rect (w or h <= 0 means the whole canvas) and schedules one present for the end of the current
+// event. Several events in one turn share one present. Runs on the main thread. With the GPU canvas off, does nothing.
+static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!g_gpu_canvas_view) return;
+    if (!rust_overlay_gpu_upload(x, y, w, h)) {
+        gpu_canvas_fallback("texture upload failed");
+        return;
+    }
+    if (g_gpu_present_pending) return;
+    g_gpu_present_pending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_gpu_present_pending = NO;
+        sync_gpu_canvas_frame();
+    });
+}
+
+// Drops the GPU canvas after a failure. The Metal and overlay views go, and the workspace paints the canvas and tail
+// and cursor as it does with SKETCH_GPU off. The reason is logged to stderr.
+static void gpu_canvas_fallback(const char *reason) {
+    fprintf(stderr, "[GPU canvas] falling back to CPU paint: %s\n", reason);
+    rust_gpu_canvas_disable();
+    [g_gpu_canvas_view removeFromSuperview];
+    [g_cursor_overlay_view removeFromSuperview];
+    g_gpu_canvas_view = nil;
+    g_cursor_overlay_view = nil;
+    g_gpu_present_pending = NO;
+    [g_active_workspace_view setNeedsFullRedraw];
+}
+
+// Adds the Metal view and overlay between the workspace view and the webview, then starts the presenter. If it cannot
+// start, both views are removed and the app keeps today's CPU path.
 void attach_gpu_canvas_spike(void) {
     if (!g_active_workspace_view || g_gpu_canvas_view) return;
     NSView *contentView = g_active_workspace_view.superview;
@@ -754,6 +812,7 @@ void attach_gpu_canvas_spike(void) {
     }
     g_gpu_canvas_view = metalView;
     g_cursor_overlay_view = overlayView;
+    gpu_canvas_upload_and_schedule(0, 0, 0, 0);
     sync_gpu_canvas_frame();
     [g_active_workspace_view setNeedsFullRedraw];
 }
@@ -770,6 +829,8 @@ void trigger_native_overlay_repaint(void) {
     if (g_active_workspace_view) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [g_active_workspace_view setNeedsFullRedraw];
+            // Display refreshes (clear, eraser, open, new) change pixels the CPU did not report as a dirty rect.
+            gpu_canvas_upload_and_schedule(0, 0, 0, 0);
         });
     }
 }

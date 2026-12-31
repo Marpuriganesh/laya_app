@@ -133,3 +133,18 @@ pen logging (`:359`). The Metal layer must match all of this.
 - **Stroke start and end (Stage 2 exit).** No hitch or flash at stroke start (first dab) or at stroke end (readback
   and tile flush). Check: 240 fps screen capture or signpost trace over 20 strokes, GPU on, with no frame over 16.7 ms
   and no frame where the stroke disappears or changes colour (compare the frame before and after the pen-up).
+
+## 9. Stage 1 progress (present-only, behind SKETCH_GPU=1)
+Implemented: `sketch_gpu::present` (mirror texture with 12 mips, dirty-rect upload with mip update, shader draw with
+exact area-average downscale up to 16 texels per pixel, bilinear upscale, rounded-corner coverage, straight alpha, no
+sRGB). `gpu_canvas.rs` and `brush_commands::rust_overlay_gpu_upload` glue it in. Metal view covers the visible artboard
+only and reconfigures its swapchain only when the view's pixel size changes. CG skips the canvas and tail when on.
+Tail and cursor draw in the overlay above the Metal view. The magenta tint is gone. Any upload or present error logs to
+stderr and falls back to CPU paint.
+- Offscreen parity (`rust/engine/gpu/tests/canvas_present.rs`, vs CPU resample references): 100% exact, 50% <=1,
+  25% <=4, 10% 1/255, 400% bilinear <=4, partial view, corner clip, dirty upload mips, padded stride, bad-input errors.
+- Bench (`examples/present_bench.rs`, Apple M4, offscreen): dab upload CPU 0.4-0.6 ms per call (64-1000 px rect incl.
+  mips); pan/zoom present encode 0.03-0.06 ms per step; mip chain 46 MB; CPU framebuffer 34 MB (unchanged).
+- **Not verified yet** (needs a live run on Ganesh's machine): GPU-on vs CG screenshots at 10-400%, light and dark,
+  1x and 2x, asymmetric recording, `test-brushes/_recordings/1798709587073` replay, stroke start/end flash, device-lost
+  fallback in the app, and the WKWebView transparency check.

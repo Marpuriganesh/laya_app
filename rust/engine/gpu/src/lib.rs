@@ -1,11 +1,14 @@
-//! Stage 1 GPU brush prototype (wgpu). Renders the CPU core's dab list for the SK2-06 wash brush.
+//! GPU brush prototype (wgpu) and the stage 1 canvas presenter.
 //!
-//! The core stays the source of truth for stroke and dab maths. `dab` reshapes the core's dab log into
-//! GPU instances, `renderer` owns the device, textures and passes. Not wired into the app.
+//! The core stays the source of truth for stroke and dab maths. `dab` reshapes the core's dab log into GPU instances,
+//! `renderer` owns the prototype's device, textures and passes. `present` mirrors the CPU display framebuffer into a
+//! texture and draws the visible artboard into a surface. Not used by the app's CPU paint path.
 
 pub mod dab;
+pub mod present;
 pub mod renderer;
 pub mod surface;
 
 pub use dab::{check_supported, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, GpuDab};
+pub use present::{CanvasPresenter, ViewUniform};
 pub use renderer::{request_device, DirtyRect, GpuBrushRenderer, StrokeSettings, StrokeTexture};

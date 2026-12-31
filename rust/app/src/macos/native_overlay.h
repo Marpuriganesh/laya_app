@@ -34,10 +34,11 @@ const uint8_t* rust_overlay_get_tail_preview(int32_t* out_x, int32_t* out_y, int
 const uint8_t* rust_overlay_get_last_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 void rust_overlay_get_brush_color(uint8_t* out_rgba);
 
-// Exported by Rust (gpu_canvas.rs), stage 0 GPU canvas spike. Only called when SKETCH_GPU=1.
+// Exported by Rust, GPU canvas stage 1. Only called when SKETCH_GPU=1.
 bool rust_gpu_canvas_start(void *ns_view, float width_pt, float height_pt, float scale);
-void rust_gpu_canvas_resize(float width_pt, float height_pt, float scale);
-bool rust_gpu_canvas_render(void);
+bool rust_gpu_canvas_present_view(float width_pt, float height_pt, float scale, float origin_x_px, float origin_y_px, float size_w_px, float size_h_px, float radius_px);
+void rust_gpu_canvas_disable(void);
+bool rust_overlay_gpu_upload(int32_t x, int32_t y, int32_t w, int32_t h);
 
 // Exported by Objective-C (native_overlay.m)
 void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr);
