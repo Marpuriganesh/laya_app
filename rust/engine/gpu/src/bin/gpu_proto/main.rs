@@ -1,5 +1,6 @@
 //! GPU brush prototype benchmark. For each brush diameter, replays a recording on the CPU core (app
-//! path) and on the GPU (core dab list + wgpu), then prints timings, the pixel diff, and writes PNGs.
+//! path) and on the GPU (core geometry-only dab list + wgpu), per input event and per 8 ms frame, then prints
+//! timings, the pixel diff against the CPU per-event image, and writes PNGs.
 //!
 //! Usage (release, from the repo root):
 //!   cargo run --release -p sketch_gpu --bin gpu_proto -- [recording-folder] [--sizes 100,500,1000] [--repeats 3] [--out /tmp/gpuproto]
@@ -14,7 +15,7 @@ use sketch_gpu::{request_device, DirtyRect, GpuBrushRenderer};
 
 use compare::{diff_rect, write_side_by_side};
 use recording::{load_take, Take};
-use run::{run_cpu, run_gpu, union, EventTiming, StrokeRun};
+use run::{run_cpu, run_gpu, union, Batching, StepTiming, StrokeRun};
 
 const DEFAULT_RECORDING: &str = "test-brushes/_recordings/1798709587073";
 
@@ -25,18 +26,33 @@ struct Args {
     out: PathBuf,
 }
 
+/// Timings of one path over all measured passes.
+#[derive(Default)]
+struct Series {
+    /// Per step: CPU time plus GPU submit (CPU path: paint and recomposite).
+    step_ms: Vec<f64>,
+    /// Per step: CPU time only (GPU path: dab list generation).
+    gen_ms: Vec<f64>,
+    /// Per step: submit and wait (GPU path only).
+    submit_ms: Vec<f64>,
+    /// Whole stroke, begin through finish.
+    stroke_ms: Vec<f64>,
+    /// Steps per stroke (events, or frames when batched).
+    steps: usize,
+}
+
 /// One benchmark row: all measured repeats for one diameter.
 struct Row {
     size: f32,
     dabs: usize,
-    cpu_event: Vec<f64>,
-    cpu_stroke: Vec<f64>,
-    gpu_gen: Vec<f64>,
-    gpu_submit: Vec<f64>,
-    gpu_event: Vec<f64>,
-    gpu_stroke: Vec<f64>,
-    gen_total: Vec<f64>,
-    diff: compare::PixelDiff,
+    cpu_event: Series,
+    gpu_event: Series,
+    cpu_frame: Series,
+    gpu_frame: Series,
+    /// Pixel diffs against the CPU per-event image (first stroke, first measured pass).
+    gpu_event_diff: compare::PixelDiff,
+    gpu_frame_diff: compare::PixelDiff,
+    cpu_frame_diff: compare::PixelDiff,
     painted: Option<DirtyRect>,
 }
 
@@ -73,51 +89,101 @@ fn fmt_stats(values: &[f64]) -> String {
     format!("{median:.2} / {p95:.2} / {max:.2}")
 }
 
+/// Everything one measured pass produced for one stroke.
+struct PassOutput {
+    cpu_event: (StrokeRun, Vec<u8>),
+    gpu_event: (StrokeRun, Vec<u8>),
+    cpu_frame: (StrokeRun, Vec<u8>),
+    gpu_frame: (StrokeRun, Vec<u8>),
+}
+
+/// Runs the four variants on one stroke. Only `readback` keeps the GPU pixels (CPU always returns them).
+fn run_variants(stroke: &recording::StrokeInput, take: &Take, renderer: &mut GpuBrushRenderer, readback: bool) -> Result<PassOutput, String> {
+    let cpu_event = run_cpu(stroke, take.width, take.height, Batching::PerEvent);
+    renderer.reset();
+    let gpu_event = run_gpu(stroke, renderer, readback, Batching::PerEvent, true)?;
+    let cpu_frame = run_cpu(stroke, take.width, take.height, Batching::Frame);
+    renderer.reset();
+    let gpu_frame = run_gpu(stroke, renderer, readback, Batching::Frame, true)?;
+    Ok(PassOutput {
+        cpu_event,
+        gpu_event: (gpu_event.0, gpu_event.1.unwrap_or_default()),
+        cpu_frame,
+        gpu_frame: (gpu_frame.0, gpu_frame.1.unwrap_or_default()),
+    })
+}
+
 /// Runs one diameter: a warm-up pass, then `repeats` measured passes on each path. Compares the first measured pass.
 fn bench_size(take: &Take, size: f32, repeats: usize, renderer: &mut GpuBrushRenderer, out: &std::path::Path) -> Result<Row, String> {
     let sized: Vec<recording::StrokeInput> = take.strokes.iter().map(|stroke| clone_with_diameter(stroke, size)).collect();
-    let mut row = Row { size, dabs: 0, cpu_event: vec![], cpu_stroke: vec![], gpu_gen: vec![], gpu_submit: vec![], gpu_event: vec![], gpu_stroke: vec![], gen_total: vec![], diff: Default::default(), painted: None };
+    let mut row = Row {
+        size,
+        dabs: 0,
+        cpu_event: Series::default(),
+        gpu_event: Series::default(),
+        cpu_frame: Series::default(),
+        gpu_frame: Series::default(),
+        gpu_event_diff: Default::default(),
+        gpu_frame_diff: Default::default(),
+        cpu_frame_diff: Default::default(),
+        painted: None,
+    };
     for pass in 0..=repeats {
         let measured = pass > 0;
-        let mut cpu_pixels = Vec::new();
-        let mut gpu_pixels = Vec::new();
+        let mut first_images = None;
         for (index, stroke) in sized.iter().enumerate() {
-            let (cpu_run, cpu_display) = run_cpu(stroke, take.width, take.height);
-            renderer.reset();
             let first = index == 0 && pass == 1;
-            let (gpu_run, gpu_display) = run_gpu(stroke, renderer, first)?;
+            let output = run_variants(stroke, take, renderer, first)?;
+            check_dab_counts(&output, size)?;
             if measured {
-                record(&mut row, &cpu_run, &gpu_run);
-                row.painted = union(row.painted, gpu_run.dirty);
+                record(&mut row, &output);
+                row.painted = union(row.painted, output.gpu_event.0.dirty);
+                row.painted = union(row.painted, output.gpu_frame.0.dirty);
             }
             if first {
-                cpu_pixels = cpu_display;
-                gpu_pixels = gpu_display.unwrap_or_default();
-                row.dabs = gpu_run.dab_count;
+                row.dabs = output.cpu_event.0.dab_count;
+                first_images = Some(output);
             }
         }
-        if pass == 1 {
-            compare_images(&mut row, &cpu_pixels, &gpu_pixels, take, out, size)?;
+        if let (1, Some(images)) = (pass, first_images) {
+            compare_images(&mut row, &images, take, out, size)?;
         }
     }
     Ok(row)
 }
 
-fn record(row: &mut Row, cpu: &StrokeRun, gpu: &StrokeRun) {
-    row.cpu_event.extend(cpu.events.iter().map(|e| e.cpu_ms));
-    row.cpu_stroke.push(cpu.total_ms);
-    row.gpu_gen.extend(gpu.events.iter().map(|e| e.cpu_ms));
-    row.gpu_submit.extend(gpu.events.iter().map(|e| e.gpu_ms));
-    row.gpu_event.extend(gpu.events.iter().map(|e: &EventTiming| e.cpu_ms + e.gpu_ms));
-    row.gpu_stroke.push(gpu.total_ms);
-    row.gen_total.push(gpu.events.iter().map(|e| e.cpu_ms).sum());
+/// The GPU must draw exactly the dabs the CPU logged, so the same dab count on every path.
+fn check_dab_counts(output: &PassOutput, size: f32) -> Result<(), String> {
+    let counts = [output.cpu_event.0.dab_count, output.gpu_event.0.dab_count, output.cpu_frame.0.dab_count, output.gpu_frame.0.dab_count];
+    if counts.iter().any(|count| *count != counts[0]) {
+        return Err(format!("diameter {size}: dab counts differ across paths: {counts:?}"));
+    }
+    Ok(())
 }
 
-fn compare_images(row: &mut Row, cpu: &[u8], gpu: &[u8], take: &Take, out: &std::path::Path, size: f32) -> Result<(), String> {
+fn record_series(series: &mut Series, run: &StrokeRun) {
+    series.step_ms.extend(run.steps.iter().map(|s: &StepTiming| s.cpu_ms + s.gpu_ms));
+    series.gen_ms.extend(run.steps.iter().map(|s| s.cpu_ms));
+    series.submit_ms.extend(run.steps.iter().map(|s| s.gpu_ms));
+    series.stroke_ms.push(run.total_ms);
+    series.steps = run.steps.len();
+}
+
+fn record(row: &mut Row, output: &PassOutput) {
+    record_series(&mut row.cpu_event, &output.cpu_event.0);
+    record_series(&mut row.gpu_event, &output.gpu_event.0);
+    record_series(&mut row.cpu_frame, &output.cpu_frame.0);
+    record_series(&mut row.gpu_frame, &output.gpu_frame.0);
+}
+
+fn compare_images(row: &mut Row, output: &PassOutput, take: &Take, out: &std::path::Path, size: f32) -> Result<(), String> {
     let rect = row.painted.unwrap_or(DirtyRect { x: 0, y: 0, w: 0, h: 0 });
-    row.diff = diff_rect(cpu, gpu, take.width, rect);
+    let reference = &output.cpu_event.1;
+    row.gpu_event_diff = diff_rect(reference, &output.gpu_event.1, take.width, rect);
+    row.gpu_frame_diff = diff_rect(reference, &output.gpu_frame.1, take.width, rect);
+    row.cpu_frame_diff = diff_rect(reference, &output.cpu_frame.1, take.width, rect);
     let path = out.join(format!("diameter_{}.png", size as u32));
-    write_side_by_side(&path, cpu, gpu, take.width, rect)
+    write_side_by_side(&path, reference, &output.gpu_event.1, take.width, rect)
 }
 
 fn clone_with_diameter(stroke: &recording::StrokeInput, size: f32) -> recording::StrokeInput {
@@ -126,25 +192,48 @@ fn clone_with_diameter(stroke: &recording::StrokeInput, size: f32) -> recording:
     recording::StrokeInput { config, seed: stroke.seed, canvas_px_per_point: stroke.canvas_px_per_point, events: stroke.events.clone() }
 }
 
-fn print_table(rows: &[Row], device: &str) {
-    println!("Device: {device}. Times in ms as median / p95 / max over all input events of all measured passes.");
-    println!("| diameter | dabs | CPU event (paint+recomposite) | CPU stroke | GPU dab gen (CPU) | GPU submit+wait | GPU event (gen+gpu) | GPU stroke | dab gen per stroke | diff max | diff mean | % px differ |");
+fn diff_cell(diff: &compare::PixelDiff) -> String {
+    let percent = if diff.pixels == 0 { 0.0 } else { diff.differing_pixels as f64 * 100.0 / diff.pixels as f64 };
+    format!("{} | {:.3} | {:.3}%", diff.max_channel, diff.mean_channel, percent)
+}
+
+fn print_tables(rows: &[Row], device: &str) {
+    println!("Device: {device}. Times in ms as median / p95 / max over all steps of all measured passes. Diffs vs CPU per-event.");
+    println!();
+    println!("Per input event (one step per event, as the app today):");
+    println!("| diameter | dabs | CPU event (paint+recomposite) | CPU stroke | GPU geometry dab gen | GPU submit+wait | GPU event (gen+gpu) | GPU stroke | diff max | diff mean | % px differ |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    for row in rows {
+        println!(
+            "| {} | {} | {} | {:.2} | {} | {} | {} | {:.2} | {} |",
+            row.size as u32,
+            row.dabs,
+            fmt_stats(&row.cpu_event.step_ms),
+            stats(&row.cpu_event.stroke_ms).0,
+            fmt_stats(&row.gpu_event.gen_ms),
+            fmt_stats(&row.gpu_event.submit_ms),
+            fmt_stats(&row.gpu_event.step_ms),
+            stats(&row.gpu_event.stroke_ms).0,
+            diff_cell(&row.gpu_event_diff),
+        );
+    }
+    println!();
+    println!("Batched per 8 ms frame (one step per frame: all its events, then one GPU submit / one CPU recomposite):");
+    println!("| diameter | frames | CPU frame | CPU stroke | GPU geometry dab gen | GPU submit+wait | GPU frame (gen+gpu) | GPU stroke | diff max | diff mean | % px differ | CPU frame vs CPU event max diff |");
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
     for row in rows {
         println!(
-            "| {} | {} | {} | {:.2} | {} | {} | {} | {:.2} | {:.2} | {} | {:.3} | {:.3}% |",
+            "| {} | {} | {} | {:.2} | {} | {} | {} | {:.2} | {} | {} |",
             row.size as u32,
-            row.dabs,
-            fmt_stats(&row.cpu_event),
-            stats(&row.cpu_stroke).0,
-            fmt_stats(&row.gpu_gen),
-            fmt_stats(&row.gpu_submit),
-            fmt_stats(&row.gpu_event),
-            stats(&row.gpu_stroke).0,
-            stats(&row.gen_total).0,
-            row.diff.max_channel,
-            row.diff.mean_channel,
-            if row.diff.pixels == 0 { 0.0 } else { row.diff.differing_pixels as f64 * 100.0 / row.diff.pixels as f64 },
+            row.gpu_frame.steps,
+            fmt_stats(&row.cpu_frame.step_ms),
+            stats(&row.cpu_frame.stroke_ms).0,
+            fmt_stats(&row.gpu_frame.gen_ms),
+            fmt_stats(&row.gpu_frame.submit_ms),
+            fmt_stats(&row.gpu_frame.step_ms),
+            stats(&row.gpu_frame.stroke_ms).0,
+            diff_cell(&row.gpu_frame_diff),
+            row.cpu_frame_diff.max_channel,
         );
     }
 }
@@ -160,6 +249,6 @@ fn main() -> Result<(), String> {
         let row = bench_size(&take, size, args.repeats, &mut renderer, &args.out)?;
         rows.push(row);
     }
-    print_table(&rows, &description);
+    print_tables(&rows, &description);
     Ok(())
 }

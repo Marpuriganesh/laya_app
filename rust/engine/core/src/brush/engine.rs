@@ -107,6 +107,9 @@ pub struct PixelBrushEngine {
     pub wash: WashStroke,
     /// Per-dab observer log. `None` (the default) records nothing and allocates nothing.
     pub dab_log: Option<Vec<DabRecord>>,
+    /// Geometry-only mode: dabs are computed and logged, but no mask, texture or blit is produced. The canvas is
+    /// not touched and no dirty rect is returned. Same dynamics and spacing code as painting.
+    geometry_only: bool,
     /// Seed for Krita fuzzy sensors. Set it with `set_stroke_seed` before `begin_stroke`. Same seed, same stroke.
     pub stroke_seed: u64,
     /// Index of the next dab in the current stroke. Cell so the spacing and paint closures can share it.
@@ -142,6 +145,7 @@ impl PixelBrushEngine {
             scratch_mask: Vec::with_capacity(4096),
             wash: WashStroke::default(),
             dab_log: None,
+            geometry_only: false,
             stroke_seed: 0,
             dab_counter: Cell::new(0),
             live_dab_angle_delta: Cell::new(0.0),
@@ -190,6 +194,13 @@ impl PixelBrushEngine {
         }
     }
 
+    /// Switches geometry-only mode on or off. In this mode the engine logs every dab (needs `enable_dab_log`)
+    /// without rasterising its mask or texture, and never writes the canvas. Dab positions, sizes and spacing
+    /// match painting exactly, since both run the same code.
+    pub fn set_geometry_only(&mut self, geometry_only: bool) {
+        self.geometry_only = geometry_only;
+    }
+
     /// Begins a new stroke at the given starting event, stamping an initial dab.
     pub fn begin_stroke(
         &mut self,
@@ -207,6 +218,7 @@ impl PixelBrushEngine {
         let dab_log = &mut self.dab_log;
         let live_angle_delta = &self.live_dab_angle_delta;
         let dab_direction = &self.dab_direction;
+        let geometry_only = self.geometry_only;
         let stroke_seed = self.stroke_seed;
         let dab_counter = &self.dab_counter;
         dab_counter.set(0);
@@ -228,7 +240,7 @@ impl PixelBrushEngine {
         self.prev_stabilized_event = Some(seed_event);
 
         self.trajectory.begin_stroke(seed_event, |dab| {
-            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction);
+            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction, geometry_only);
         });
 
         dirty
@@ -271,6 +283,7 @@ impl PixelBrushEngine {
         let dab_log = &mut self.dab_log;
         let live_angle_delta = &self.live_dab_angle_delta;
         let dab_direction = &self.dab_direction;
+        let geometry_only = self.geometry_only;
         let stroke_seed = self.stroke_seed;
         let dab_counter = &self.dab_counter;
 
@@ -278,7 +291,7 @@ impl PixelBrushEngine {
             stabilized_event,
             |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction, Self::peek_fuzzy(stroke_seed, dab_counter)),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction, geometry_only) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -356,6 +369,7 @@ impl PixelBrushEngine {
         let dab_log = &mut self.dab_log;
         let live_angle_delta = &self.live_dab_angle_delta;
         let dab_direction = &self.dab_direction;
+        let geometry_only = self.geometry_only;
         let stroke_seed = self.stroke_seed;
         let dab_counter = &self.dab_counter;
 
@@ -373,7 +387,7 @@ impl PixelBrushEngine {
                     stabilized_event,
                     |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction, geometry_only) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -389,7 +403,7 @@ impl PixelBrushEngine {
                 final_event,
                 |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                 |dab| {
-                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
+                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction, geometry_only) {
                         dirty_rect = match dirty_rect {
                             None => Some(r),
                             Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -405,7 +419,7 @@ impl PixelBrushEngine {
         self.trajectory.finish_stroke(
             |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction, geometry_only) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -652,7 +666,22 @@ impl PixelBrushEngine {
             &mut self.dab_log,
             &self.live_dab_angle_delta,
             &self.dab_direction,
+            self.geometry_only,
         )
+    }
+
+    /// Aspect ratio of the dab: the Auto tip's ratio times its Ratio dynamic, clamped to `[0.01, 1]`.
+    /// Image tips are not stretched, so they get 1.0. Used by both the mask and the dab log.
+    fn dab_aspect_ratio(config: &BrushConfig, event: &StrokeEvent, velocity_px_sec: f32, distance_px: f32, stroke_direction_rad: f32, initial_stroke_direction_rad: f32, fuzzy: FuzzyDab) -> f32 {
+        let crate::brush::tip::BrushTipType::Auto { aspect_ratio, .. } = config.tip_type else {
+            return 1.0;
+        };
+        if config.dynamics.ratio.is_active() {
+            let ar_mod = config.dynamics.ratio.evaluate(event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Ratio);
+            (aspect_ratio * ar_mod).clamp(0.01, 1.0)
+        } else {
+            aspect_ratio.clamp(0.01, 1.0)
+        }
     }
 
     #[inline]
@@ -673,6 +702,7 @@ impl PixelBrushEngine {
         dab_log: &mut Option<Vec<DabRecord>>,
         live_angle_delta: &Cell<f32>,
         dab_direction: &Cell<DabDirection>,
+        geometry_only: bool,
     ) -> Option<Rect> {
         // Krita drawing angle is per dab: the heading from the last painted dab to this one (KisPaintInformation::drawingAngle).
         // Measured on the dab path, which is a smooth Bezier, not on raw input segments, so input noise cannot wobble the tip.
@@ -711,7 +741,7 @@ impl PixelBrushEngine {
         };
 
         // Aspect ratio actually used by the dab. Image tips are not stretched, so they log 1.0.
-        let mut logged_aspect_ratio = 1.0_f32;
+        let logged_aspect_ratio = Self::dab_aspect_ratio(config, &event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy);
 
         // Krita puts the tip mask on the canvas rotated by -(tip angle + rotation), y down:
         // kis_current_outline_fetcher.cpp:130 uses rotateRadians(-rotation); kis_brush.cpp:603 and :700 pass -angle
@@ -720,19 +750,15 @@ impl PixelBrushEngine {
         // Our rasterisers sample the canvas through the same inverse as `angle`, so they get the negated value.
         let mask_angle_radians = -angle_radians;
 
-        // 1. Generate dab mask according to tip geometry (Auto ellipse vs Predefined image)
-        let (dab_w, dab_h) = match config.tip_type {
-            crate::brush::tip::BrushTipType::Auto { aspect_ratio, .. } => {
-                let effective_aspect_ratio = if config.dynamics.ratio.is_active() {
-                    let ar_mod = config.dynamics.ratio.evaluate(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Ratio);
-                    (aspect_ratio * ar_mod).clamp(0.01, 1.0)
-                } else {
-                    aspect_ratio.clamp(0.01, 1.0)
-                };
-                logged_aspect_ratio = effective_aspect_ratio;
-                tip_rasterizer.render_auto_brush(
+        // 1. Generate dab mask according to tip geometry (Auto ellipse vs Predefined image).
+        // Geometry-only dabs skip the mask. Spacing never reads mask size, so the dab list is the same.
+        let (dab_w, dab_h) = if geometry_only {
+            (0, 0)
+        } else {
+            match config.tip_type {
+                crate::brush::tip::BrushTipType::Auto { .. } => tip_rasterizer.render_auto_brush(
                     radius,
-                    effective_aspect_ratio,
+                    logged_aspect_ratio,
                     mask_angle_radians,
                     effective_softness,
                     sub_x,
@@ -740,17 +766,15 @@ impl PixelBrushEngine {
                     config.antialias,
                     config.auto_mask,
                     scratch_mask,
-                )
-            }
-            crate::brush::tip::BrushTipType::Predefined { ref tip_data, scale, .. } => {
-                tip_rasterizer.render_predefined_tip(
+                ),
+                crate::brush::tip::BrushTipType::Predefined { ref tip_data, scale, .. } => tip_rasterizer.render_predefined_tip(
                     tip_data,
                     diameter * scale,
                     mask_angle_radians,
                     sub_x,
                     sub_y,
                     scratch_mask,
-                )
+                ),
             }
         };
 
@@ -771,16 +795,18 @@ impl PixelBrushEngine {
             };
             // Same total as `apply_texture_to_dab` computes from these two factors. Logged for the GPU prototype.
             logged_texture_strength = (texture_config.strength * pressure_strength * curve_strength).clamp(0.0, 1.0);
-            crate::brush::texture::apply_texture_to_dab(
-                &mut scratch_mask[..dab_w * dab_h],
-                dab_w,
-                dab_h,
-                dest_x,
-                dest_y,
-                texture_config,
-                pressure_strength * curve_strength,
-                fuzzy,
-            );
+            if !geometry_only {
+                crate::brush::texture::apply_texture_to_dab(
+                    &mut scratch_mask[..dab_w * dab_h],
+                    dab_w,
+                    dab_h,
+                    dest_x,
+                    dest_y,
+                    texture_config,
+                    pressure_strength * curve_strength,
+                    fuzzy,
+                );
+            }
         }
 
         // Per-dab alpha: flow times the opacity, flow and pressure dynamics. The master opacity is not
@@ -837,6 +863,10 @@ impl PixelBrushEngine {
                 texture_strength: logged_texture_strength,
             };
             push_dab_record(log, record);
+        }
+
+        if geometry_only {
+            return None;
         }
 
         let mode = if config.is_erase {
@@ -1195,6 +1225,73 @@ mod tests {
         // Strength 1 and diameter 10: each axis moves at most 10 px (KisScatterOption.cpp:40-47).
         let scattered = scatter_stroke_dabs(crate::brush::scatter::ScatterConfig { enabled: true, strength: 1.0, ..Default::default() });
         assert!(scattered.iter().all(|dab| (dab.y - 60.0).abs() <= 10.0 + 1e-3), "{:?}", scattered.iter().map(|d| d.y).collect::<Vec<_>>());
+    }
+
+    /// Dab records and the canvas after a bent stroke with size, ratio, rotation, flow, jitter, softness and texture
+    /// dynamics, Scatter, and pressure-driven texture. `geometry_only` switches the masks, texture and blit off.
+    fn geometry_test_run(geometry_only: bool) -> (Vec<DabRecord>, CanvasView, Option<Rect>) {
+        use crate::brush::dynamics::{SensorDynamicsMapping, SensorType};
+        let mut config = BrushConfig {
+            diameter: 14.0,
+            spacing: 0.25,
+            softness: 0.6,
+            size_by_pressure: false,
+            texture_by_pressure: true,
+            scatter: crate::brush::scatter::ScatterConfig { enabled: true, strength: 0.5, ..Default::default() },
+            tip_type: BrushTipType::Auto { aspect_ratio: 0.6, angle_radians: 0.3 },
+            texture: Some(crate::brush::texture::TextureConfig {
+                pattern: std::sync::Arc::new(crate::brush::texture::PatternData::from_grayscale(16, 16, (0..256).map(|i| (i * 37 % 256) as u8).collect())),
+                strength: 0.8,
+                ..Default::default()
+            }),
+            ..BrushConfig::default()
+        };
+        config.dynamics.set_mapping("size", Some(SensorDynamicsMapping::new(SensorType::Random, 0.5, 1.0)));
+        config.dynamics.set_mapping("ratio", Some(SensorDynamicsMapping::new(SensorType::Random, 0.3, 1.0)));
+        config.dynamics.set_mapping("angle", Some(SensorDynamicsMapping::new(SensorType::Random, 0.0, 0.5)));
+        config.dynamics.set_mapping("flow", Some(SensorDynamicsMapping::new(SensorType::Random, 0.4, 1.0)));
+        config.dynamics.set_mapping("jitter", Some(SensorDynamicsMapping::new(SensorType::Random, 0.0, 1.0)));
+        config.dynamics.set_mapping("softness", Some(SensorDynamicsMapping::new(SensorType::Velocity, 0.2, 1.0)));
+        config.dynamics.set_mapping("texture", Some(SensorDynamicsMapping::new(SensorType::Random, 0.5, 1.0)));
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(128, 128);
+        engine.set_stroke_seed(11);
+        engine.set_geometry_only(geometry_only);
+        engine.enable_dab_log();
+        let mut dirty = engine.begin_stroke(StrokeEvent::new(20.0, 30.0, 0.8, 0.0), &mut canvas);
+        for (x, y, time) in [(60.0, 40.0, 0.05), (100.0, 90.0, 0.1), (110.0, 30.0, 0.15)] {
+            let step = engine.paint_to(StrokeEvent::new(x, y, 0.6, time), &mut canvas);
+            dirty = match (dirty, step) {
+                (Some(a), Some(b)) => Some(a.expand_to_include(Some(&b))),
+                (a, b) => a.or(b),
+            };
+        }
+        dirty = engine.finish_stroke(&mut canvas).or(dirty);
+        (engine.take_dab_log(), canvas, dirty)
+    }
+
+    #[test]
+    fn geometry_only_dab_list_equals_the_painting_path_dab_list() {
+        let (painted, _, _) = geometry_test_run(false);
+        let (geometry, _, _) = geometry_test_run(true);
+        assert!(painted.len() > 20, "stroke stamps enough dabs to compare: {}", painted.len());
+        let sizes: Vec<f32> = painted.iter().map(|dab| dab.diameter).collect();
+        assert!(sizes.iter().any(|size| (size - sizes[0]).abs() > 1e-3), "size dynamics are active");
+        assert!(painted.iter().any(|dab| dab.texture_strength > 0.0), "texture is active");
+        assert!(painted.iter().any(|dab| dab.aspect_ratio < 1.0), "ratio dynamics are active");
+        assert_eq!(geometry, painted, "same dabs, bit for bit, in the same order");
+    }
+
+    #[test]
+    fn geometry_only_leaves_the_canvas_untouched_and_paints_no_dirty_rect() {
+        let (_, painted_canvas, painted_dirty) = geometry_test_run(false);
+        let (_, geometry_canvas, geometry_dirty) = geometry_test_run(true);
+        assert!(painted_dirty.is_some(), "painting reports a dirty rect");
+        assert!(geometry_dirty.is_none(), "geometry-only reports no dirty rect");
+        let blank = CanvasView::new(128, 128);
+        let changed = |canvas: &CanvasView| (0..128).any(|y| (0..128).any(|x| canvas.get_pixel(x, y) != blank.get_pixel(x, y)));
+        assert!(changed(&painted_canvas), "painting changes pixels");
+        assert!(!changed(&geometry_canvas), "geometry-only never writes the canvas");
     }
 
     /// Strokes a bent path with the given stabilizers on and lifts the pen at its last point.
