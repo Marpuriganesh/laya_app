@@ -522,22 +522,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
 
               <div className="flex flex-col gap-1">
                 <div className="flex justify-between text-xs">
-                  <span className="text-zinc-600 dark:text-zinc-400">Speed Response</span>
-                  <span className="font-mono text-zinc-500">{pullString.velocityMultiplier.toFixed(1)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={40}
-                  step={0.5}
-                  value={pullString.velocityMultiplier}
-                  onChange={(e) => onUpdateSmoothing({ pullString: { ...pullString, velocityMultiplier: Number(e.target.value) } })}
-                  className="w-full accent-blue-600 h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg cursor-pointer"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <div className="flex justify-between text-xs">
                   <span className="text-zinc-600 dark:text-zinc-400">Leash Weight (Slow Stroke Inertia)</span>
                   <span className="font-mono text-zinc-500">{Math.round((pullString.weight ?? 0.0) * 100)}%</span>
                 </div>
