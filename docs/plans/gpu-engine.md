@@ -168,3 +168,38 @@ Not done:
   app is outstanding.
 - Plan unknown: the old 10.79 ms SK2-04 figure in `test-brushes/_sweep/perf.md` is not reproduced by this release
   bench (1.5 ms per event). Whether the app's lag comes from the engine, the composite, or the display path is unproven.
+
+### 10a Stage 2 app wiring (SKETCH_GPU=1, macOS): landed, live check outstanding
+Commits: dev profile (`6e5f367`), shared device (`d8fef1d`), TiledCanvas rect write (`9856577`), app wiring (this commit).
+- Shared device: the presenter and the stroke renderer use one wgpu device. The presenter copies the display rect
+  (GPU to GPU, `copy_rect_from`) into its mips. No per-frame CPU copy.
+- Per stroke (`gpu_stroke::begin_stroke`): refused on CPU unless the GPU canvas runs, and the active layer is the only
+  visible raster layer (Normal, opacity 100%, no mask, clip or alpha lock), the background is white paper, and the brush
+  is in the ported subset (`check_supported`). One log line: `[GPU stroke] engine=GPU|CPU reason=...`.
+- Geometry-only dabs: the engine runs stabilisers, spacing and dynamics, and logs every dab with no CPU raster. Dabs are
+  queued on the renderer.
+- Frame (`rust_gpu_stroke_frame` from `sync_gpu_canvas_frame`): one flush, a copy of the changed display rect, and a
+  poll of the readback. Never waits. A timer re-ticks while a stroke or readback is in flight.
+- Stroke end: final dabs, flush, readback started. Readbacks queue (a second stroke does not drop the first). They are
+  applied to the CPU layer with `write_rgba_rect` and composited, on a later frame.
+- Blocking `settle` only for clear, record, and a CPU stroke that follows a GPU stroke. A new canvas drops the renderer.
+- Failure (present, copy, readback): the stroke is replayed on CPU from its recorded events, the CPU stroke stays open,
+  and the GPU path stays off for the session. The native side drops the Metal view with no UI change.
+- Tests (`rust/app/src/gpu_stroke.rs`, SK2-06 grain, 600 px, real GPU): one stroke vs CPU, two quick strokes without
+  waiting, clear between strokes, mid-stroke fallback (exact, 0/255), refusal reasons, union of rects. All within the
+  4/255 bound except the fallback, which is exact.
+Not verified:
+- Live app on Ganesh's Mac: no screen compare, no signpost, no 240 fps check, no stroke-start/end flash check.
+- Replay of a real recording (`test-brushes/_recordings/...`): the test uses a synthetic stroke. The lab replay parses
+  recordings in a separate crate.
+- Stroke start cost: every GPU stroke copies the full CPU layer to the GPU (`to_flat` + 34.8 MB upload) on the main
+  thread. Unmeasured; likely a hitch. A dirty-tracked "GPU layer in sync" flag would remove it, but needs every CPU write
+  path to clear it.
+- Export: no export path was found in `rust/app/src/brush_commands.rs`, so it does not settle yet. Find it and add
+  `settle_session`.
+- Tail preview, cursor, smoothing and pan/zoom during a GPU stroke: the engine state is unchanged, but not checked live.
+- Brush or preset change mid-stroke: the dab conversion uses the config captured at stroke start. Not tested.
+- Device lost: only simulated (a fallback call in a test). Real loss is not tested.
+- Full-canvas readback (34.8 MB) per stroke, not the dirty rect. Measured only in the engine bench (3.5 ms).
+- Flag off: code paths are gated by `requested()` or by an empty GPU slot. Not measured with signposts.
+

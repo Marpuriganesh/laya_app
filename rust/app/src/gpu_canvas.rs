@@ -81,6 +81,43 @@ pub extern "C" fn rust_gpu_canvas_present_view(
     }
 }
 
+/// True while the presenter exists. The stroke path needs it to paint and present on the GPU.
+pub fn is_running() -> bool {
+    GPU_CANVAS.lock().is_ok_and(|guard| guard.is_some())
+}
+
+/// The presenter's device and queue. The stroke renderer is built on them, so both share textures.
+pub fn shared_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let guard = GPU_CANVAS.lock().ok()?;
+    guard.as_ref().map(CanvasPresenter::shared_device)
+}
+
+/// Runs `action` on the presenter if it exists. `None` when the GPU canvas is off.
+pub fn with_presenter<R>(action: impl FnOnce(&mut CanvasPresenter) -> R) -> Option<R> {
+    let mut guard = GPU_CANVAS.lock().ok()?;
+    guard.as_mut().map(action)
+}
+
+/// Runs one GPU stroke frame: flush, copy the changed display rect into the mirror, and apply a finished readback.
+/// Called by the native frame loop on the main thread, before the present. False means the GPU failed and the native
+/// side must drop the Metal view (the stroke has already been replayed on CPU).
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_gpu_stroke_frame() -> bool {
+    crate::gpu_stroke::frame_tick()
+}
+
+/// True while the native loop must keep ticking: a GPU stroke is painting or a readback is still in flight.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_gpu_stroke_needs_frame() -> bool {
+    crate::gpu_stroke::gpu_owns_pixels()
+}
+
+/// Replays any GPU stroke on CPU and drops the GPU stroke state. Called before `rust_gpu_canvas_disable` on a fallback.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_gpu_stroke_abandon() {
+    crate::gpu_stroke::abandon();
+}
+
 /// Drops the presenter and its surface. Called when the GPU path falls back to CPU paint.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_gpu_canvas_disable() {

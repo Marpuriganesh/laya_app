@@ -4,6 +4,8 @@ pub mod brush_commands;
 pub mod brush_record;
 #[cfg(target_os = "macos")]
 pub mod gpu_canvas;
+#[cfg(target_os = "macos")]
+pub mod gpu_stroke;
 pub mod brush_library;
 pub mod initial_brush;
 pub mod brush_preview;

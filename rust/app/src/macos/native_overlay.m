@@ -60,6 +60,8 @@ static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
 static NSView *g_gpu_canvas_view = nil;
 static NSView *g_cursor_overlay_view = nil;
 static BOOL g_gpu_present_pending = NO;
+// GPU stroke frame loop (SKETCH_GPU=1): a timer keeps frames coming while a stroke paints or a readback is in flight.
+static BOOL g_gpu_tick_pending = NO;
 static void sync_gpu_canvas_frame(void);
 static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h);
 static void gpu_canvas_fallback(const char *reason);
@@ -743,6 +745,12 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 // artboard's top-left given in device px relative to that view. Called on every artboard, window, or backing change.
 static void sync_gpu_canvas_frame(void) {
     if (!g_gpu_canvas_view || !g_active_workspace_view.superview) return;
+    // One frame of GPU stroke work (flush, display copy, readback). A failure drops the GPU canvas; Rust already replayed
+    // any stroke on CPU, so the CPU workspace paints the same pixels.
+    if (!rust_gpu_stroke_frame()) {
+        gpu_canvas_fallback("GPU stroke failed");
+        return;
+    }
     NSView *contentView = g_active_workspace_view.superview;
     CGFloat scale = contentView.window.backingScaleFactor;
     if (scale <= 0) scale = 1.0;
@@ -765,6 +773,14 @@ static void sync_gpu_canvas_frame(void) {
                                                   (float)(2.0 * scale));
     if (!presented) {
         gpu_canvas_fallback("present failed");
+        return;
+    }
+    if (rust_gpu_stroke_needs_frame() && !g_gpu_tick_pending) {
+        g_gpu_tick_pending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            g_gpu_tick_pending = NO;
+            sync_gpu_canvas_frame();
+        });
     }
 }
 
@@ -788,6 +804,7 @@ static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int3
 // and cursor as it does with SKETCH_GPU off. The reason is logged to stderr.
 static void gpu_canvas_fallback(const char *reason) {
     fprintf(stderr, "[GPU canvas] falling back to CPU paint: %s\n", reason);
+    rust_gpu_stroke_abandon();
     rust_gpu_canvas_disable();
     [g_gpu_canvas_view removeFromSuperview];
     [g_cursor_overlay_view removeFromSuperview];

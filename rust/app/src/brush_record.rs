@@ -297,7 +297,13 @@ struct FinishedDocument {
 
 fn finish_document(mut recording: Recording) -> FinishedDocument {
     close_open(&mut recording);
-    let (pixels, width, height) = match GLOBAL_SESSION.lock().unwrap().as_ref() {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    // Recording reads the CPU display, so a GPU readback still in flight is applied first.
+    #[cfg(target_os = "macos")]
+    if let Some(session) = guard.as_mut() {
+        crate::gpu_stroke::settle_session(session);
+    }
+    let (pixels, width, height) = match guard.as_ref() {
         Some(session) => (session.stack.get_display_pixels().to_vec(), session.stack.width, session.stack.height),
         None => (Vec::new(), recording.width, recording.height),
     };

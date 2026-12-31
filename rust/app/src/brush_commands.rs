@@ -104,8 +104,30 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     // A new canvas is white, so the GPU mirror must take all of it. Flag off: skipped entirely.
     #[cfg(target_os = "macos")]
     if crate::gpu_canvas::requested() {
+        crate::gpu_stroke::reset_for_new_canvas();
         let _ = rust_overlay_gpu_upload(0, 0, 0, 0);
     }
+}
+
+/// Copies a dirty rect of a finished CPU display into the GPU mirror, or the whole display when `rect` is None.
+/// Caller holds the session lock. Returns false when the GPU path failed.
+#[cfg(target_os = "macos")]
+fn upload_display_locked(session: &BrushSession, rect: Option<[i32; 4]>) -> bool {
+    let stack = &session.stack;
+    crate::gpu_canvas::upload_display(stack.get_display_pixels(), stack.display_framebuffer.stride, stack.width as u32, stack.height as u32, rect)
+}
+
+/// Writes a dirty rect into the caller's out-parameters, if they are set. Returns true (the stroke painted something).
+fn write_dirty_out(rect: [i32; 4], out_x: *mut i32, out_y: *mut i32, out_w: *mut i32, out_h: *mut i32) -> bool {
+    if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
+        unsafe {
+            *out_x = rect[0];
+            *out_y = rect[1];
+            *out_w = rect[2];
+            *out_h = rect[3];
+        }
+    }
+    true
 }
 
 /// Mirrors a dirty rect of the CPU display framebuffer into the GPU canvas. `w` or `h` <= 0 uploads the whole canvas.
@@ -118,6 +140,10 @@ pub extern "C" fn rust_overlay_gpu_upload(x: i32, y: i32, w: i32, h: i32) -> boo
     let Some(session) = guard.as_ref() else {
         return true;
     };
+    // A GPU stroke or an unapplied readback owns the pixels. The GPU frame copies its own display rect.
+    if crate::gpu_stroke::gpu_owns_pixels() {
+        return true;
+    }
     let stack = &session.stack;
     let rect = if w <= 0 || h <= 0 { None } else { Some([x, y, w, h]) };
     crate::gpu_canvas::upload_display(
@@ -189,6 +215,10 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
                 initial_direction: 0.0,
                 event_count: count,
             });
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(gpu_dirty) = crate::gpu_stroke::begin_stroke(session, event, timestamp.to_bits()) {
+            return gpu_dirty.is_some_and(|r| write_dirty_out([r.x as i32, r.y as i32, r.w as i32, r.h as i32], out_x, out_y, out_w, out_h));
         }
         if let Some(r) = session.engine.begin_stroke_on_stack(event, &mut session.stack) {
             if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
@@ -263,6 +293,10 @@ pub extern "C" fn rust_overlay_paint_event_tilt_dirty(
                 event_count: count,
             });
         }
+        #[cfg(target_os = "macos")]
+        if let Some(gpu_dirty) = crate::gpu_stroke::paint_event(session, event) {
+            return gpu_dirty.is_some_and(|r| write_dirty_out([r.x as i32, r.y as i32, r.w as i32, r.h as i32], out_x, out_y, out_w, out_h));
+        }
         if let Some(r) = session.engine.paint_to_stack(event, &mut session.stack) {
             if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
                 unsafe {
@@ -297,6 +331,10 @@ pub extern "C" fn rust_overlay_end_stroke_dirty(
     }
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
+        #[cfg(target_os = "macos")]
+        if let Some(gpu_dirty) = crate::gpu_stroke::end_stroke(session) {
+            return gpu_dirty.is_some_and(|r| write_dirty_out([r.x as i32, r.y as i32, r.w as i32, r.h as i32], out_x, out_y, out_w, out_h));
+        }
         let dirty = session.engine.finish_stroke_on_stack(&mut session.stack);
         session.engine.end_stroke();
         if let Some(r) = dirty {
@@ -783,9 +821,19 @@ pub async fn rust_layer_reorder(ordered_ids: Vec<String>) -> Result<(), String> 
 pub async fn rust_layer_clear_active() -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
+        // A GPU stroke ends and its readback lands before the CPU layer is cleared, so the clear is the last write.
+        #[cfg(target_os = "macos")]
+        {
+            let _ = crate::gpu_stroke::end_stroke(session);
+            crate::gpu_stroke::settle_session(session);
+        }
         // Refused (no-op) for locked, hidden, alpha-locked, or non-raster active layers.
         session.stack.clear_active_layer_if_editable();
         session.engine.end_stroke();
+        #[cfg(target_os = "macos")]
+        if crate::gpu_canvas::requested() {
+            let _ = upload_display_locked(session, None);
+        }
     }
     #[cfg(target_os = "macos")]
     unsafe {

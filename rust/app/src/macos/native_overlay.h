@@ -38,6 +38,9 @@ void rust_overlay_get_brush_color(uint8_t* out_rgba);
 bool rust_gpu_canvas_start(void *ns_view, float width_pt, float height_pt, float scale);
 bool rust_gpu_canvas_present_view(float width_pt, float height_pt, float scale, float origin_x_px, float origin_y_px, float size_w_px, float size_h_px, float radius_px);
 void rust_gpu_canvas_disable(void);
+bool rust_gpu_stroke_frame(void);
+bool rust_gpu_stroke_needs_frame(void);
+void rust_gpu_stroke_abandon(void);
 bool rust_overlay_gpu_upload(int32_t x, int32_t y, int32_t w, int32_t h);
 
 // Exported by Objective-C (native_overlay.m)
