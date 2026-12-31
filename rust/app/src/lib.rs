@@ -2,6 +2,7 @@ use tauri::Manager;
 
 pub mod brush_commands;
 pub mod brush_record;
+pub mod frame_timing;
 #[cfg(target_os = "macos")]
 pub mod gpu_canvas;
 #[cfg(target_os = "macos")]

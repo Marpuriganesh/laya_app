@@ -66,6 +66,10 @@ static void sync_gpu_canvas_frame(void);
 static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h);
 static void gpu_canvas_fallback(const char *reason);
 
+// Frame timing (SKETCH_TIMING=1): wall-clock seconds on the same base as NSEvent timestamps (time since boot).
+static double g_last_input_time = 0.0;
+static double timing_now(void) { return [[NSProcessInfo processInfo] systemUptime]; }
+
 static BOOL is_point_in_ui(NSPoint loc, float winH) {
     // 1. Built-in Fixed UI Regions:
     // Top Navigation Bar: top 48px
@@ -374,6 +378,8 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 }
 
 - (void)handleMouseDown:(NSEvent *)event {
+    double handlerT0 = timing_now();
+    g_last_input_time = [event timestamp];
     NSPoint loc = [event locationInWindow];
     float oldCursorX = g_cursor_x;
     float oldCursorY = g_cursor_y;
@@ -408,9 +414,12 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     } else {
         [self setNeedsFullRedraw];
     }
+    rust_timing_record(2, (timing_now() - handlerT0) * 1000.0);
 }
 
 - (void)handleMouseDragged:(NSEvent *)event {
+    double handlerT0 = timing_now();
+    g_last_input_time = [event timestamp];
     NSPoint loc = [event locationInWindow];
     float oldCursorX = g_cursor_x;
     float oldCursorY = g_cursor_y;
@@ -444,9 +453,12 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     } else {
         [self setNeedsFullRedraw];
     }
+    rust_timing_record(2, (timing_now() - handlerT0) * 1000.0);
 }
 
 - (void)handleMouseUp:(NSEvent *)event {
+    double handlerT0 = timing_now();
+    g_last_input_time = [event timestamp];
     NSPoint loc = [event locationInWindow];
     NSPoint upPoint = [self canvasPointFromWindowPoint:loc];
     rust_record_pen_event(2, (float)loc.x, (float)loc.y, (float)upPoint.x, (float)upPoint.y, (float)[event pressure], (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
@@ -468,6 +480,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         g_last_pressure = 0.0f;
         [self setNeedsFullRedraw];
     }
+    rust_timing_record(2, (timing_now() - handlerT0) * 1000.0);
 }
 
 - (void)mouseMoved:(NSEvent *)event {
@@ -556,6 +569,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
+    double drawT0 = timing_now();
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (!ctx) return;
 
@@ -616,6 +630,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     if (!g_cursor_overlay_view) {
         [self drawCursorInDirtyRect:dirtyRect context:ctx];
     }
+    rust_timing_record(0, (timing_now() - drawT0) * 1000.0);
 }
 
 // Draws the release tail. With the GPU canvas off the workspace draws it over the canvas pixels. With it on, the overlay
@@ -733,10 +748,12 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
+    double drawT0 = timing_now();
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (!ctx) return;
     [g_active_workspace_view drawTailInDirtyRect:dirtyRect context:ctx];
     [g_active_workspace_view drawCursorInDirtyRect:dirtyRect context:ctx];
+    rust_timing_record(1, (timing_now() - drawT0) * 1000.0);
 }
 
 @end
@@ -766,11 +783,16 @@ static void sync_gpu_canvas_frame(void) {
     float originX = (float)((NSMinX(g_artboard_rect) - NSMinX(visible)) * scale);
     float originY = (float)((NSMaxY(visible) - NSMaxY(g_artboard_rect)) * scale);
     // Corner radius is 2 pt, the same as the CG paper path.
+    double presentT0 = timing_now();
     BOOL presented = rust_gpu_canvas_present_view((float)visible.size.width, (float)visible.size.height, (float)scale,
                                                   originX, originY,
                                                   (float)(g_artboard_rect.size.width * scale),
                                                   (float)(g_artboard_rect.size.height * scale),
                                                   (float)(2.0 * scale));
+    rust_timing_record(3, (timing_now() - presentT0) * 1000.0);
+    if (presented && g_last_input_time > 0.0) {
+        rust_timing_record(5, (timing_now() - g_last_input_time) * 1000.0);
+    }
     if (!presented) {
         gpu_canvas_fallback("present failed");
         return;
@@ -779,6 +801,7 @@ static void sync_gpu_canvas_frame(void) {
         g_gpu_tick_pending = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             g_gpu_tick_pending = NO;
+            rust_timing_record(4, 0.0);
             sync_gpu_canvas_frame();
         });
     }

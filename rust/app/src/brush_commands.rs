@@ -164,6 +164,17 @@ pub extern "C" fn rust_overlay_gpu_upload(x: i32, y: i32, w: i32, h: i32) -> boo
     )
 }
 
+/// Opens a frame-timing window for this stroke (`SKETCH_TIMING=1`). Labels: display path and active stabilisers.
+fn frame_timing_stroke_begin(session: &BrushSession) {
+    #[cfg(target_os = "macos")]
+    let canvas = if crate::gpu_canvas::requested() { "gpu" } else { "cpu" };
+    #[cfg(not(target_os = "macos"))]
+    let canvas = "cpu";
+    let config = &session.engine.config;
+    let smoothing = crate::frame_timing::smoothing_label(config.moving_average.enabled, config.pull_string.enabled);
+    crate::frame_timing::stroke_begin(canvas, smoothing);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_begin_stroke(x: f32, y: f32, pressure: f32, timestamp: f64) {
     let _ = rust_overlay_begin_stroke_dirty(x, y, pressure, timestamp, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
@@ -206,6 +217,7 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
         session.stroke_start_timestamp = timestamp;
         // Fuzzy sensors draw from this seed, so each stroke gets its own pattern (brush/fuzzy.rs).
         session.engine.set_stroke_seed(timestamp.to_bits());
+        frame_timing_stroke_begin(session);
         let event = StrokeEvent::with_tilt(x, y, curve_mapped_pressure(&session.engine.config, pressure), 0.0, tilt_x, tilt_y);
         let count = NATIVE_EVENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {
@@ -227,6 +239,7 @@ pub extern "C" fn rust_overlay_begin_stroke_tilt_dirty(
         }
         #[cfg(target_os = "macos")]
         if let Some(gpu_dirty) = crate::gpu_stroke::begin_stroke(session, event, timestamp.to_bits()) {
+            crate::frame_timing::note_gpu_engine();
             return gpu_dirty.is_some_and(|r| write_dirty_out([r.x as i32, r.y as i32, r.w as i32, r.h as i32], out_x, out_y, out_w, out_h));
         }
         if let Some(r) = session.engine.begin_stroke_on_stack(event, &mut session.stack) {
@@ -333,6 +346,7 @@ pub extern "C" fn rust_overlay_end_stroke_dirty(
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> bool {
+    crate::frame_timing::stroke_end();
     if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {
         if let Some(t) = telem_guard.as_mut() {
             t.is_drawing = false;
