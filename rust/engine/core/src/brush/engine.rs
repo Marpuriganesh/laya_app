@@ -634,6 +634,13 @@ impl PixelBrushEngine {
         // Aspect ratio actually used by the dab. Image tips are not stretched, so they log 1.0.
         let mut logged_aspect_ratio = 1.0_f32;
 
+        // Krita puts the tip mask on the canvas rotated by -(tip angle + rotation), y down:
+        // kis_current_outline_fetcher.cpp:130 uses rotateRadians(-rotation); kis_brush.cpp:603 and :700 pass -angle
+        // for image tips; kis_auto_brush.cpp:300 passes +angle, but the applicator samples the canvas through
+        // the inverse rotation (kis_brush_mask_scalar_applicator.h:53-54), which again gives canvas axis -angle.
+        // Our rasterisers sample the canvas through the same inverse as `angle`, so they get the negated value.
+        let mask_angle_radians = -angle_radians;
+
         // 1. Generate dab mask according to tip geometry (Auto ellipse vs Predefined image)
         let (dab_w, dab_h) = match config.tip_type {
             crate::brush::tip::BrushTipType::Auto { aspect_ratio, .. } => {
@@ -647,7 +654,7 @@ impl PixelBrushEngine {
                 tip_rasterizer.render_auto_brush(
                     radius,
                     effective_aspect_ratio,
-                    angle_radians,
+                    mask_angle_radians,
                     effective_softness,
                     sub_x,
                     sub_y,
@@ -660,7 +667,7 @@ impl PixelBrushEngine {
                 tip_rasterizer.render_predefined_tip(
                     tip_data,
                     diameter * scale,
-                    angle_radians,
+                    mask_angle_radians,
                     sub_x,
                     sub_y,
                     scratch_mask,
@@ -876,6 +883,124 @@ mod tests {
         assert!(stamp_probe(0.25, half_pi, 0, 6) < 255, "rotated tip should hit vertically");
         assert_eq!(stamp_probe(0.25, half_pi, 6, 0), 255, "rotated tip should miss horizontally");
     }
+
+    /// Config for a flat tip (aspect 0.25, 40 px wide, hard, black ink) with an optional drawing-angle rotation at strength 1.
+    fn flat_tip_config(tip_type: BrushTipType, drawing_angle: bool) -> BrushConfig {
+        let mut config = BrushConfig {
+            diameter: 40.0,
+            softness: 0.0,
+            size_by_pressure: false,
+            antialias: false,
+            color: [0, 0, 0, 255],
+            tip_type,
+            ..BrushConfig::default()
+        };
+        if drawing_angle {
+            config.dynamics.angle = crate::brush::dynamics::PropertyDynamicsConfig {
+                mappings: vec![crate::brush::dynamics::SensorDynamicsMapping::new(SensorType::StrokeDirection, 0.0, 1.0)],
+                constant: 1.0,
+                ..Default::default()
+            };
+        }
+        config
+    }
+
+    /// Major-axis orientation in radians, in [0, pi), of the ink on `canvas`, from the ink-weighted second moments.
+    /// Angles use atan2(dy, dx) with y down, the same convention as the stroke heading.
+    fn ink_major_axis(canvas: &CanvasView, size: u32) -> f32 {
+        let (mut total, mut sum_x, mut sum_y) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let mut pixels = Vec::new();
+        for y in 0..size {
+            for x in 0..size {
+                let ink = 255 - canvas.get_pixel(x, y).expect("inside canvas")[0] as u32;
+                if ink > 0 {
+                    let (px, py, w) = (x as f64 + 0.5, y as f64 + 0.5, ink as f64);
+                    total += w;
+                    sum_x += w * px;
+                    sum_y += w * py;
+                    pixels.push((px, py, w));
+                }
+            }
+        }
+        let (cx, cy) = (sum_x / total, sum_y / total);
+        let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+        for (px, py, w) in pixels {
+            sxx += w * (px - cx).powi(2);
+            syy += w * (py - cy).powi(2);
+            sxy += w * (px - cx) * (py - cy);
+        }
+        (0.5 * (2.0 * sxy).atan2(sxx - syy)).rem_euclid(std::f64::consts::PI) as f32
+    }
+
+    /// Paints one dab at the canvas centre with the stroke heading set to `heading_rad`, and returns the ink's major axis.
+    fn dab_major_axis(config: BrushConfig, heading_rad: f32) -> f32 {
+        let size = 80_u32;
+        let mut engine = PixelBrushEngine::new(config);
+        engine.current_stroke_direction = heading_rad;
+        let mut canvas = CanvasView::new(size, size);
+        engine.paint_dab_at(StrokeEvent::new(40.0, 40.0, 1.0, 0.0), &mut canvas);
+        ink_major_axis(&canvas, size)
+    }
+
+    /// Smallest distance between two orientations modulo pi, in radians.
+    fn axis_distance(a: f32, b: f32) -> f32 {
+        let d = (a - b).rem_euclid(std::f32::consts::PI);
+        d.min(std::f32::consts::PI - d)
+    }
+
+    fn auto_flat_tip() -> BrushTipType {
+        BrushTipType::Auto { aspect_ratio: 0.25, angle_radians: 0.0 }
+    }
+
+    fn image_flat_tip() -> BrushTipType {
+        // 40x40 image with a central 40x10 band of ink. The square box holds the band at any angle, so the
+        // probe measures the rotation sign and not the unrotated box clipping.
+        let mut mask = vec![0_u8; 40 * 40];
+        for y in 15..25 {
+            mask[y * 40..(y + 1) * 40].fill(255);
+        }
+        let tip_data = crate::brush::tip::PredefinedTipData { width: 40, height: 40, mask, color_data: None };
+        BrushTipType::Predefined { tip_data: std::sync::Arc::new(tip_data), scale: 1.0, angle_radians: 0.0 }
+    }
+
+    /// Headings in degrees (atan2, y down). Each dab's ink must stay aligned with the heading, as Krita does.
+    const DRAWING_ANGLE_HEADINGS_DEG: [f32; 6] = [0.0, 45.0, 90.0, 135.0, 180.0, 270.0];
+
+    #[test]
+    fn drawing_angle_auto_tip_follows_heading() {
+        let mut failures = Vec::new();
+        for heading_deg in DRAWING_ANGLE_HEADINGS_DEG {
+            let heading = heading_deg.to_radians();
+            let axis = dab_major_axis(flat_tip_config(auto_flat_tip(), true), heading);
+            if axis_distance(axis, heading) >= 5.0_f32.to_radians() {
+                failures.push(format!("heading {heading_deg}: axis {:.2} deg", axis.to_degrees()));
+            }
+        }
+        assert!(failures.is_empty(), "auto tip does not follow heading: {failures:?}");
+    }
+
+    #[test]
+    fn drawing_angle_image_tip_follows_heading() {
+        let mut failures = Vec::new();
+        for heading_deg in DRAWING_ANGLE_HEADINGS_DEG {
+            let heading = heading_deg.to_radians();
+            let axis = dab_major_axis(flat_tip_config(image_flat_tip(), true), heading);
+            if axis_distance(axis, heading) >= 5.0_f32.to_radians() {
+                failures.push(format!("heading {heading_deg}: axis {:.2} deg", axis.to_degrees()));
+            }
+        }
+        assert!(failures.is_empty(), "image tip does not follow heading: {failures:?}");
+    }
+
+    #[test]
+    fn static_tip_angle_matches_krita_sign() {
+        // Krita draws the mask rotated by -angle (y down), so a static 30 deg auto tip has its long axis at -30 = 150 deg.
+        let angle = 30.0_f32.to_radians();
+        let tip = BrushTipType::Auto { aspect_ratio: 0.25, angle_radians: angle };
+        let axis = dab_major_axis(flat_tip_config(tip, false), 0.0);
+        assert!(axis_distance(axis, -angle) < 5.0_f32.to_radians(), "static auto 30deg: axis {} deg, Krita -30", axis.to_degrees());
+    }
+
 
     fn dab_log_test_engine() -> PixelBrushEngine {
         let config = BrushConfig {

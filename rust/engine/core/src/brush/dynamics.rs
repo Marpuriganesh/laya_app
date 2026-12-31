@@ -778,7 +778,8 @@ mod tests {
         assert!((got - (1.0 - raw) * 0.5).abs() < 1e-6, "{got} vs raw {raw}");
     }
 
-    /// On-screen tip angle in degrees, mod 360, for a drawing-angle rotation with `offset_deg` and strength `constant`.
+    /// Krita rotation value in degrees, mod 360, for a drawing-angle rotation with `offset_deg` and strength `constant`.
+    /// This is `KisRotationOption::apply`'s result. The rasteriser draws the mask at its negative (see engine.rs `mask_angle_radians`).
     /// `stroke_deg` is the stroke direction as atan2(dy, dx) with y down, the engine's convention.
     fn drawing_angle_tip_deg(stroke_deg: f32, offset_deg: f32, constant: f32) -> f32 {
         let mut prop = fuzzy_prop(SensorType::StrokeDirection, constant);
@@ -789,9 +790,9 @@ mod tests {
     }
 
     #[test]
-    fn drawing_angle_offset_90_gives_krita_tip_angle() {
-        // Krita: v = 0.5 + stroke / 360 + 90 / 360, rotation = -(stroke + 90) degrees (y down, mod 360).
-        // Expected on-screen tip angle for strokes 0, 45, 90, 135, 180 and 270 (-90 from atan2).
+    fn drawing_angle_offset_90_gives_krita_rotation() {
+        // Krita: rotation = 270 - stroke degrees (mod 360), from v = wrap(2 * (0.5 + stroke/360 + 90/360)).
+        // Expected Krita rotation for strokes 0, 45, 90, 135, 180 and 270 (-90 from atan2).
         let cases = [(0.0, 270.0), (45.0, 225.0), (90.0, 180.0), (135.0, 135.0), (180.0, 90.0), (-90.0, 0.0)];
         for (stroke, expected) in cases {
             let got = drawing_angle_tip_deg(stroke, 90.0, 1.0);
