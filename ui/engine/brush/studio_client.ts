@@ -1,4 +1,4 @@
-// Read-only Brush Studio commands (app/src/studio_commands.rs). Rust maps the .kpp; the UI only shows it.
+// Read-only Brush Studio commands (rust/app/src/studio_commands.rs). Rust maps the .kpp; the UI only shows it.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 

@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn test_parse_real_krita_assets() {
         // Parse real Krita GBR file
-        let gbr_path = "../../resources/brushes/bokey_circle.gbr";
+        let gbr_path = "../../../resources/brushes/bokey_circle.gbr";
         if let Ok(bytes) = std::fs::read(gbr_path) {
             let (tip, name) = parse_gbr(&bytes).expect("Failed to parse real Krita GBR");
             assert!(tip.width > 0 && tip.height > 0);
@@ -412,7 +412,7 @@ mod tests {
         }
 
         // Parse real Krita PAT file
-        let pat_path = "../../resources/patterns/generic_paper1.pat";
+        let pat_path = "../../../resources/patterns/generic_paper1.pat";
         if let Ok(bytes) = std::fs::read(pat_path) {
             let (pat, name) = parse_pat(&bytes).expect("Failed to parse real Krita PAT");
             assert!(pat.width > 0 && pat.height > 0);

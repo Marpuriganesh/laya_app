@@ -1,4 +1,4 @@
-// Dev-only recorder commands (app/src/brush_record.rs). Rust owns the state; the UI only calls these.
+// Dev-only recorder commands (rust/app/src/brush_record.rs). Rust owns the state; the UI only calls these.
 import { invoke } from "@tauri-apps/api/core";
 
 export interface RecordingSummary {

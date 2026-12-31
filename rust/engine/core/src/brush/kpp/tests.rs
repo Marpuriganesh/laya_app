@@ -220,7 +220,7 @@ fn line_breaks_and_tabs_in_names_reload_unchanged() {
 }
 
 /// Opt-in check against real presets:
-/// `LAYA_KPP_DIR=<folder> cargo test --manifest-path engine/core/Cargo.toml real_presets -- --ignored`
+/// `LAYA_KPP_DIR=<folder> cargo test --manifest-path rust/engine/core/Cargo.toml real_presets -- --ignored`
 #[test]
 #[ignore = "needs a local folder of Krita presets"]
 fn real_presets_parse_and_round_trip() {
@@ -553,7 +553,7 @@ fn precision_reads_the_misspelled_key_and_writes_krita_s_key() {
 /// ContrastAdjustment. Skipped when the bundle is not in the checkout.
 #[test]
 fn real_file_image_tip_brightness_and_contrast_are_read() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-brushes/_sweep/bundles/Ink_Pro_Artist/paintoppresets/inkP 20 Flat Brush.kpp");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test-brushes/_sweep/bundles/Ink_Pro_Artist/paintoppresets/inkP 20 Flat Brush.kpp");
     let Ok(bytes) = std::fs::read(&path) else {
         eprintln!("skipped: {} not found", path.display());
         return;

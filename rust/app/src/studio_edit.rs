@@ -530,7 +530,7 @@ pub(crate) mod test_support {
 
     /// The Sketch_V2 bundle folder.
     pub(crate) fn sketch_v2_dir() -> Option<PathBuf> {
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../test-brushes/_sweep/bundles/Sketch_V2"));
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-brushes/_sweep/bundles/Sketch_V2"));
         dir.is_dir().then_some(dir)
     }
 
@@ -553,7 +553,7 @@ mod tests {
     use sketch_core::brush::kpp::{CurvePoint, KppDocument, Sensor};
     use std::fs;
 
-    const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../resources/presets/studio_pen.kpp");
 
     /// A preset whose Rotation curve is shared: both sensors use the one `RotationcommonCurve`.
     const SHARED_ROTATION_XML: &str = concat!(

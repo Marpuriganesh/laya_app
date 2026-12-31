@@ -540,7 +540,7 @@ mod tests {
     }
 
     fn library_preset() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/presets/studio_pen.kpp")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources/presets/studio_pen.kpp")
     }
 
     /// Builds a version 2 take for one stroke of three events, with the given window point for the middle event.
@@ -574,7 +574,7 @@ mod tests {
         fs::create_dir_all(folder.join("snapshot/0")).unwrap();
         let library = std::env::temp_dir().join(format!("brush_lab_library_{name}_{}.kpp", std::process::id()));
         fs::copy(library_preset(), &library).unwrap();
-        let loaded = load_brush_from_files(&library, &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/brushes"), &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/patterns"), &BrushConfig::native_app_default()).unwrap();
+        let loaded = load_brush_from_files(&library, &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources/brushes"), &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources/patterns"), &BrushConfig::native_app_default()).unwrap();
         let config = sketch_core::brush::config_json::config_to_json(&loaded.config);
         fs::copy(&library, folder.join("snapshot/0/preset.kpp")).unwrap();
         // The library preset is deleted after the copy, as if the user removed it during the take.

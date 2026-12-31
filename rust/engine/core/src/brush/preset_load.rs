@@ -23,7 +23,7 @@ use super::texture::{PatternData, TextureConfig, TextureCutoffPolicy};
 
 /// The only Krita engine this loader maps. Other engines keep the current brush.
 const PIXEL_PAINTOP: &str = "paintbrush";
-/// Used when the preset has no usable tip, matching `app/src/preset_dto.rs`.
+/// Used when the preset has no usable tip, matching `rust/app/src/preset_dto.rs`.
 const FALLBACK_DIAMETER: f32 = 20.0;
 const FALLBACK_SPACING: f32 = 0.1;
 /// Limits for the diameter. Below 0.01 px nothing is visible; above 4096 px a single dab is too costly.
@@ -771,10 +771,10 @@ mod tests {
     use crate::brush::kpp::{CurvePoint, KppDocument, Sensor};
     use crate::stroke::StrokeEvent;
 
-    const STUDIO_PEN: &[u8] = include_bytes!("../../../../resources/presets/studio_pen.kpp");
-    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../../resources/presets/technical_pencil.kpp");
-    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../../resources/presets/calligraphy_pen.kpp");
-    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../../resources/presets/soft_airbrush.kpp");
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../../../resources/presets/studio_pen.kpp");
+    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../../../resources/presets/technical_pencil.kpp");
+    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../../../resources/presets/calligraphy_pen.kpp");
+    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../../../resources/presets/soft_airbrush.kpp");
     const SKETCH_2B_PENCIL: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_2b_pencil.kpp");
     const SKETCH_2B_SHADER: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_2b_shader.kpp");
     const SKETCH_GRAINY: &[u8] = include_bytes!("../../fixtures/krita/sketch_v2_sketch_grainy.kpp");
@@ -1009,8 +1009,8 @@ mod tests {
         }
     }
 
-    const SK2_01_PRESET: &str = "../../test-brushes/_sweep/bundles/Sketch_V2/paintoppresets/c) SK2-01 2B Details.kpp";
-    const SK2_01_TIP: &str = "../../test-brushes/_sweep/bundles/Sketch_V2/brushes/circle_hard_eroded.gih";
+    const SK2_01_PRESET: &str = "../../../test-brushes/_sweep/bundles/Sketch_V2/paintoppresets/c) SK2-01 2B Details.kpp";
+    const SK2_01_TIP: &str = "../../../test-brushes/_sweep/bundles/Sketch_V2/brushes/circle_hard_eroded.gih";
 
     fn gih_bytes(header: &str, cell_width: u32) -> Vec<u8> {
         let mut bytes = format!("Name\n{header}\n").into_bytes();

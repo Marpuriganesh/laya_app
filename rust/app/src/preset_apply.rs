@@ -305,7 +305,7 @@ mod tests {
     type Edit = fn(&mut PresetDto);
 
     fn resource_presets() -> Vec<(String, Vec<u8>)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/presets");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/presets");
         let mut presets: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())

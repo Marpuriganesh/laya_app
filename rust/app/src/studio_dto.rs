@@ -398,7 +398,7 @@ mod tests {
     use sketch_core::brush::preset_load::{load_brush, BrushAssets};
     use sketch_core::brush::BrushConfig;
 
-    const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../resources/presets/studio_pen.kpp");
     const GRAINY: &[u8] = include_bytes!("../../engine/core/fixtures/krita/sketch_v2_sketch_grainy.kpp");
 
     fn fixture_settings(bytes: &[u8]) -> KppSettings {

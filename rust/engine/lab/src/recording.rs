@@ -1,4 +1,4 @@
-//! Reads a recording folder's `strokes.json` (written by the app's dev recorder, `app/src/brush_record.rs`).
+//! Reads a recording folder's `strokes.json` (written by the app's dev recorder, `rust/app/src/brush_record.rs`).
 //! Each recorded stroke runs from pen-down to pen-up, so pen lifts are already separate strokes.
 
 use serde::Deserialize;

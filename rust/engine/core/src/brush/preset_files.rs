@@ -131,7 +131,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const STUDIO_PEN: &[u8] = include_bytes!("../../../../resources/presets/studio_pen.kpp");
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../../../resources/presets/studio_pen.kpp");
 
     /// A scratch folder under the system temp dir, removed on drop. Only folders created here are deleted.
     struct Scratch(PathBuf);

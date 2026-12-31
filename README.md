@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./app/icons/icon.png" alt="Laya App Icon" width="128" height="128" style="border-radius: 28px;" />
+<img src="./rust/app/icons/icon.png" alt="Laya App Icon" width="128" height="128" style="border-radius: 28px;" />
 
 # Laya (लय) <img src="./ui/public/favicon.svg" alt="Laya" width="34" height="34" valign="middle" /> 
 
@@ -49,11 +49,11 @@ Laya combines:
 
 ## 🏗️ Dual-Runtime Architecture
 
-A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`engine/core`**.
+A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`rust/engine/core`**.
 
 ```
                            ┌───────────────────────────┐
-                           │    engine/core     │
+                           │    rust/engine/core    │
                            │   (Single Canonical Core) │
                            └─────────────┬─────────────┘
                                          │
@@ -67,7 +67,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
     └───────────────────────────────┘         └───────────────────────────────┘
 ```
 
-1. **Single Canonical Core Engine (`engine/core`)**:
+1. **Single Canonical Core Engine (`rust/engine/core`)**:
    All dab stamping, blend modes, texture modulation, brush dynamics, and stroke trajectory math live in Rust. There is no duplicate JavaScript drawing implementation.
 2. **Native Desktop Overlay (macOS AppKit via Tauri v2)**:
    Draws directly into the Rust framebuffer using a high-frequency native local `NSEvent` monitor and native AppKit view (`drawRect:`), completely bypassing browser event loop latency for true 120Hz/240Hz Apple Pencil / stylus response.
@@ -116,11 +116,12 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 ## 📁 Repository Structure
 
 ```
-├── app/                    # Tauri v2 desktop host, native AppKit overlay (src/macos/), and IPC bridge
-├── engine/
-│   ├── core/               # sketch_core: pure Rust drawing engine (dabs, dynamics, trajectory, composition)
-│   ├── lab/                # brush_lab: CLI brush test tool
-│   └── playground/         # sketch_native: standalone native AppKit POC for brush testing
+├── rust/                   # Rust crates (workspace members are listed in the root Cargo.toml)
+│   ├── app/                # Tauri v2 desktop host, native AppKit overlay (src/macos/), and IPC bridge
+│   └── engine/
+│       ├── core/           # sketch_core: pure Rust drawing engine (dabs, dynamics, trajectory, composition)
+│       ├── lab/            # brush_lab: CLI brush test tool
+│       └── playground/     # sketch_native: standalone native AppKit POC for brush testing
 ├── ui/                     # Frontend: React 19 + Vite + pnpm (run pnpm commands from here)
 │   ├── package.json        # Node scripts and dependencies (single package, no pnpm workspaces)
 │   ├── pnpm-lock.yaml, vite.config.ts, tsconfig*.json, eslint.config.js, components.json, index.html
@@ -193,7 +194,7 @@ The project enforces strict headless unit test coverage for all mathematical for
 pnpm test
 
 # Run Rust core drawing engine tests
-cargo test --manifest-path engine/core/Cargo.toml
+cargo test --manifest-path rust/engine/core/Cargo.toml
 
 # Check Cargo workspace compilation
 cargo check --manifest-path Cargo.toml
@@ -206,7 +207,7 @@ cargo check --manifest-path Cargo.toml
 We welcome early contributors, artists, and testers! Whether you want to improve brush dynamics, add new color algorithms, enhance native Cocoa bridges, or report usability issues:
 
 1. Check existing issues or open a discussion describing your idea.
-2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `engine/core`).
+2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `rust/engine/core`).
 3. Ensure all automated tests pass (`pnpm test` in `ui/` and `cargo test`) before opening a pull request.
 
 ---

@@ -371,7 +371,7 @@ pub(crate) mod test_support {
     /// The checked-in sample, with its keyword changed from `Preset` to the lowercase
     /// `preset` that the reader matches. Same length, so the chunk layout is unchanged.
     pub(crate) fn sample() -> Vec<u8> {
-        let mut bytes = include_bytes!("../../ui/engine/brush/__fixtures__/sample.kpp").to_vec();
+        let mut bytes = include_bytes!("../../../ui/engine/brush/__fixtures__/sample.kpp").to_vec();
         let keyword = bytes.windows(6).position(|window| window == b"Preset").unwrap();
         bytes[keyword] = b'p';
         bytes

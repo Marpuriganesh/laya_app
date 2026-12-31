@@ -2,7 +2,7 @@
  * Brush Preset Repository
  * Storage boundary for brush presets. The store talks to this interface only;
  * the Tauri implementation maps to the `rust_preset_*` commands in
- * app/src/preset_commands.rs.
+ * rust/app/src/preset_commands.rs.
  */
 
 import {
@@ -27,7 +27,7 @@ export interface PresetRepository {
 
 export type InvokeFn = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-/** Wire shape of `PresetDto` (camelCase, see app/src/preset_dto.rs). */
+/** Wire shape of `PresetDto` (camelCase, see rust/app/src/preset_dto.rs). */
 interface PresetWire {
   presetId: string;
   displayName: string;

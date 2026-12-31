@@ -7,12 +7,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
-    "build:wasm": "wasm-pack build --target web ../engine/core --out-dir ../../ui/engine/wasm/pkg",
+    "build:wasm": "wasm-pack build --target web ../rust/engine/core --out-dir ../../../ui/engine/wasm/pkg",
     "build": "pnpm run build:wasm && tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "tauri": "TAURI_APP_PATH=../app tauri",
+    "tauri": "TAURI_APP_PATH=../rust/app tauri",
     "canvas:native": "cargo run -p sketch_native"
   },
   "dependencies": {

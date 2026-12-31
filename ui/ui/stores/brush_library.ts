@@ -1,6 +1,6 @@
 /**
  * Brush library folders, favourites and collapse state. The Rust side stores them in `brush_library.json`
- * (see app/src/brush_library.rs). Every change is sent to Rust and the state is replaced by the reply,
+ * (see rust/app/src/brush_library.rs). Every change is sent to Rust and the state is replaced by the reply,
  * so this store never keeps a second copy that could drift.
  */
 

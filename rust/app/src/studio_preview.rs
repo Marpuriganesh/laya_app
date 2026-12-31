@@ -146,7 +146,7 @@ mod tests {
 
     /// The shipped Studio Pen, loaded the way the commands load it, with `edits` applied.
     fn pen_with_edits(edits: &PresetEdits) -> LoadedBrush {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
         let (_, loaded) = edited_load(&root.join("presets"), &root.join("brushes"), &root.join("patterns"), "studio_pen.kpp", edits, &BrushConfig::native_app_default()).unwrap();
         loaded
     }

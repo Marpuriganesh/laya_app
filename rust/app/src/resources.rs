@@ -49,7 +49,7 @@ fn is_empty_dir(dir: &Path) -> bool {
 fn seed_default_assets(app: &tauri::AppHandle, name: &str, dest_dir: &Path) {
     let candidates = [
         PathBuf::from(format!("resources/{name}")),
-        PathBuf::from(format!("../resources/{name}")),
+        PathBuf::from(format!("../../resources/{name}")),
         app.path()
             .resource_dir()
             .map(|p| p.join("resources").join(name))
@@ -173,10 +173,10 @@ mod tests {
     use sketch_core::brush::kpp::{KppDocument, KppSettings, OptionKind, TipShape};
 
     // Read at compile time, so the test checks the committed files themselves.
-    const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
-    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../resources/presets/technical_pencil.kpp");
-    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../resources/presets/calligraphy_pen.kpp");
-    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../resources/presets/soft_airbrush.kpp");
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../resources/presets/studio_pen.kpp");
+    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../resources/presets/technical_pencil.kpp");
+    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../resources/presets/calligraphy_pen.kpp");
+    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../resources/presets/soft_airbrush.kpp");
 
     const LINEAR: [(f32, f32); 2] = [(0.0, 0.0), (1.0, 1.0)];
 

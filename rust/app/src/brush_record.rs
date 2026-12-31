@@ -388,7 +388,7 @@ pub fn crop_rgba(pixels: &[u8], width: u32, (x, y, w, h): (u32, u32, u32, u32)) 
 
 /// `<repo>/test-brushes/_recordings`. The repo root is one level above `app`.
 fn recordings_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-brushes/_recordings")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-brushes/_recordings")
 }
 
 /// A folder id is the start time in unix milliseconds: digits only, so it is always one path component.

@@ -1,9 +1,9 @@
 [workspace]
 members = [
-    "engine/core",
-    "engine/playground",
-    "engine/lab",
-    "app",
+    "rust/engine/core",
+    "rust/engine/playground",
+    "rust/engine/lab",
+    "rust/app",
 ]
 resolver = "2"
 

@@ -1728,7 +1728,7 @@ mod bundle_dynamics_fixture {
 
     /// Regenerates `ui/engine/__tests__/fixtures/bundle_dynamics_curves.json`: the real `dynamicsCurves` DTO of
     /// every bundled preset, read (never written) from the local app library. Ignored: needs that library.
-    /// Run: `cargo test --manifest-path app/Cargo.toml regenerate_bundle_dynamics_fixture -- --ignored`
+    /// Run: `cargo test --manifest-path rust/app/Cargo.toml regenerate_bundle_dynamics_fixture -- --ignored`
     #[test]
     #[ignore]
     fn regenerate_bundle_dynamics_fixture() {
@@ -1750,7 +1750,7 @@ mod bundle_dynamics_fixture {
                 Err(error) => eprintln!("skipped {name}: {error}"),
             }
         }
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/engine/__tests__/fixtures/bundle_dynamics_curves.json");
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/engine/__tests__/fixtures/bundle_dynamics_curves.json");
         std::fs::create_dir_all(out.parent().expect("has parent")).expect("fixtures dir");
         std::fs::write(&out, serde_json::to_string_pretty(&fixture).expect("serializes")).expect("fixture written");
         eprintln!("wrote {} presets to {}", fixture.len(), out.display());

@@ -302,10 +302,10 @@ mod tests {
     use super::*;
     use sketch_core::brush::kpp::{CurvePoint, KppDocument};
 
-    const STUDIO_PEN: &[u8] = include_bytes!("../../resources/presets/studio_pen.kpp");
-    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../resources/presets/technical_pencil.kpp");
-    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../resources/presets/calligraphy_pen.kpp");
-    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../resources/presets/soft_airbrush.kpp");
+    const STUDIO_PEN: &[u8] = include_bytes!("../../../resources/presets/studio_pen.kpp");
+    const TECHNICAL_PENCIL: &[u8] = include_bytes!("../../../resources/presets/technical_pencil.kpp");
+    const CALLIGRAPHY_PEN: &[u8] = include_bytes!("../../../resources/presets/calligraphy_pen.kpp");
+    const SOFT_AIRBRUSH: &[u8] = include_bytes!("../../../resources/presets/soft_airbrush.kpp");
 
     fn map(id: &str, bytes: &[u8]) -> PresetDto {
         let settings = KppDocument::parse(bytes).unwrap().settings().unwrap();
@@ -452,8 +452,8 @@ mod tests {
 
     #[test]
     fn real_sk2_01_gih_tip_maps_to_15_px_everywhere() {
-        let preset_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../test-brushes/_sweep/bundles/Sketch_V2/paintoppresets/c) SK2-01 2B Details.kpp");
-        let tip_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../test-brushes/_sweep/bundles/Sketch_V2/brushes/circle_hard_eroded.gih");
+        let preset_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-brushes/_sweep/bundles/Sketch_V2/paintoppresets/c) SK2-01 2B Details.kpp");
+        let tip_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-brushes/_sweep/bundles/Sketch_V2/brushes/circle_hard_eroded.gih");
         let (Ok(preset_bytes), Ok(tip_bytes)) = (std::fs::read(preset_path), std::fs::read(tip_path)) else {
             return; // the test-brushes bundle is optional
         };

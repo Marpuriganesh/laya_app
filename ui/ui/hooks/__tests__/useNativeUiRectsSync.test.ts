@@ -136,7 +136,7 @@ describe("native UI rect limit", () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const nativeSource = readFileSync(
-      resolve(__dirname, "../../../../app/src/macos/native_overlay.m"),
+      resolve(__dirname, "../../../../rust/app/src/macos/native_overlay.m"),
       "utf8"
     );
     expect(nativeSource).toContain(`#define MAX_UI_BLOCKING_RECTS ${NATIVE_UI_RECT_LIMIT}`);

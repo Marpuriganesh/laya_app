@@ -6,7 +6,7 @@
 
 import { createStore } from "zustand/vanilla";
 
-/** Wire shape of `ImportReport` (camelCase, see app/src/preset_import.rs). */
+/** Wire shape of `ImportReport` (camelCase, see rust/app/src/preset_import.rs). */
 interface ImportedFileWire {
   kind: "preset" | "brush" | "pattern";
   fileName: string;

@@ -117,7 +117,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn repo_path(relative: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(relative)
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(relative)
     }
 
     #[test]
