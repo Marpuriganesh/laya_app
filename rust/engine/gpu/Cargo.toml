@@ -7,7 +7,7 @@ description = "Stage 1 GPU brush prototype (wgpu): renders the CPU core's dab li
 
 [dependencies]
 sketch_core = { path = "../core" }
-wgpu = "30"
+wgpu = "31"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 png = "0.18"

@@ -21,7 +21,7 @@ cc = "1.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Stage 0 GPU canvas spike (SKETCH_GPU=1). Surface code is platform-neutral in sketch_gpu.
 sketch_gpu = { path = "../engine/gpu" }
-wgpu = "30"
+wgpu = "31"
 raw-window-handle = "0.6"
 
 [dependencies]

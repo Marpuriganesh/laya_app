@@ -117,6 +117,7 @@ fn canvas_texture(device: &wgpu::Device, width: u32, height: u32, label: &str, u
         format: CANVAS_FORMAT,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -156,6 +157,7 @@ impl GpuBrushRenderer {
             format: COVERAGE_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let pattern = pattern_texture(&device, &queue, &PatternData::from_grayscale(1, 1, vec![255]));
         let frame_buffer = uniform_buffer(&device, std::mem::size_of::<FrameUniform>() as u64, "frame");
@@ -444,6 +446,7 @@ fn pattern_texture(device: &wgpu::Device, queue: &wgpu::Queue, pattern: &Pattern
         format: wgpu::TextureFormat::R8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
