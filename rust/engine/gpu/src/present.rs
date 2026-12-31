@@ -436,6 +436,37 @@ impl CanvasPresenter {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas_mip_update") });
+        self.update_mips(&mut encoder, canvas, rect);
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// Copies `rect` ([x, y, w, h], canvas px) of `source` into mip 0 and rebuilds the mips for that area. `source` must be
+    /// a canvas-sized RGBA8 texture on this presenter's device, so nothing goes through the CPU. Queued, not waited for.
+    pub fn copy_rect_from(&mut self, source: &wgpu::Texture, rect: [u32; 4]) -> Result<(), String> {
+        self.check_healthy()?;
+        let canvas = self.canvas.as_ref().ok_or("canvas texture not created")?;
+        let [x, y, w, h] = rect;
+        if w == 0 || h == 0 || x + w > canvas.width || y + h > canvas.height {
+            return Err(format!("copy rect {rect:?} outside {}x{} canvas", canvas.width, canvas.height));
+        }
+        if source.width() != canvas.width || source.height() != canvas.height {
+            return Err(format!("copy source {}x{} does not match {}x{} canvas", source.width(), source.height(), canvas.width, canvas.height));
+        }
+        let origin = wgpu::Origin3d { x, y, z: 0 };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas_copy_rect") });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { texture: source, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &canvas.texture, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.update_mips(&mut encoder, canvas, rect);
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// Rebuilds mips 1.. for `rect` of mip 0, each level from the one above, over the parent rectangle at each level.
+    fn update_mips(&self, encoder: &mut wgpu::CommandEncoder, canvas: &CanvasTexture, rect: [u32; 4]) {
         let mut level_rect = rect;
         for level in 1..canvas.levels {
             let (next_width, next_height) = mip_extent(canvas.width, canvas.height, level);
@@ -443,10 +474,13 @@ impl CanvasPresenter {
             if level_rect[2] == 0 || level_rect[3] == 0 {
                 break;
             }
-            self.downsample_pass(&mut encoder, canvas, level, level_rect);
+            self.downsample_pass(encoder, canvas, level, level_rect);
         }
-        self.queue.submit(Some(encoder.finish()));
-        Ok(())
+    }
+
+    /// The device and queue this presenter draws with. A renderer built on them shares textures with the presenter.
+    pub fn shared_device(&self) -> (wgpu::Device, wgpu::Queue) {
+        (self.device.clone(), self.queue.clone())
     }
 
     fn downsample_pass(&self, encoder: &mut wgpu::CommandEncoder, canvas: &CanvasTexture, level: u32, rect: [u32; 4]) {

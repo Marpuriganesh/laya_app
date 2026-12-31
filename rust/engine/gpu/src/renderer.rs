@@ -213,6 +213,9 @@ impl GpuBrushRenderer {
             composite_bind,
             frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0 },
         };
+        // Paper is opaque white from the start, so a layer upload before any stroke composites over white, as the CPU does.
+        let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4] };
+        renderer.queue.write_buffer(&renderer.composite_buffer, 0, bytemuck::bytes_of(&paper));
         renderer.reset();
         renderer
     }
@@ -250,7 +253,46 @@ impl GpuBrushRenderer {
         }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame));
         self.rebuild_bind_groups();
-        self.wait();
+        // Zero coverage leaves the layer as it is and rebuilds the display from it, so the first frame matches the CPU.
+        self.composite_full();
+    }
+
+    /// Replaces the GPU layer with CPU layer bytes (straight RGBA8, `stride` bytes per row) and rebuilds the display over
+    /// paper for the whole canvas. Call before a stroke when the GPU layer is out of date. Queued, not waited for.
+    pub fn upload_layer(&mut self, pixels: &[u8], stride: usize) -> Result<(), String> {
+        let row_bytes = self.width as usize * 4;
+        if stride < row_bytes {
+            return Err(format!("stride {stride} smaller than canvas row {row_bytes}"));
+        }
+        let needed = stride * (self.height as usize - 1) + row_bytes;
+        if pixels.len() < needed {
+            return Err(format!("layer upload needs {needed} bytes, got {}", pixels.len()));
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.layer, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &pixels[..needed],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride as u32), rows_per_image: Some(self.height) },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+        );
+        // The composite reads `original` and `coverage`, not `layer`: make both match the new layer with no stroke on it.
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("upload layer") });
+        encoder.copy_texture_to_texture(self.layer.as_image_copy(), self.original.as_image_copy(), wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
+        clear_texture(&mut encoder, &self.coverage, [0.0; 4]);
+        self.queue.submit([encoder.finish()]);
+        self.composite_full();
+        Ok(())
+    }
+
+    /// The display texture (layer over paper, RGBA8). The presenter copies from it on the same device.
+    pub fn display_texture(&self) -> &wgpu::Texture {
+        &self.display
+    }
+
+    /// Recomposites the whole canvas with the current coverage. Used after a stroke starts or the layer is replaced.
+    fn composite_full(&self) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("composite full") });
+        self.composite_pass(&mut encoder, DirtyRect { x: 0, y: 0, w: self.width, h: self.height });
+        self.queue.submit([encoder.finish()]);
     }
 
     /// The device this renderer draws on. Readbacks are polled on it.
