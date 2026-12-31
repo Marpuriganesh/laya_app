@@ -46,7 +46,8 @@ static float g_tip_outline_radius = 0.0f;
 - (NSRect)cursorRectAtX:(float)x y:(float)y;
 - (void)setNeedsOverlayDisplayInRect:(NSRect)rect;
 - (void)setNeedsFullRedraw;
-- (void)drawCursorOverlayInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
+- (void)drawTailInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
+- (void)drawCursorInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
 @end
 
 static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
@@ -495,7 +496,8 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     g_tail_preview_rect = tailRect;
     if (!NSContainsRect(dirtyRect, tailRect)) {
         g_tail_redraw_pending = YES;
-        [self setNeedsOverlayDisplayInRect:tailRect];
+        // The tail is redrawn by the workspace (under the GPU tint), so its invalidation goes to the workspace.
+        [self setNeedsDisplayInRect:tailRect];
     }
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
@@ -514,8 +516,8 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     }
 }
 
-// Cursor and tail are drawn by the overlay when the GPU spike is on, so their invalidation goes there. With the spike
-// off there is no overlay and this is the workspace's own setNeedsDisplayInRect, as before.
+// Cursor is drawn by the overlay when the GPU spike is on, so its invalidation goes there. With the spike off there is
+// no overlay and this is the workspace's own setNeedsDisplayInRect, as before.
 - (void)setNeedsOverlayDisplayInRect:(NSRect)rect {
     if (g_cursor_overlay_view) {
         [g_cursor_overlay_view setNeedsDisplayInRect:rect];
@@ -581,28 +583,34 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [self drawCanvasPixelsInDirtyRect:dirtyRect paperPath:paperPath context:ctx];
     }
 
-    // 3.5 and 4. Release tail and brush cursor. With the GPU spike on, the overlay view draws them above the Metal view.
+    // 3.5. Release tail: canvas content, so it stays under the GPU tint like the canvas pixels do.
+    [self drawTailInDirtyRect:dirtyRect context:ctx];
+    // 4. Brush cursor. With the GPU spike on, the overlay view draws it above the Metal view.
     if (!g_cursor_overlay_view) {
-        [self drawCursorOverlayInDirtyRect:dirtyRect context:ctx];
+        [self drawCursorInDirtyRect:dirtyRect context:ctx];
     }
 }
 
-// Draws the release tail and the brush cursor. Shared by the workspace (spike off) and the cursor overlay (spike on),
-// so both paths draw the same pixels.
-- (void)drawCursorOverlayInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
+// Draws the release tail. It is canvas content, so the workspace draws it below the GPU tint, like the canvas pixels.
+// The preview is an opaque composite (paper included), so drawing it above the tint would show it untinted.
+- (void)drawTailInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
     if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) return;
     NSBezierPath *paperPath = [NSBezierPath bezierPathWithRoundedRect:g_artboard_rect xRadius:2.0f yRadius:2.0f];
-    int32_t bufferWidth = 0;
-    int32_t bufferHeight = 0;
-    rust_overlay_get_pixels(&bufferWidth, &bufferHeight);
-
-    // 3.5. Release-tail preview: Rust composites what releasing the pen now would commit, so the
+    // Release-tail preview: Rust composites what releasing the pen now would commit, so the
     // tail to the cursor keeps the brush's tip shape, flow, texture and erase mode.
     if (g_is_drawing && g_cursor_x >= 0 && g_cursor_y >= 0) {
         [self drawTailPreviewInPaperPath:paperPath dirtyRect:dirtyRect context:ctx];
     }
+}
 
-    // 4. Draw the live brush cursor under the pen nib: the tip outline when Rust has one, else the circle.
+// Draws the brush cursor. With the GPU spike on, the cursor overlay draws it above the tint; with it off, the workspace.
+- (void)drawCursorInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
+    if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) return;
+    int32_t bufferWidth = 0;
+    int32_t bufferHeight = 0;
+    rust_overlay_get_pixels(&bufferWidth, &bufferHeight);
+
+    // Draw the live brush cursor under the pen nib: the tip outline when Rust has one, else the circle.
     // A cursor over a floating panel is hidden, not drawn under it.
     float winHeight = (float)self.window.contentView.bounds.size.height;
     if (g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(NSMakePoint(g_cursor_x, g_cursor_y), g_artboard_rect)
@@ -707,7 +715,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (void)drawRect:(NSRect)dirtyRect {
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (!ctx) return;
-    [g_active_workspace_view drawCursorOverlayInDirtyRect:dirtyRect context:ctx];
+    [g_active_workspace_view drawCursorInDirtyRect:dirtyRect context:ctx];
 }
 
 @end

@@ -184,6 +184,15 @@ mod tests {
     }
 
     #[test]
+    fn preview_is_fully_opaque_over_paper_so_it_must_sit_under_the_gpu_tint() {
+        // The preview is a composite of the whole stack, paper included, so it has no transparent pixels. The native
+        // side draws it as an opaque rect, so it must be drawn under the GPU tint (like the canvas) and not above it.
+        let (engine, stack) = stroke_with_pending_tail(ink_config(false));
+        let preview = engine.preview_release_tail(&stack).expect("pending tail has dabs");
+        assert!(preview.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255), "tail preview must be opaque over paper");
+    }
+
+    #[test]
     fn empty_tail_gives_no_preview_and_no_commit() {
         let stack = CompositeStack::with_background(64, 64, [255, 255, 255, 255], true);
         let engine = PixelBrushEngine::new(ink_config(false));

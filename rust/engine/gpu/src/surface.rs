@@ -28,6 +28,13 @@ pub fn surface_pixels(points: f32, scale: f32) -> u32 {
     ((points * scale).round() as u32).max(1)
 }
 
+/// Caps a swapchain side at the device's largest 2D texture. Past that, `configure` fails and wgpu's default error
+/// handler panics. A zoomed-in artboard is larger than that, so the swapchain is clamped and the layer scales it.
+/// The result is never zero, even when the limit is zero.
+pub fn clamp_extent(pixels: u32, max_dimension: u32) -> u32 {
+    pixels.min(max_dimension.max(1)).max(1)
+}
+
 /// Prefers a composite mode that honours the surface's alpha, so the clear colour shows through the view.
 pub fn pick_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMode {
     let preferred = [
@@ -50,6 +57,7 @@ pub struct ClearSurface {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    max_dimension: u32,
     clear: wgpu::Color,
     pub adapter_name: String,
 }
@@ -74,11 +82,12 @@ impl ClearSurface {
         let format = pick_format(&capabilities.formats).ok_or("surface has no formats")?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("sketch_gpu_canvas"), ..Default::default() }))
             .map_err(|error| format!("no GPU device: {error}"))?;
+        let max_dimension = device.limits().max_texture_dimension_2d;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width: width.max(1),
-            height: height.max(1),
+            width: clamp_extent(width, max_dimension),
+            height: clamp_extent(height, max_dimension),
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
             alpha_mode: pick_alpha_mode(&capabilities.alpha_modes),
@@ -89,12 +98,12 @@ impl ClearSurface {
         let [r, g, b, a] = premultiply(clear_rgba);
         let clear = wgpu::Color { r, g, b, a };
         let adapter_name = adapter.get_info().name;
-        Ok(Self { device, queue, surface, config, clear, adapter_name })
+        Ok(Self { device, queue, surface, config, max_dimension, clear, adapter_name })
     }
 
     /// Reconfigures the swapchain when the pixel size changes. Same size is a no-op.
     pub fn resize(&mut self, width: u32, height: u32) {
-        let (width, height) = (width.max(1), height.max(1));
+        let (width, height) = (clamp_extent(width, self.max_dimension), clamp_extent(height, self.max_dimension));
         if self.config.width == width && self.config.height == height {
             return;
         }
@@ -167,6 +176,20 @@ mod tests {
         assert_eq!(surface_pixels(100.0, 0.0), 100);
         assert_eq!(surface_pixels(100.0, -2.0), 100);
         assert_eq!(surface_pixels(100.0, f32::INFINITY), 100);
+    }
+
+    #[test]
+    fn clamp_extent_caps_at_device_limit() {
+        assert_eq!(clamp_extent(30720, 8192), 8192);
+        assert_eq!(clamp_extent(100, 8192), 100);
+        assert_eq!(clamp_extent(8192, 8192), 8192);
+    }
+
+    #[test]
+    fn clamp_extent_never_zero_and_handles_zero_limit() {
+        assert_eq!(clamp_extent(0, 8192), 1);
+        assert_eq!(clamp_extent(100, 0), 1);
+        assert_eq!(clamp_extent(0, 0), 1);
     }
 
     #[test]
