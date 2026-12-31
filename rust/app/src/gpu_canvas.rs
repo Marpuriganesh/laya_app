@@ -30,19 +30,19 @@ pub unsafe extern "C" fn rust_gpu_canvas_start(ns_view: *mut c_void, width_pt: f
     };
     let appkit = raw_window_handle::AppKitWindowHandle::new(view);
     let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-        raw_display_handle: None,
+        raw_display_handle: Some(raw_window_handle::RawDisplayHandle::AppKit(raw_window_handle::AppKitDisplayHandle::new())),
         raw_window_handle: raw_window_handle::RawWindowHandle::AppKit(appkit),
     };
     let width = surface_pixels(width_pt, scale);
     let height = surface_pixels(height_pt, scale);
     match unsafe { ClearSurface::new(target, width, height, SPIKE_CLEAR_RGBA) } {
         Ok(surface) => {
-            log::info!("[GPU canvas] spike on {} at {width}x{height}px", surface.adapter_name);
+            eprintln!("[GPU canvas] spike on {} at {width}x{height}px", surface.adapter_name);
             *GPU_CANVAS.lock().unwrap() = Some(surface);
             true
         }
         Err(error) => {
-            log::warn!("[GPU canvas] disabled, staying on CPU: {error}");
+            eprintln!("[GPU canvas] disabled, staying on CPU: {error}");
             false
         }
     }
@@ -66,7 +66,7 @@ pub extern "C" fn rust_gpu_canvas_render() -> bool {
     match surface.render() {
         Ok(()) => true,
         Err(error) => {
-            log::warn!("[GPU canvas] render error: {error}");
+            eprintln!("[GPU canvas] render error: {error}");
             false
         }
     }
