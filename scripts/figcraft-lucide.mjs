@@ -21,7 +21,7 @@ const CDN_URLS = [
 ];
 
 const LOCAL_LUCIDE_ICONS_DIR = path.join(ROOT_DIR, 'node_modules/lucide-react/dist/esm/icons');
-const ASSETS_DIR = path.join(ROOT_DIR, 'src/figcraft/assets');
+const ASSETS_DIR = path.join(ROOT_DIR, 'ui/figcraft/assets');
 
 /**
  * Convert any SVG primitive tag + attributes to an SVG path data `d` string.
@@ -194,7 +194,7 @@ export async function buildAssets() {
     fs.mkdirSync(ASSETS_DIR, { recursive: true });
   }
 
-  // 1. Save ./src/figcraft/assets/lucide-vectors.js
+  // 1. Save ./ui/figcraft/assets/lucide-vectors.js
   const jsContent = `/**
  * Pre-bundled Lucide icon structural node data for FigCraft.
  * Total icons: ${iconNames.length}
@@ -205,11 +205,11 @@ export const LucideVectors = ${JSON.stringify(data, null, 2)};
   const jsPath = path.join(ASSETS_DIR, 'lucide-vectors.js');
   fs.writeFileSync(jsPath, jsContent, 'utf8');
 
-  // 2. Save ./src/figcraft/assets/lucide-vectors.json
+  // 2. Save ./ui/figcraft/assets/lucide-vectors.json
   const jsonPath = path.join(ASSETS_DIR, 'lucide-vectors.json');
   fs.writeFileSync(jsonPath, JSON.stringify(data, null, 2), 'utf8');
 
-  // 3. Save ./src/figcraft/assets/lucide-paths.json (high-speed lookup for FigCraft vectors)
+  // 3. Save ./ui/figcraft/assets/lucide-paths.json (high-speed lookup for FigCraft vectors)
   const pathsJsonPath = path.join(ASSETS_DIR, 'lucide-paths.json');
   fs.writeFileSync(pathsJsonPath, JSON.stringify(pathMap, null, 2), 'utf8');
 

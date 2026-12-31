@@ -9,7 +9,7 @@ function sketchCoreWasmWatcher(): Plugin {
   return {
     name: "sketch-core-wasm-watcher",
     configureServer(server) {
-      const sketchCorePath = path.resolve(import.meta.dirname, "crates/sketch_core");
+      const sketchCorePath = path.resolve(import.meta.dirname, "engine/core");
       server.watcher.add(path.resolve(sketchCorePath, "src"));
       server.watcher.add(path.resolve(sketchCorePath, "Cargo.toml"));
 
@@ -25,7 +25,7 @@ function sketchCoreWasmWatcher(): Plugin {
         console.log("\n⚡ [sketch_core] Rust source modified, recompiling Wasm...");
 
         exec(
-          "wasm-pack build --target web crates/sketch_core --out-dir ../../src/engine/wasm/pkg",
+          "wasm-pack build --target web engine/core --out-dir ../../ui/engine/wasm/pkg",
           { env: { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH}` } },
           (err) => {
             isRebuilding = false;
@@ -44,7 +44,7 @@ function sketchCoreWasmWatcher(): Plugin {
       };
 
       server.watcher.on("change", (filePath) => {
-        if (filePath.includes("crates/sketch_core")) {
+        if (filePath.includes("engine/core")) {
           runWasmBuild();
         }
       });
@@ -62,7 +62,7 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      "@": path.resolve(import.meta.dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./ui"),
     },
   },
   clearScreen: false,

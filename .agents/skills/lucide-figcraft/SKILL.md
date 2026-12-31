@@ -28,9 +28,9 @@ node scripts/figcraft-lucide.mjs build
 ```
 
 Pre-built assets are located at:
-- `src/figcraft/assets/lucide-vectors.js`: Full Lucide node definitions (`export const LucideVectors = ...`).
-- `src/figcraft/assets/lucide-paths.json`: Direct mapping of icon name to combined SVG path data `d`.
-- `src/figcraft/assets/lucide-vectors.json`: Complete JSON dataset of icon nodes.
+- `ui/figcraft/assets/lucide-vectors.js`: Full Lucide node definitions (`export const LucideVectors = ...`).
+- `ui/figcraft/assets/lucide-paths.json`: Direct mapping of icon name to combined SVG path data `d`.
+- `ui/figcraft/assets/lucide-vectors.json`: Complete JSON dataset of icon nodes.
 
 ---
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./src-tauri/icons/icon.png" alt="Laya App Icon" width="128" height="128" style="border-radius: 28px;" />
+<img src="./app/icons/icon.png" alt="Laya App Icon" width="128" height="128" style="border-radius: 28px;" />
 
 # Laya (लय) <img src="./public/favicon.svg" alt="Laya" width="34" height="34" valign="middle" /> 
 
@@ -49,11 +49,11 @@ Laya combines:
 
 ## 🏗️ Dual-Runtime Architecture
 
-A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`crates/sketch_core`**.
+A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`engine/core`**.
 
 ```
                            ┌───────────────────────────┐
-                           │    crates/sketch_core     │
+                           │    engine/core     │
                            │   (Single Canonical Core) │
                            └─────────────┬─────────────┘
                                          │
@@ -67,7 +67,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
     └───────────────────────────────┘         └───────────────────────────────┘
 ```
 
-1. **Single Canonical Core Engine (`crates/sketch_core`)**:
+1. **Single Canonical Core Engine (`engine/core`)**:
    All dab stamping, blend modes, texture modulation, brush dynamics, and stroke trajectory math live in Rust. There is no duplicate JavaScript drawing implementation.
 2. **Native Desktop Overlay (macOS AppKit via Tauri v2)**:
    Draws directly into the Rust framebuffer using a high-frequency native local `NSEvent` monitor and native AppKit view (`drawRect:`), completely bypassing browser event loop latency for true 120Hz/240Hz Apple Pencil / stylus response.
@@ -116,16 +116,17 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 ## 📁 Repository Structure
 
 ```
-├── crates/
-│   ├── sketch_core/        # Pure Rust drawing engine (dabs, dynamics, trajectory, composition)
-│   └── sketch_native/      # Standalone native AppKit test harness
-├── src/
+├── engine/
+│   ├── core/               # sketch_core: pure Rust drawing engine (dabs, dynamics, trajectory, composition)
+│   ├── lab/                # brush_lab: CLI brush test tool
+│   └── playground/         # sketch_native: standalone native AppKit POC for brush testing
+├── ui/
 │   ├── engine/             # Headless engine contracts, color science, math, and Wasm bridge
 │   ├── input/              # Pointer, stylus, Apple Pencil, and gesture normalization
 │   ├── types/              # Stable POD data types and subsystem interface contracts
 │   └── ui/                 # React 19 UI shell, floating panels, sliders, and color wheels
-├── src-tauri/              # Tauri v2 desktop host, native AppKit overlay, and IPC bridge
-└── package.json            # Node workspace scripts and dependencies
+├── app/                    # Tauri v2 desktop host, native AppKit overlay (src/macos/), and IPC bridge
+└── package.json            # Node scripts and dependencies (single package, no pnpm workspaces)
 ```
 
 ---
@@ -184,7 +185,7 @@ The project enforces strict headless unit test coverage for all mathematical for
 npm test
 
 # Run Rust core drawing engine tests
-cargo test --manifest-path crates/sketch_core/Cargo.toml
+cargo test --manifest-path engine/core/Cargo.toml
 
 # Check Cargo workspace compilation
 cargo check --manifest-path Cargo.toml
@@ -197,7 +198,7 @@ cargo check --manifest-path Cargo.toml
 We welcome early contributors, artists, and testers! Whether you want to improve brush dynamics, add new color algorithms, enhance native Cocoa bridges, or report usability issues:
 
 1. Check existing issues or open a discussion describing your idea.
-2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `crates/sketch_core`).
+2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `engine/core`).
 3. Ensure all automated tests pass (`npm test` and `cargo test`) before opening a pull request.
 
 ---

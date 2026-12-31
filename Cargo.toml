@@ -1,9 +1,9 @@
 [workspace]
 members = [
-    "crates/sketch_core",
-    "crates/sketch_native",
-    "crates/brush_lab",
-    "src-tauri",
+    "engine/core",
+    "engine/playground",
+    "engine/lab",
+    "app",
 ]
 resolver = "2"
 
