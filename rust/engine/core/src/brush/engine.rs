@@ -80,6 +80,8 @@ pub struct PixelBrushEngine {
     pub initial_stroke_direction: f32,
     pub has_initial_direction: bool,
     prev_raw_event: Option<StrokeEvent>,
+    /// Last event that reached the trajectory. Drawing angle is measured on it, so the rotation follows the drawn path.
+    prev_stabilized_event: Option<StrokeEvent>,
     scratch_mask: Vec<u8>,
     /// Coverage and pre-stroke pixels for `PaintingMode::Wash`. Cleared at each stroke start.
     pub wash: WashStroke,
@@ -112,6 +114,7 @@ impl PixelBrushEngine {
             initial_stroke_direction: 0.0,
             has_initial_direction: false,
             prev_raw_event: None,
+            prev_stabilized_event: None,
             scratch_mask: Vec::with_capacity(4096),
             wash: WashStroke::default(),
             dab_log: None,
@@ -193,6 +196,7 @@ impl PixelBrushEngine {
         // Composable smoothing pipeline: Moving Average -> Pull String -> Trajectory
         let event_after_avg = self.moving_average.begin_stroke(start_event, &self.config.moving_average);
         let seed_event = self.pull_string.begin_stroke(event_after_avg, &self.config.pull_string);
+        self.prev_stabilized_event = Some(seed_event);
 
         self.trajectory.begin_stroke(seed_event, |dab| {
             dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log);
@@ -208,16 +212,7 @@ impl PixelBrushEngine {
         let next_window_point = window_point(next_event, self.canvas_px_per_point);
         let velocity = self.speed_smoother.next_speed(next_window_point, next_event.time as f64) as f32;
         let dist_step = if let Some(p) = self.prev_raw_event {
-            let dist = ((next_event.x - p.x).powi(2) + (next_event.y - p.y).powi(2)).sqrt();
-            if dist > 0.01 {
-                let dir = (next_event.y - p.y).atan2(next_event.x - p.x);
-                self.current_stroke_direction = dir;
-                if !self.has_initial_direction && self.total_distance > 1.0 {
-                    self.initial_stroke_direction = dir;
-                    self.has_initial_direction = true;
-                }
-            }
-            dist
+            ((next_event.x - p.x).powi(2) + (next_event.y - p.y).powi(2)).sqrt()
         } else {
             0.0
         };
@@ -225,44 +220,60 @@ impl PixelBrushEngine {
         self.total_distance += dist_step;
         self.prev_raw_event = Some(next_event);
 
+        // Composable smoothing pipeline: Moving Average -> Pull String -> Trajectory
+        let stabilized_event = self
+            .moving_average
+            .add_event(next_event, &self.config.moving_average)
+            .and_then(|event_after_avg| self.pull_string.add_event(event_after_avg, &self.config.pull_string))?;
+        self.update_drawing_direction(stabilized_event);
+
         let current_velocity = self.current_velocity;
         let current_distance = self.total_distance;
         let current_direction = self.current_stroke_direction;
         let initial_direction = self.initial_stroke_direction;
 
-        // Composable smoothing pipeline: Moving Average -> Pull String -> Trajectory
-        if let Some(event_after_avg) = self.moving_average.add_event(next_event, &self.config.moving_average) {
-            if let Some(stabilized_event) = self.pull_string.add_event(event_after_avg, &self.config.pull_string) {
-                let mut dirty_rect: Option<Rect> = None;
-                let config = &self.config;
-                let tip_rasterizer = &self.tip_rasterizer;
-                let blitter = &self.blitter;
-                let scratch = &mut self.scratch_mask;
-                let wash = &mut self.wash;
-                let alpha_locked = self.alpha_locked;
-                let dab_log = &mut self.dab_log;
-                let stroke_seed = self.stroke_seed;
-                let dab_counter = &self.dab_counter;
+        let mut dirty_rect: Option<Rect> = None;
+        let config = &self.config;
+        let tip_rasterizer = &self.tip_rasterizer;
+        let blitter = &self.blitter;
+        let scratch = &mut self.scratch_mask;
+        let wash = &mut self.wash;
+        let alpha_locked = self.alpha_locked;
+        let dab_log = &mut self.dab_log;
+        let stroke_seed = self.stroke_seed;
+        let dab_counter = &self.dab_counter;
 
-                self.trajectory.add_event(
-                    stabilized_event,
-                    |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction, Self::peek_fuzzy(stroke_seed, dab_counter)),
-                    |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
-                            dirty_rect = match dirty_rect {
-                                None => Some(r),
-                                Some(d) => Some(d.expand_to_include(Some(&r))),
-                            };
-                        }
-                    },
-                );
+        self.trajectory.add_event(
+            stabilized_event,
+            |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction, Self::peek_fuzzy(stroke_seed, dab_counter)),
+            |dab| {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log) {
+                    dirty_rect = match dirty_rect {
+                        None => Some(r),
+                        Some(d) => Some(d.expand_to_include(Some(&r))),
+                    };
+                }
+            },
+        );
 
-                dirty_rect
-            } else {
-                None
+        dirty_rect
+    }
+
+    /// Updates the drawing angle from the segment between the previous and the new trajectory event.
+    /// Measuring on the stabilised path (not the raw pen) keeps the rotation on the path the dabs follow.
+    /// A segment shorter than 0.01 px keeps the previous angle, since its heading is undefined.
+    fn update_drawing_direction(&mut self, stabilized_event: StrokeEvent) {
+        let Some(previous) = self.prev_stabilized_event.replace(stabilized_event) else {
+            return;
+        };
+        let (dx, dy) = (stabilized_event.x - previous.x, stabilized_event.y - previous.y);
+        if (dx * dx + dy * dy).sqrt() > 0.01 {
+            let dir = dy.atan2(dx);
+            self.current_stroke_direction = dir;
+            if !self.has_initial_direction && self.total_distance > 1.0 {
+                self.initial_stroke_direction = dir;
+                self.has_initial_direction = true;
             }
-        } else {
-            None
         }
     }
 
@@ -370,6 +381,7 @@ impl PixelBrushEngine {
         self.initial_stroke_direction = 0.0;
         self.has_initial_direction = false;
         self.prev_raw_event = None;
+        self.prev_stabilized_event = None;
     }
 
     /// Begins a stroke on the active layer of a composite stack, immediately
@@ -1231,5 +1243,78 @@ mod tests {
         assert_eq!(engine.stroke_seed, 0);
         engine.set_stroke_seed(99);
         assert_eq!(engine.stroke_seed, 99);
+    }
+
+    /// Noisy, duplicated, high-rate pen stream along `path(t)`: +-0.8 px jitter, and every fifth sample repeated 0.2 ms later.
+    fn rotation_probe_stream(path: impl Fn(f32) -> (f32, f32), duration: f32, rate_hz: f32) -> Vec<StrokeEvent> {
+        let mut seed = 0x9E37_79B9_u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut events = Vec::new();
+        for i in 0..=(duration * rate_hz) as usize {
+            let t = i as f32 / rate_hz;
+            let (x, y) = path(t);
+            let event = StrokeEvent::new(x + noise() * 0.8, y + noise() * 0.8, 1.0, t);
+            events.push(event);
+            if i % 5 == 2 {
+                events.push(StrokeEvent::new(event.x, event.y, 1.0, t + 0.0002));
+            }
+        }
+        events
+    }
+
+    /// Per-dab drawing-angle error against the dab path tangent, in degrees, wrapped to (-90, 90].
+    /// The flat tip is symmetric, so the angle is compared modulo pi. The mask convention is `angle = -tangent`.
+    fn rotation_errors_deg(dabs: &[DabRecord]) -> Vec<f32> {
+        let mut errors = Vec::new();
+        for i in 1..dabs.len().saturating_sub(1) {
+            let (dx, dy) = (dabs[i + 1].x - dabs[i - 1].x, dabs[i + 1].y - dabs[i - 1].y);
+            if (dx * dx + dy * dy).sqrt() < 1.0 {
+                continue;
+            }
+            let raw = -dabs[i].angle_radians - dy.atan2(dx);
+            let wrapped = (raw + std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::PI) - std::f32::consts::FRAC_PI_2;
+            errors.push(wrapped.to_degrees());
+        }
+        errors
+    }
+
+    /// Strokes `path` with the drawing angle on and returns the dab log.
+    fn rotation_probe_dabs(path: &dyn Fn(f32) -> (f32, f32), duration: f32, moving_average: bool, pull_string: bool) -> Vec<DabRecord> {
+        use crate::stroke::{moving_average::MovingAverageConfig, pull_string::PullStringConfig};
+        let config = BrushConfig {
+            moving_average: MovingAverageConfig { enabled: moving_average, window_ms: 100.0, velocity_multiplier: 1.5, weight: 0.0 },
+            pull_string: PullStringConfig { enabled: pull_string, ..Default::default() },
+            ..flat_tip_config(BrushTipType::Auto { aspect_ratio: 0.25, angle_radians: 0.0 }, true)
+        };
+        let mut engine = PixelBrushEngine::new(config);
+        let mut canvas = CanvasView::new(400, 400);
+        let stream = rotation_probe_stream(path, duration, 240.0);
+        engine.enable_dab_log();
+        engine.begin_stroke(stream[0], &mut canvas);
+        for event in &stream[1..] {
+            engine.paint_to(*event, &mut canvas);
+        }
+        engine.finish_stroke(&mut canvas);
+        engine.take_dab_log()
+    }
+
+    #[test]
+    fn drawing_angle_follows_the_stabilised_path_for_both_stabilisers() {
+        let s_curve = |t: f32| (40.0 + 320.0 * t / 1.2, 200.0 + 90.0 * (t * 5.2).sin());
+        let circle = |t: f32| (200.0 + 120.0 * (t * 2.0).cos(), 200.0 + 120.0 * (t * 2.0).sin());
+        let shapes: [(&str, &dyn Fn(f32) -> (f32, f32), f32); 2] = [("s_curve", &s_curve, 1.2), ("circle", &circle, 3.14)];
+        for (name, path, duration) in shapes {
+            for (label, moving_average, pull_string) in [("average", true, false), ("string", false, true)] {
+                let dabs = rotation_probe_dabs(path, duration, moving_average, pull_string);
+                let errors = rotation_errors_deg(&dabs);
+                let mean = errors.iter().map(|e| e.abs()).sum::<f32>() / errors.len() as f32;
+                let jumps = errors.iter().filter(|e| e.abs() > 30.0).count();
+                assert!(mean < 5.0, "{name} {label}: mean drawing-angle error {mean:.1} deg");
+                assert!(jumps <= 1, "{name} {label}: {jumps} rotation jumps over 30 deg");
+            }
+        }
     }
 }
