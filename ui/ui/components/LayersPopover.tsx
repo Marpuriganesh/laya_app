@@ -6,13 +6,11 @@ import { LayersPanelContent } from "@/ui/components/LayersPanelContent";
 interface LayersPopoverProps {
   isOpen: boolean;
   onClose: () => void;
-  onDetach?: () => void;
 }
 
 export const LayersPopover: FC<LayersPopoverProps> = ({
   isOpen,
   onClose,
-  onDetach,
 }) => {
   return (
     <FloatingWindowPanel
@@ -22,8 +20,6 @@ export const LayersPopover: FC<LayersPopoverProps> = ({
       onClose={onClose}
       width={320}
       height={440}
-      allowPopout={true}
-      onPopout={onDetach}
       anchorClassName="fixed right-4 top-16"
     >
       <LayersPanelContent />

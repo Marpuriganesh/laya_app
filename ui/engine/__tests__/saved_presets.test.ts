@@ -42,8 +42,8 @@ describe("useSavedPresets", () => {
   });
 });
 
-describe("detached windows", () => {
-  it("lists saved presets without activating one", () => {
+describe("saved preset listing", () => {
+  it("lists saved presets without activating one when no id is given", () => {
     const engine = new DrawingAppEngine(16, 16);
     const activeBefore = engine.getActiveBrush()?.presetId;
     engine.useSavedPresets(saved, null);

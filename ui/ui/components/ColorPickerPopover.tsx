@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo, type FC, type PointerEvent, type MouseEvent } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { useDraggableWindow } from "@/ui/hooks/useDraggableWindow";
-import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 import {
   X,
   Circle,
@@ -14,17 +13,7 @@ import {
   Shapes,
   GripVertical,
   Palette,
-  ExternalLink,
-  Minimize2,
-  Pin,
-  PinOff,
 } from "lucide-react";
-import {
-  toggleWindowAlwaysOnTop,
-  detachPanelWindow,
-  focusDetachedWindow,
-} from "@/ui/window/window_manager";
-import { DETACHABLE_PANEL_CONFIGS } from "@/types/window";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import {
   hsvToRgb,
@@ -67,9 +56,6 @@ interface ColorPickerPopoverProps {
   activeColor: string;
   onClose: () => void;
   onSelectColor: (color: string) => void;
-  isDetached?: boolean;
-  onDetach?: () => void;
-  onDock?: () => void;
 }
 
 type ShapeMode = "circle" | "square" | "triangle";
@@ -80,23 +66,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
   activeColor,
   onClose,
   onSelectColor,
-  isDetached = false,
-  onDetach,
-  onDock,
 }) => {
-  const [isPinned, setIsPinned] = useState(false);
-
-  // Keyboard window shortcuts (Cmd+M to minimize, Cmd+W to close when detached)
-  useWindowKeyShortcuts({
-    onClose: isDetached ? onClose : undefined,
-    enableMinimize: isDetached,
-  });
-
-  const handleTogglePin = async () => {
-    const nextPinned = !isPinned;
-    await toggleWindowAlwaysOnTop(nextPinned);
-    setIsPinned(nextPinned);
-  };
 
   // Shape mode: circle | square | triangle
   const [shapeMode, setShapeMode] = useState<ShapeMode>("circle");
@@ -113,8 +83,6 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
     setGamutMask,
     wheelConfig,
     setWheelConfig,
-    detachedPanels,
-    detachPanel,
   } = useDocumentStore();
 
   const isGamutMaskEnabled = gamutMask.enabled;
@@ -146,33 +114,6 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
 
   const [isGamutDrawerOpen, setIsGamutDrawerOpen] = useState(false);
   const [isArtisticSettingsOpen, setIsArtisticSettingsOpen] = useState(false);
-
-  const handleDetachGamut = useCallback(async () => {
-    detachPanel("colorGamut");
-    setIsGamutDrawerOpen(false);
-    await detachPanelWindow(DETACHABLE_PANEL_CONFIGS.colorGamut);
-  }, [detachPanel]);
-
-  const handleDetachGrid = useCallback(async () => {
-    detachPanel("colorGrid");
-    setIsArtisticSettingsOpen(false);
-    await detachPanelWindow(DETACHABLE_PANEL_CONFIGS.colorGrid);
-  }, [detachPanel]);
-
-  const handleDetachedHeaderDoubleClick = useCallback(async (e: React.MouseEvent<HTMLElement>) => {
-    const target = e.target as HTMLElement | null;
-    if (target?.closest("button, input, select, textarea")) return;
-
-    const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    if (isTauri && isDetached) {
-      try {
-        const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().setSize(new LogicalSize(340, 580));
-      } catch (err) {
-        console.error("Failed to reset color picker window size:", err);
-      }
-    }
-  }, [isDetached]);
 
   // 1. Draggable main popover position & physics
   const {
@@ -1176,19 +1117,14 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.95 }}
           transition={{ duration: 0.16, ease: "easeOut" }}
-          style={isDetached ? undefined : mainPopoverWindowStyle}
-          className={
-            isDetached
-              ? "h-screen w-screen bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 border border-transparent rounded-xl flex flex-col overflow-y-auto overflow-x-hidden select-none transition-colors"
-              : "fixed right-4 top-16 z-50 w-[320px] min-h-[520px] h-auto rounded-xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden select-none backdrop-blur-md transition-colors"
-          }
+          style={mainPopoverWindowStyle}
+          className="fixed right-4 top-16 z-50 w-[320px] min-h-[520px] h-auto rounded-xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden select-none backdrop-blur-md transition-colors"
         >
           {/* Layer 1: Top Bar (h: 46px) - Draggable Handle */}
           <div
-            {...(isDetached ? { "data-tauri-drag-region": "" } : mainHeaderDragProps)}
-            onDoubleClick={isDetached ? handleDetachedHeaderDoubleClick : undefined}
+            {...mainHeaderDragProps}
             className="h-[46px] px-4.5 flex items-center justify-between shrink-0 cursor-grab active:cursor-grabbing border-b border-zinc-200 dark:border-white/5 select-none bg-zinc-50/60 dark:bg-transparent"
-            title={isDetached ? "Double-click to reset size • Drag to move window across monitors" : "Drag header to move, double-click to reset position"}
+            title="Drag header to move, double-click to reset position"
           >
             <div className="flex items-center gap-2 pointer-events-none">
               <GripVertical className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors" />
@@ -1204,49 +1140,6 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
             </div>
 
             <div className="flex items-center gap-1">
-              {/* If detached: Pin on top button */}
-              {isDetached && (
-                <button
-                  type="button"
-                  onClick={handleTogglePin}
-                  title={isPinned ? "Unpin window" : "Pin window on top"}
-                  aria-label={isPinned ? "Unpin window" : "Pin window on top"}
-                  className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
-                    isPinned
-                      ? "text-blue-500 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20"
-                      : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-[#605F5F] dark:hover:text-white dark:hover:bg-zinc-800/60"
-                  }`}
-                >
-                  {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-                </button>
-              )}
-
-              {/* If detached: Dock back button */}
-              {isDetached && onDock && (
-                <button
-                  type="button"
-                  onClick={onDock}
-                  title="Dock back to main application window"
-                  aria-label="Dock back to main application window"
-                  className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-[#605F5F] dark:hover:text-white dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
-                >
-                  <Minimize2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              {/* If in-canvas floating popover: Detach button */}
-              {!isDetached && onDetach && (
-                <button
-                  type="button"
-                  onClick={onDetach}
-                  title="Detach color picker into standalone window"
-                  aria-label="Detach color picker into standalone window"
-                  className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-[#605F5F] dark:hover:text-white dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
-              )}
-
               {/* Close Button */}
               <button
                 type="button"
@@ -1555,28 +1448,15 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
                       {isGamutMaskEnabled && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (detachedPanels.colorGamut) {
-                              focusDetachedWindow("colorGamut");
-                            } else {
-                              setIsGamutDrawerOpen((prev) => !prev);
-                            }
-                          }}
+                          onClick={() => setIsGamutDrawerOpen((prev) => !prev)}
                           className={`px-1.5 py-0.5 text-[9px] font-mono rounded font-medium transition-colors flex items-center justify-center relative cursor-pointer ${
-                            isGamutDrawerOpen || detachedPanels.colorGamut
+                            isGamutDrawerOpen
                               ? "bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-400/40"
                               : "text-zinc-700 dark:text-zinc-300 bg-zinc-200/80 hover:bg-zinc-300/80 dark:bg-zinc-800/60 dark:hover:bg-zinc-700/60"
                           }`}
-                          title={
-                            detachedPanels.colorGamut
-                              ? "Gamut Mask (Detached - click to focus)"
-                              : `Gamut Mask: ${gamutMaskType.replace("-", " ")} (${gamutMaskRotation}°) - Click to open sub-window`
-                          }
+                          title={`Gamut Mask: ${gamutMaskType.replace("-", " ")} (${gamutMaskRotation}°) - Click to open sub-window`}
                         >
                           <span>{gamutMaskRotation}°</span>
-                          {detachedPanels.colorGamut && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 absolute -top-0.5 -right-0.5 shadow-sm" />
-                          )}
                         </button>
                       )}
                     </div>
@@ -1600,28 +1480,15 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          if (detachedPanels.colorGrid) {
-                            focusDetachedWindow("colorGrid");
-                          } else {
-                            setIsArtisticSettingsOpen((prev) => !prev);
-                          }
-                        }}
-                        title={
-                          detachedPanels.colorGrid
-                            ? "Discrete Grid Levels (Detached - click to focus)"
-                            : "Configure Discrete Grid Levels"
-                        }
-                        className={`p-1 rounded transition-colors relative cursor-pointer ${
-                          isArtisticSettingsOpen || detachedPanels.colorGrid
+                        onClick={() => setIsArtisticSettingsOpen((prev) => !prev)}
+                        title="Configure Discrete Grid Levels"
+                        className={`p-1 rounded transition-colors cursor-pointer ${
+                          isArtisticSettingsOpen
                             ? "bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-400/40"
                             : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 bg-zinc-200/60 dark:bg-zinc-800/40"
                         }`}
                       >
                         <SlidersHorizontal className="w-3 h-3" />
-                        {detachedPanels.colorGrid && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 absolute -top-0.5 -right-0.5 shadow-sm" />
-                        )}
                       </button>
                     </div>
                   </div>
@@ -1869,18 +1736,14 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             transition={{ duration: 0.16, ease: "easeOut" }}
-            style={isDetached ? undefined : gamutWindowStyle}
-            className={
-              isDetached
-                ? "absolute inset-x-3 top-20 z-[55] rounded-xl bg-white/95 dark:bg-zinc-900 border border-blue-400/40 shadow-xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5 backdrop-blur-md"
-                : "fixed right-4 top-16 z-[55] w-[250px] rounded-xl bg-white/95 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 shadow-2xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5"
-            }
+            style={gamutWindowStyle}
+            className="fixed right-4 top-16 z-[55] w-[250px] rounded-xl bg-white/95 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 shadow-2xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5"
           >
             {/* Draggable Header */}
             <div
-              {...(isDetached ? {} : gamutHeaderDragProps)}
+              {...gamutHeaderDragProps}
               className="flex items-center justify-between pb-2 border-b border-zinc-200 dark:border-white/5 cursor-grab active:cursor-grabbing select-none"
-              title={isDetached ? "Gamut Mask settings" : "Drag header to move sub-window, double-click to snap next to picker"}
+              title="Drag header to move sub-window, double-click to snap next to picker"
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 <GripVertical className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300" />
@@ -1901,15 +1764,6 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
                   }`}
                 >
                   {isGamutMaskEnabled ? "ON" : "OFF"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDetachGamut}
-                  title="Detach Gamut Mask into standalone window"
-                  aria-label="Detach Gamut Mask into standalone window"
-                  className="p-1 rounded text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
@@ -2002,33 +1856,20 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             transition={{ duration: 0.16, ease: "easeOut" }}
-            style={isDetached ? undefined : gridWindowStyle}
-            className={
-              isDetached
-                ? "absolute inset-x-3 top-20 z-[55] rounded-xl bg-white/95 dark:bg-zinc-900 border border-blue-400/40 shadow-xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5 backdrop-blur-md"
-                : "fixed right-4 top-16 z-[55] w-[250px] rounded-xl bg-white/95 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 shadow-2xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5"
-            }
+            style={gridWindowStyle}
+            className="fixed right-4 top-16 z-[55] w-[250px] rounded-xl bg-white/95 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 shadow-2xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5"
           >
             {/* Draggable Header */}
             <div
-              {...(isDetached ? {} : gridHeaderDragProps)}
+              {...gridHeaderDragProps}
               className="flex items-center justify-between pb-2 border-b border-zinc-200 dark:border-white/5 cursor-grab active:cursor-grabbing select-none"
-              title={isDetached ? "Discrete Grid levels" : "Drag header to move sub-window, double-click to snap next to picker"}
+              title="Drag header to move sub-window, double-click to snap next to picker"
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 <GripVertical className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300" />
                 <span>Discrete Grid Levels</span>
               </div>
               <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={handleDetachGrid}
-                  title="Detach Discrete Grid into standalone window"
-                  aria-label="Detach Discrete Grid into standalone window"
-                  className="p-1 rounded text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
                 <button
                   type="button"
                   onClick={() => setIsArtisticSettingsOpen(false)}

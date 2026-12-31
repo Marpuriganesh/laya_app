@@ -35,7 +35,7 @@ export function handleWindowKeyEvent(
     return true;
   }
 
-  // Cmd+W / Ctrl+W: Close / Dock
+  // Cmd+W / Ctrl+W: Close the open modal (e.g. Brush Studio). Without a handler the key is left alone.
   if (handlers.onClose && key === "w") {
     e.preventDefault();
     handlers.onClose();
@@ -61,7 +61,7 @@ export interface WindowKeyShortcutsOptions {
 /**
  * React hook handling cross-platform window management shortcuts:
  * - Cmd+M (macOS) / Ctrl+M (Windows/Linux): Minimize current window.
- * - Cmd+W (macOS) / Ctrl+W (Windows/Linux): Close / dock window (if onClose provided).
+ * - Cmd+W (macOS) / Ctrl+W (Windows/Linux): Close the open modal (if onClose provided).
  * - Cmd+Shift+D / Ctrl+Shift+D: Toggle brush input debug panel.
  */
 export function useWindowKeyShortcuts(options: WindowKeyShortcutsOptions = {}): void {

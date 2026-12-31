@@ -1,14 +1,11 @@
 import { useCallback, useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useDocumentStore, type DocumentState } from "@/ui/hooks/useDocumentStore";
-import { useDetachedWindowSync } from "@/ui/hooks/useDetachedWindowSync";
 import { useDiskQuickSettingsSync } from "@/ui/hooks/useDiskQuickSettingsSync";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 import { useSpringLoadedToolShortcuts } from "@/ui/hooks/useSpringLoadedToolShortcuts";
 import { useClearActiveLayerShortcut } from "@/ui/hooks/useClearActiveLayerShortcut";
 import { useNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
-import { detachPanelWindow, focusDetachedWindow } from "@/ui/window/window_manager";
-import { DETACHABLE_PANEL_CONFIGS, type DetachablePanelId } from "@/types/window";
 import { TopNavBar } from "@/ui/components/TopNavBar";
 import { SidebarRail } from "@/ui/components/SidebarRail";
 import { CanvasViewport } from "@/ui/components/CanvasViewport";
@@ -19,22 +16,18 @@ import { BrushSettingsPopover } from "@/ui/components/BrushSettingsPopover";
 import { LayersPopover } from "@/ui/components/LayersPopover";
 import { BrushDebugPanel } from "@/ui/components/BrushDebugPanel";
 import { ErrorBoundary } from "@/ui/components/ErrorBoundary";
-import { DetachedWindowRoot } from "@/ui/components/DetachedWindowRoot";
 import { ThemeProvider, useTheme } from "@/ui/theme/ThemeProvider";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
 import { loadSavedBrushes } from "@/ui/stores/saved_brushes";
 
 export default function App() {
-  const urlParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-  const detachedPanel = urlParams?.get("detached") as DetachablePanelId | null;
-
   useEffect(() => {
     void loadSavedBrushes();
   }, []);
 
   return (
     <ThemeProvider defaultTheme="dark">
-      {detachedPanel ? <DetachedWindowRoot panelId={detachedPanel} /> : <MainWindow />}
+      <MainWindow />
     </ThemeProvider>
   );
 }
@@ -51,8 +44,6 @@ const selectMainWindowState = (state: DocumentState) => ({
   isBrushStudioOpen: state.isBrushStudioOpen,
   isDebugPanelOpen: state.isDebugPanelOpen,
   softProofMode: state.softProofMode,
-  detachedPanels: state.detachedPanels,
-  detachPanel: state.detachPanel,
   setDocument: state.setDocument,
   setActiveTool: state.setActiveTool,
   setActiveColor: state.setActiveColor,
@@ -69,7 +60,6 @@ const selectMainWindowState = (state: DocumentState) => ({
 
 function MainWindow() {
   useDiskQuickSettingsSync();
-  useDetachedWindowSync({ role: "main" });
   const { resolvedTheme } = useTheme();
 
   const {
@@ -83,8 +73,6 @@ function MainWindow() {
     isBrushStudioOpen,
     isDebugPanelOpen,
     softProofMode,
-    detachedPanels,
-    detachPanel,
     setDocument,
     setActiveTool,
     setActiveColor,
@@ -115,21 +103,9 @@ function MainWindow() {
 
   useEffect(() => {
     // Full-screen modal dialogs (New Canvas, Brush Studio) block native canvas painting.
-    const isModalOpen =
-      activePopover === "newCanvas" ||
-      (isBrushStudioOpen && !detachedPanels.brushSettings);
+    const isModalOpen = activePopover === "newCanvas" || isBrushStudioOpen;
     globalRustBrushBridge.setModalOpen(isModalOpen);
-  }, [activePopover, isBrushStudioOpen, detachedPanels.brushSettings]);
-
-  const handleDetachPanel = useCallback(async (panelId: DetachablePanelId) => {
-    detachPanel(panelId);
-    const config = DETACHABLE_PANEL_CONFIGS[panelId];
-    await detachPanelWindow(config);
-  }, [detachPanel]);
-
-  const handleFocusDetached = useCallback(async (panelId: DetachablePanelId) => {
-    await focusDetachedWindow(panelId);
-  }, []);
+  }, [activePopover, isBrushStudioOpen]);
 
   const handleResetZoom = useCallback(() => {
     const scaleFactor = Math.min(
@@ -159,8 +135,6 @@ function MainWindow() {
         zoomScale={transform.scale}
         activePopover={activePopover}
         softProofMode={softProofMode}
-        detachedPanels={detachedPanels}
-        onFocusDetached={handleFocusDetached}
         onSelectTool={setActiveTool}
         onTogglePopover={togglePopover}
         onResetZoom={handleResetZoom}
@@ -192,30 +166,26 @@ function MainWindow() {
 
       {/* Floating Popovers & Dialogs */}
       <ColorPickerPopover
-        isOpen={activePopover === "color" && !detachedPanels.color}
+        isOpen={activePopover === "color"}
         activeColor={activeColor}
         onClose={handleClosePopover}
         onSelectColor={setActiveColor}
-        onDetach={() => handleDetachPanel("color")}
       />
 
       <LayersPopover
-        isOpen={activePopover === "layers" && !detachedPanels.layers}
+        isOpen={activePopover === "layers"}
         onClose={handleClosePopover}
-        onDetach={() => handleDetachPanel("layers")}
       />
 
       <BrushLibraryPopover
-        isOpen={activePopover === "brushLibrary" && !detachedPanels.brushLibrary}
+        isOpen={activePopover === "brushLibrary"}
         onClose={handleClosePopover}
         onOpenSettings={() => setBrushStudioOpen(true)}
-        onDetach={() => handleDetachPanel("brushLibrary")}
       />
 
       <BrushSettingsPopover
-        isOpen={isBrushStudioOpen && !detachedPanels.brushSettings}
+        isOpen={isBrushStudioOpen}
         onClose={() => setBrushStudioOpen(false)}
-        onDetach={() => handleDetachPanel("brushSettings")}
       />
 
       <NewCanvasModal

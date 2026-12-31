@@ -67,7 +67,7 @@ export const ThemeProvider: FC<ThemeProviderProps> = ({
     setResolvedTheme(active);
   }, [theme]);
 
-  // Synchronize theme across multiple windows / detached subwindows
+  // Keep the theme in sync across other webviews and browser tabs
   useEffect(() => {
     if (typeof window === "undefined") return;
 

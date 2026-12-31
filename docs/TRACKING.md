@@ -166,12 +166,17 @@
 - [x] **Dynamic Theme Synchronization**:
   - Native background dynamically switches between dark workbench (`#18181b`) and light workbench (`#e4e4e7`) with adjusted paper shadows when toggling theme in React.
 - [x] **Native Window Destruction**:
-  - Added native `close_window` Rust command using `window.destroy()` for detached secondary windows.
+  - Added native `close_window` Rust command using `window.destroy()` for detached secondary windows. _(Removed with the detachable multi-window panels; see the entry below.)_
+
+- [x] **Detachable multi-window panels removed** (`chore/remove-multi-window`):
+  - Panels no longer detach into standalone windows. Layers, Brush Library and the colour picker (with its Gamut Mask and Discrete Grid drawers) float inside the main window; Brush Studio is a full-window modal over the canvas.
+  - Removed: `?detached=` routing, the window sync channel and window manager, pin/dock/detach controls, and the Rust `detach_panel`, `set_always_on_top` and `close_window` commands plus their capabilities.
+  - Cmd+W closes Brush Studio (cancelling it) and never the app window. The macOS menu no longer has a "Close Window" item, since its Cmd+W accelerator would close the window before the webview sees the key.
 
 #### Documented Observations & Polish Backlog (To Revisit):
 - [ ] **UI Exclusion Rect Coordinate Calibration**:
   - In certain overlap configurations (e.g., Color Picker or Zoom pill over canvas), clicks can sometimes bleed into the canvas monitor if WebKit `getBoundingClientRect` and Cocoa window coordinates have slight scaling or titlebar offset discrepancies (e.g. Plus button registers while Minus button hits canvas).
-  - When closing a detached window, mouse up/down can register on the main window canvas underneath.
+  - Obsolete since the detachable multi-window panels were removed: closing a detached window let mouse up/down reach the canvas underneath.
   - *Future Plan*: Implement strict Cocoa-side view hierarchy hit checking or a robust hit map to completely isolate front UI elements from canvas input.
 
 ---

@@ -1,6 +1,6 @@
 /**
  * Applies a Brush Studio draft to the live brush of this window.
- * Used by the studio's own "Done" and by the main window when a detached studio sends its draft.
+ * Used by the studio's live edits, "Done" and Cancel.
  */
 
 import { normalizeStabilizerConfig, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";

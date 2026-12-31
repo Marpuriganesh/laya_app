@@ -27,7 +27,6 @@ import { CurveEditor } from "@/ui/components/CurveEditor";
 import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
 import type { ActiveTool, PopoverType, SoftProofMode } from "@/types/ui";
 import type { DocumentConfiguration } from "@/types/document";
-import type { DetachablePanelId } from "@/types/window";
 
 interface TopNavBarProps {
   document: DocumentConfiguration;
@@ -36,8 +35,6 @@ interface TopNavBarProps {
   zoomScale?: number;
   activePopover: PopoverType;
   softProofMode: SoftProofMode;
-  detachedPanels?: Record<DetachablePanelId, boolean>;
-  onFocusDetached?: (panelId: DetachablePanelId) => void;
   onSelectTool: (tool: ActiveTool) => void;
   onTogglePopover: (popover: PopoverType) => void;
   onResetZoom?: () => void;
@@ -57,8 +54,6 @@ export const TopNavBar: FC<TopNavBarProps> = ({
   activeColor,
   activePopover,
   softProofMode,
-  detachedPanels,
-  onFocusDetached,
   onSelectTool,
   onTogglePopover,
   onSelectSoftProofMode,
@@ -148,31 +143,15 @@ export const TopNavBar: FC<TopNavBarProps> = ({
 
   const handleBrushClick = () => {
     if (activeTool === "brush") {
-      if (detachedPanels?.brushLibrary) {
-        onFocusDetached?.("brushLibrary");
-      } else {
-        onTogglePopover("brushLibrary");
-      }
+      onTogglePopover("brushLibrary");
     } else {
       onSelectTool("brush");
     }
   };
 
-  const handleLayersClick = () => {
-    if (detachedPanels?.layers) {
-      onFocusDetached?.("layers");
-    } else {
-      onTogglePopover("layers");
-    }
-  };
+  const handleLayersClick = () => onTogglePopover("layers");
 
-  const handleColorClick = () => {
-    if (detachedPanels?.color) {
-      onFocusDetached?.("color");
-    } else {
-      onTogglePopover("color");
-    }
-  };
+  const handleColorClick = () => onTogglePopover("color");
 
   const handleHeaderDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
     // Only toggle maximize when double clicking blank titlebar space,
@@ -598,8 +577,8 @@ export const TopNavBar: FC<TopNavBarProps> = ({
         <button
           type="button"
           onClick={handleLayersClick}
-          aria-label={detachedPanels?.layers ? "Bring detached Layers to front" : "Layers Panel"}
-          title={detachedPanels?.layers ? "Layers (Detached - click to focus)" : "Layers"}
+          aria-label="Layers Panel"
+          title="Layers"
           className={`p-2 rounded-lg transition-colors relative ${
             activePopover === "layers"
               ? "bg-blue-500/15 text-blue-600 dark:text-blue-400 ring-1 ring-blue-500/40 shadow-sm"
@@ -607,25 +586,19 @@ export const TopNavBar: FC<TopNavBarProps> = ({
           }`}
         >
           <Layers className="w-4 h-4" />
-          {detachedPanels?.layers && (
-            <span
-              title="Detached in standalone window"
-              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-blue-400 shadow-sm"
-            />
-          )}
         </button>
 
         {/* Active Color Swatch */}
         <button
           type="button"
           onClick={handleColorClick}
-          aria-label={detachedPanels?.color ? "Bring detached Color Studio to front" : "Color Palette Picker"}
-          title={detachedPanels?.color ? "Color Studio (Detached - click to focus)" : "Color Picker"}
-          className="p-1 rounded-full hover:scale-105 transition-transform relative"
+          aria-label="Color Palette Picker"
+          title="Color Picker"
+          className="p-1 rounded-full hover:scale-105 transition-transform"
         >
           <span
             className={`w-6 h-6 rounded-full overflow-hidden shadow-inner bg-zinc-950 flex items-center justify-center transition-all ${
-              activePopover === "color" || detachedPanels?.color
+              activePopover === "color"
                 ? "border-2 border-blue-500 ring-2 ring-blue-500/30"
                 : "border-2 border-zinc-700"
             }`}
@@ -637,12 +610,6 @@ export const TopNavBar: FC<TopNavBarProps> = ({
               className="w-full h-full block"
             />
           </span>
-          {detachedPanels?.color && (
-            <span
-              title="Detached in standalone window"
-              className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-blue-400 border border-zinc-950"
-            />
-          )}
         </button>
       </div>
     </header>

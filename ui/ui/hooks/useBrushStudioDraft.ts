@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { useState, useCallback, useMemo, useRef } from "react";
 import type {
   BrushPreset,
   StrokeSmoothingConfig,
@@ -87,24 +87,6 @@ export interface StudioDraft {
   preset: BrushPreset;
   smoothing: StrokeSmoothingConfig;
   pressureCurve: CurvePoint[];
-}
-
-/** Pushes a draft into the live brush. Attached studios apply locally, detached ones send to the main window. */
-export type StudioApplyFn = (
-  preset: BrushPreset,
-  smoothing: StrokeSmoothingConfig,
-  pressureCurve: CurvePoint[]
-) => void;
-
-/** Size and opacity the main window changed while a detached studio is open. */
-export interface StudioExternalLevels {
-  brushSize?: number;
-  brushOpacity?: number;
-}
-
-export interface UseBrushStudioDraftOptions {
-  applyDraft?: StudioApplyFn;
-  externalLevels?: StudioExternalLevels | null;
 }
 
 export interface UseBrushStudioDraftReturn {
@@ -255,28 +237,11 @@ export function withMetadata(draft: StudioDraft, meta: { displayName?: string; t
   };
 }
 
-/** Takes size and opacity the main window changed, so the draft does not send a stale value back. */
-export function withExternalLevels(draft: StudioDraft, levels: StudioExternalLevels): StudioDraft {
-  const params = draft.preset.engineParameters;
-  if (params.engineId !== "pixelbrush") return draft;
-  const engineParameters = {
-    ...params,
-    ...(levels.brushSize !== undefined ? { baseSizePx: levels.brushSize } : {}),
-    ...(levels.brushOpacity !== undefined ? { baseOpacity: levels.brushOpacity } : {}),
-  };
-  return { ...draft, preset: { ...draft.preset, engineParameters } };
-}
-
 /**
  * Isolated brush editing with live apply: every change is pushed to the live brush immediately.
  * The opening brush is kept as the baseline, so Reset and Cancel can restore it.
  */
-export function useBrushStudioDraft(
-  sourcePreset?: BrushPreset | null,
-  options: UseBrushStudioDraftOptions = {}
-): UseBrushStudioDraftReturn {
-  const { applyDraft = applyStudioDraft, externalLevels = null } = options;
-
+export function useBrushStudioDraft(sourcePreset?: BrushPreset | null): UseBrushStudioDraftReturn {
   const activePreset = useMemo<BrushPreset>(() => {
     return sourcePreset ?? globalDrawingEngine.getActiveBrush?.() ?? buildFallbackPreset();
   }, [sourcePreset]);
@@ -300,9 +265,9 @@ export function useBrushStudioDraft(
     (next: StudioDraft) => {
       if (next === draftRef.current) return;
       storeDraft(next);
-      applyDraft(next.preset, next.smoothing, next.pressureCurve);
+      applyStudioDraft(next.preset, next.smoothing, next.pressureCurve);
     },
-    [applyDraft, storeDraft]
+    [storeDraft]
   );
 
   /** Builds the next draft from the latest one (the ref is current even within one event). */
@@ -310,14 +275,6 @@ export function useBrushStudioDraft(
     (change: (current: StudioDraft) => StudioDraft) => commitDraft(change(draftRef.current)),
     [commitDraft]
   );
-
-  useEffect(() => {
-    if (!externalLevels) return;
-    const nextBaseline = withExternalLevels(baselineRef.current, externalLevels);
-    baselineRef.current = nextBaseline;
-    setBaselineState(nextBaseline);
-    storeDraft(withExternalLevels(draftRef.current, externalLevels));
-  }, [externalLevels, storeDraft]);
 
   const updateDraftEngineParams = useCallback(
     (updates: Partial<PixelBrushParameters>) => updateDraft((d) => withEngineParams(d, updates)),

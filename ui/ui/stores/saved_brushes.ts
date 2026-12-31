@@ -1,7 +1,6 @@
 /**
  * Loads the `.kpp` brushes from disk into the drawing engine, once per window.
  * Outside Tauri, or if loading fails, the built-in presets stay in place.
- * A detached window only lists them: the main window decides which brush is active.
  */
 
 import { createTauriPresetRepository } from "@/engine/brush/preset_repository";
@@ -27,10 +26,6 @@ export const brushPresetStore = createBrushPresetStore(
     return invoke(command, args);
   }),
 );
-
-function isDetachedWindow(): boolean {
-  return new URLSearchParams(window.location.search).has("detached");
-}
 
 /** Lists the library from disk, selects `selectId` and makes it the engine's active brush. */
 async function reloadLibrary(selectId: string): Promise<void> {
@@ -97,9 +92,7 @@ async function loadIntoEngine(): Promise<void> {
       : brushLibraryStore.getState().setStabilizer(presetId, stabilizer);
     write.catch((err) => console.warn("Stabilizer not saved:", err));
   });
-  if (!isDetachedWindow()) {
-    listenForBrushDrops().catch((err) => console.warn("Brush drop listener unavailable:", err));
-  }
+  listenForBrushDrops().catch((err) => console.warn("Brush drop listener unavailable:", err));
   try {
     await brushPresetStore.getState().load();
     brushPresetStore.getState().select(STARTUP_PRESET_ID);
@@ -107,10 +100,9 @@ async function loadIntoEngine(): Promise<void> {
     for (const [id, message] of Object.entries(warnings)) console.warn(`Brush ${id}: ${message}`);
     await loadLibraryStabilizers();
     if (activePresetId === null) return;
-    globalDrawingEngine.useSavedPresets(Object.values(saved), isDetachedWindow() ? null : activePresetId);
+    globalDrawingEngine.useSavedPresets(Object.values(saved), activePresetId);
     useBrushStore.getState().bumpBrushSettingsRevision();
-    // Only the main window owns brush state.
-    if (!isDetachedWindow()) useBrushStore.subscribe(() => followEngine(brushPresetStore, globalDrawingEngine));
+    useBrushStore.subscribe(() => followEngine(brushPresetStore, globalDrawingEngine));
   } catch (err) {
     console.warn("Failed to load saved brushes:", err);
   }

@@ -1,5 +1,5 @@
 import type { ReactNode, FC } from "react";
-import { X, GripHorizontal, ExternalLink } from "lucide-react";
+import { X, GripHorizontal } from "lucide-react";
 import { useDraggableWindow } from "@/ui/hooks/useDraggableWindow";
 
 export interface FloatingWindowPanelProps {
@@ -13,8 +13,6 @@ export interface FloatingWindowPanelProps {
   initialOffset?: { x: number; y: number };
   anchorClassName?: string;
   zIndex?: number;
-  allowPopout?: boolean;
-  onPopout?: () => void;
   headerActions?: ReactNode;
   children: ReactNode;
 }
@@ -34,8 +32,6 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
   initialOffset = { x: 0, y: 0 },
   anchorClassName = "fixed right-4 top-16",
   zIndex = 40,
-  allowPopout = false,
-  onPopout,
   headerActions,
   children,
 }) => {
@@ -76,19 +72,6 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
         {/* Header Action Controls */}
         <div className="flex items-center gap-1">
           {headerActions}
-
-          {/* Detach into Standalone Window */}
-          {allowPopout && onPopout && (
-            <button
-              type="button"
-              onClick={onPopout}
-              title="Detach panel into standalone window"
-              aria-label={`Detach ${title} into standalone window`}
-              className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800/80 transition-colors cursor-pointer"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-          )}
 
           {/* Close Window */}
           <button

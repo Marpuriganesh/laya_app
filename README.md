@@ -93,7 +93,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
   - Multi-sensor dynamics (pressure, tilt elevation, velocity, stroke direction).
 - [x] **Creative UI Shell**:
   - Procreate-inspired minimalist top navigation bar and floating sidebar rail (brush size, opacity, undo/redo).
-  - Floating magnetic tool windows with drag physics, snap resistance, and secondary monitor tear-off.
+  - Floating magnetic tool windows with drag physics and snap resistance. Brush Studio is a full-window modal (Cmd+W cancels it).
   - Fluid canvas viewport with spacebar pan, trackpad pinch-to-zoom, exponential focal zoom, and double-click fit.
   - 100% accessible Lucide iconography.
 - [x] **Automated Test Coverage**:

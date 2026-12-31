@@ -15,14 +15,12 @@ interface BrushLibraryPopoverProps {
   onClose: () => void;
   onSelectPreset?: (presetName: string) => void;
   onOpenSettings?: (preset?: BrushPreset) => void;
-  onDetach?: () => void;
 }
 
 export const BrushLibraryPopover: FC<BrushLibraryPopoverProps> = ({
   isOpen,
   onClose,
   onOpenSettings,
-  onDetach,
 }) => {
   return (
     <FloatingWindowPanel
@@ -33,8 +31,6 @@ export const BrushLibraryPopover: FC<BrushLibraryPopoverProps> = ({
       width={480}
       height={620}
       initialOffset={{ x: 0, y: 0 }}
-      allowPopout={true}
-      onPopout={onDetach}
       anchorClassName="fixed right-6 top-16"
     >
       <div className="h-145 w-full flex flex-col">

@@ -3,7 +3,6 @@ import { useStore } from "zustand";
 import {
   SlidersHorizontal,
   Check,
-  ExternalLink,
   RotateCcw,
   CopyPlus,
   Save,
@@ -11,12 +10,12 @@ import {
 } from "lucide-react";
 import { brushPresetStore, saveBrush, saveNewBrush } from "@/ui/stores/saved_brushes";
 import { selectIsModified } from "@/ui/stores/brush_preset_store";
-import type { BrushPreset, StrokeSmoothingConfig } from "@/types/brush";
-import type { CurvePoint } from "@/engine/math/dynamics_curve";
-import { useBrushStudioDraft, type StudioExternalLevels } from "@/ui/hooks/useBrushStudioDraft";
+import type { BrushPreset } from "@/types/brush";
+import { useBrushStudioDraft } from "@/ui/hooks/useBrushStudioDraft";
 import { BrushStudioCategories } from "@/ui/components/brush_studio/BrushStudioCategories";
 import { BrushStudioInspector } from "@/ui/components/brush_studio/BrushStudioInspector";
 import { BrushStudioDrawingPad } from "@/ui/components/brush_studio/BrushStudioDrawingPad";
+import { handleStudioCloseShortcut } from "@/ui/components/brush_studio/studio_close_shortcut";
 import { useWindowKeyShortcuts } from "@/ui/hooks/useWindowKeyShortcuts";
 import { isDiskPresetId } from "@/engine/drawing_app_engine";
 import { captureDiskDynamicsBaseline, restoreDiskDynamicsBaseline } from "@/engine/brush/disk_dynamics";
@@ -26,18 +25,8 @@ import { useDiskDynamicsSnapshot } from "@/ui/hooks/useDiskDynamicsSnapshot";
 export interface BrushStudioContentProps {
   sourcePreset?: BrushPreset | null;
   onClose?: () => void;
-  onDetach?: () => void;
-  isDetached?: boolean;
-  /** Called with every draft change so it reaches the live brush, e.g. to hand it to the main window. Defaults to applying locally. */
-  onApply?: (preset: BrushPreset, smoothing: StrokeSmoothingConfig, pressureCurve: CurvePoint[]) => void;
-  /** Size and opacity the main window changed while this studio is open. */
-  externalLevels?: StudioExternalLevels | null;
-  /** Receives the Cancel action (restore the opening brush, then close), so window chrome can trigger it. */
+  /** Receives the Cancel action (restore the opening brush, then close), so the Cmd+W shortcut can trigger it. */
   cancelRef?: MutableRefObject<(() => void) | null>;
-  /** Writes the brush to its .kpp file. Defaults to saving the main window's active brush. Resolves true when written. */
-  onSave?: () => Promise<boolean>;
-  /** Creates a new .kpp file with this name. Defaults to creating it from the main window's active brush. */
-  onSaveNew?: (name: string) => void;
 }
 
 /**
@@ -104,19 +93,12 @@ const SaveNewBrushForm: FC<SaveNewBrushFormProps> = ({ defaultName, onSubmit, on
 };
 
 /**
- * 3-Column Procreate-style Brush Studio content.
- * Can be rendered inside a full-window modal or a standalone detached window.
+ * 3-Column Procreate-style Brush Studio content, shown inside the full-window Brush Studio modal.
  */
 export const BrushStudioContent: FC<BrushStudioContentProps> = ({
   sourcePreset,
   onClose,
-  onDetach,
-  isDetached = false,
-  onApply,
-  externalLevels,
   cancelRef,
-  onSave,
-  onSaveNew,
 }) => {
   const {
     draftPreset,
@@ -131,14 +113,13 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
     updateDraftMetadata,
     revertToInitial,
     markSaved,
-  } = useBrushStudioDraft(sourcePreset, { applyDraft: onApply, externalLevels });
+  } = useBrushStudioDraft(sourcePreset);
 
-  // The attached studio checks the file's dirty state; a detached one only knows its own draft.
   const storeModified = useStore(brushPresetStore, (s) => selectIsModified(s, draftPreset.presetId));
   // A disk preset's dynamics are unsaved in Rust, not in the TS draft, so Rust's dirty flag counts too.
   const diskPresetId = isDiskPresetId(draftPreset.presetId) ? draftPreset.presetId : null;
   const diskDirty = useDiskDynamicsSnapshot(diskPresetId)?.dirty ?? false;
-  const canSaveFile = (isDetached ? isDirty : storeModified) || diskDirty;
+  const canSaveFile = storeModified || diskDirty;
   const [newBrushName, setNewBrushName] = useState<string | null>(null);
 
   // Changes are already live, so Done only closes.
@@ -160,13 +141,13 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
   }, [diskPresetId]);
 
   const handleSave = useCallback(async () => {
-    const written = await (onSave ?? saveBrush)();
+    const written = await saveBrush();
     if (!written) return;
     markSaved();
     if (diskPresetId !== null) {
       await captureDiskDynamicsBaseline(diskPresetId).catch((error: unknown) => console.warn("Failed to read brush dynamics:", error));
     }
-  }, [onSave, markSaved, diskPresetId]);
+  }, [markSaved, diskPresetId]);
 
   const handleReset = useCallback(() => {
     revertToInitial();
@@ -195,15 +176,15 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
   const handleSaveNewSubmit = useCallback(
     (name: string) => {
       setNewBrushName(null);
-      (onSaveNew ?? saveNewBrush)(name);
+      saveNewBrush(name);
       onClose?.();
     },
-    [onSaveNew, onClose]
+    [onClose]
   );
 
   return (
     <div className="flex flex-col h-full w-full select-none overflow-hidden bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">
-      {/* Action Toolbar (when detached or header actions) */}
+      {/* Action Toolbar */}
       <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-200 dark:border-white/5 bg-zinc-50/80 dark:bg-zinc-800/50 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <div className="p-1.5 rounded-lg bg-blue-600 text-white shrink-0">
@@ -223,18 +204,6 @@ export const BrushStudioContent: FC<BrushStudioContentProps> = ({
 
         {/* Toolbar Buttons */}
         <div className="flex items-center gap-2">
-          {onDetach && !isDetached && (
-            <button
-              type="button"
-              onClick={onDetach}
-              title="Detach into standalone window"
-              aria-label="Detach Brush Studio into standalone window"
-              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-            >
-              <ExternalLink className="w-4 h-4" />
-            </button>
-          )}
-
           <button
             type="button"
             onClick={handleReset}
@@ -345,22 +314,19 @@ export interface BrushSettingsPopoverProps {
   isOpen: boolean;
   onClose: () => void;
   activeColor?: string;
-  onDetach?: () => void;
 }
 
 /**
- * Full-window Brush Studio modal dialog.
- * Opens with window frame and backdrop blur, with option to detach into standalone window.
+ * Full-window Brush Studio modal dialog. It covers the canvas and is dismissed with Cancel, Done or Cmd+W.
  */
 export const BrushSettingsPopover: FC<BrushSettingsPopoverProps> = ({
   isOpen,
   onClose,
-  onDetach,
 }) => {
   // Cmd+W cancels: the studio restores the opening brush before it closes.
   const cancelRef = useRef<(() => void) | null>(null);
   useWindowKeyShortcuts({
-    onClose: () => (cancelRef.current ? cancelRef.current() : onClose()),
+    onClose: () => handleStudioCloseShortcut(cancelRef, onClose),
   });
 
   if (!isOpen) return null;
@@ -378,8 +344,6 @@ export const BrushSettingsPopover: FC<BrushSettingsPopoverProps> = ({
         <BrushStudioContent
           cancelRef={cancelRef}
           onClose={onClose}
-          onDetach={onDetach}
-          isDetached={false}
         />
       </div>
     </div>

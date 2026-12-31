@@ -6,7 +6,6 @@ import {
   cloneDraft,
   isSameDraft,
   withEngineParams,
-  withExternalLevels,
   withSmoothing,
   type StudioDraft,
 } from "@/ui/hooks/useBrushStudioDraft";
@@ -77,27 +76,5 @@ describe("withSmoothing", () => {
     expect(next.smoothing.movingAverage?.windowMs).toBe(333);
     expect(next.smoothing.movingAverage?.velocityMultiplier).toBe(opening.smoothing.movingAverage?.velocityMultiplier);
     expect(opening.smoothing.movingAverage?.windowMs).not.toBe(333);
-  });
-});
-
-describe("withExternalLevels", () => {
-  it("adopts the main window's size and opacity into the draft", () => {
-    const draft = buildOpeningDraft(FIRST);
-    const adopted = withExternalLevels(draft, { brushSize: 61, brushOpacity: 0.35 });
-    const params = adopted.preset.engineParameters;
-    if (params.engineId !== "pixelbrush") throw new Error("not pixel");
-    expect(params.baseSizePx).toBe(61);
-    expect(params.baseOpacity).toBeCloseTo(0.35);
-  });
-
-  it("leaves the other field alone when only one level is given", () => {
-    const draft = buildOpeningDraft(FIRST);
-    const before = draft.preset.engineParameters;
-    if (before.engineId !== "pixelbrush") throw new Error("not pixel");
-    const adopted = withExternalLevels(draft, { brushSize: 12 });
-    const params = adopted.preset.engineParameters;
-    if (params.engineId !== "pixelbrush") throw new Error("not pixel");
-    expect(params.baseSizePx).toBe(12);
-    expect(params.baseOpacity).toBe(before.baseOpacity);
   });
 });

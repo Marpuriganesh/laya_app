@@ -10,7 +10,7 @@ import {
   type LayerBlendMode,
   createDefaultLayerStack,
 } from "@/types/layer";
-import type { DetachablePanelId, GamutMaskConfiguration } from "@/types/window";
+import type { GamutMaskType } from "@/engine/color/gamut_mask";
 import {
   type DiscreteWheelConfig,
   DEFAULT_DISCRETE_WHEEL_CONFIG,
@@ -22,6 +22,14 @@ import {
 } from "@/types/brush";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
 import { useBrushStore } from "@/ui/stores/brush_store";
+
+/** Gamut mask state of the colour picker. */
+export interface GamutMaskConfiguration {
+  readonly enabled: boolean;
+  readonly type: GamutMaskType;
+  readonly rotation: number;
+  readonly opacity: number;
+}
 
 export interface DocumentState {
   document: DocumentConfiguration;
@@ -37,7 +45,6 @@ export interface DocumentState {
   softProofMode: SoftProofMode;
   palmRejection: boolean;
   layerStack: LayerStack;
-  detachedPanels: Record<DetachablePanelId, boolean>;
   gamutMask: GamutMaskConfiguration;
   wheelConfig: DiscreteWheelConfig;
   holdThresholdMs: number;
@@ -72,11 +79,6 @@ export interface DocumentState {
   setLayerStack: (layerStack: LayerStack) => void;
   setGamutMask: (mask: Partial<GamutMaskConfiguration>) => void;
   setWheelConfig: (config: Partial<DiscreteWheelConfig>) => void;
-
-  // Detached Window State Management
-  detachPanel: (panelId: DetachablePanelId) => void;
-  dockPanel: (panelId: DetachablePanelId) => void;
-  setPanelDetached: (panelId: DetachablePanelId, detached: boolean) => void;
 
   // Layer Management Actions
   addLayer: () => void;
@@ -134,14 +136,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
   softProofMode: "none",
   palmRejection: true,
   layerStack: createDefaultLayerStack(),
-  detachedPanels: {
-    color: false,
-    layers: false,
-    brushLibrary: false,
-    brushSettings: false,
-    colorGamut: false,
-    colorGrid: false,
-  },
   gamutMask: {
     enabled: false,
     type: "triad",
@@ -261,45 +255,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       wheelConfig: {
         ...state.wheelConfig,
         ...config,
-      },
-    })),
-
-  // The attached Brush Studio only shows while it is not detached, so detaching clears its open flag.
-  // Otherwise it would reappear once the detached studio closes.
-  detachPanel: (panelId: DetachablePanelId) => {
-    if (panelId === "brushSettings") useBrushStore.getState().setBrushStudioOpen(false);
-    set((state) => ({
-      detachedPanels: {
-        ...state.detachedPanels,
-        [panelId]: true,
-      },
-      activePopover: state.activePopover === panelId ? "none" : state.activePopover,
-      ...(panelId === "brushSettings" ? { isBrushStudioOpen: false } : {}),
-    }));
-  },
-
-  // Docking is the only way back to the attached Brush Studio.
-  dockPanel: (panelId: DetachablePanelId) => {
-    if (panelId === "brushSettings") useBrushStore.getState().setBrushStudioOpen(true);
-    set((state) => {
-      const targetPopover: PopoverType =
-        panelId === "colorGamut" || panelId === "colorGrid" ? "color" : panelId;
-      return {
-        detachedPanels: {
-          ...state.detachedPanels,
-          [panelId]: false,
-        },
-        activePopover: targetPopover,
-        ...(panelId === "brushSettings" ? { isBrushStudioOpen: true } : {}),
-      };
-    });
-  },
-
-  setPanelDetached: (panelId: DetachablePanelId, detached: boolean) =>
-    set((state) => ({
-      detachedPanels: {
-        ...state.detachedPanels,
-        [panelId]: detached,
       },
     })),
 
