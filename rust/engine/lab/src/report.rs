@@ -151,12 +151,17 @@ fn hex_rgba(color: [u8; 4]) -> String {
 
 /// Writes `render.png` (RGBA, the composite over white) into `out_dir`.
 pub fn write_render_png(path: &Path, outcome: &PaintOutcome) -> io::Result<()> {
+    write_rgba_png(path, outcome.width, outcome.height, &outcome.pixels)
+}
+
+/// Writes an 8-bit RGBA PNG. `pixels` must hold `width * height * 4` bytes.
+pub fn write_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> io::Result<()> {
     let file = fs::File::create(path)?;
-    let mut encoder = png::Encoder::new(io::BufWriter::new(file), outcome.width, outcome.height);
+    let mut encoder = png::Encoder::new(io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(to_io)?;
-    writer.write_image_data(&outcome.pixels).map_err(to_io)?;
+    writer.write_image_data(pixels).map_err(to_io)?;
     writer.finish().map_err(to_io)?;
     Ok(())
 }

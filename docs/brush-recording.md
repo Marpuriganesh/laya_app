@@ -27,11 +27,27 @@
   Tip and pattern pixels are not. They come from `snapshot/<n>/`.
 - `presets`: `{id, name, file}`. `strokes`: `{seed, preset, config, events}`.
 
-## Replay with brush_lab (one command)
-Run from the repo root:
+## Replay with brush_lab
+The crate is `rust/engine/lab` (binary `brush_lab`). Run all commands from the repo root.
 
+### Replay every recording (regression check)
 ```sh
-cargo run --manifest-path crates/brush_lab/Cargo.toml -- --replay test-brushes/_recordings/<unix-ms>
+# Render all takes and save the baseline once (local, git-ignored):
+cargo run --manifest-path rust/engine/lab/Cargo.toml -- --replay-all --out test-brushes/_replay/baseline
+# Later: replay again and compare each render.png with the baseline:
+cargo run --manifest-path rust/engine/lab/Cargo.toml -- --replay-all --baseline test-brushes/_replay/baseline
+```
+- Arguments: `--replay-all [ROOT]` (default `test-brushes/_recordings`), `--out DIR` (default `test-brushes/_replay`),
+  `--baseline DIR`. Output per take: `DIR/<unix-ms>/render.png`, `replay_report.json`, and `diff.png` when the
+  render differs from the baseline (differing pixels red, the rest faded).
+- Stdout lists one line per take: `N differ, max channel diff M`. The command exits 1 if any take fails to
+  replay or differs from the baseline, and still prints every take.
+- The compare is exact (no tolerance). Replay is deterministic: two runs give 0 differing pixels.
+- Diff logic (`batch.rs`): sizes must match; `replay.rs::compare_pixels` counts pixels and max channel difference.
+
+### Replay one take
+```sh
+cargo run --manifest-path rust/engine/lab/Cargo.toml -- --replay test-brushes/_recordings/<unix-ms>
 ```
 
 Output goes to `<recording>/replay/` (or `--out DIR`): `render.png`, `replay_report.json`, and a stdout summary.
@@ -51,3 +67,10 @@ window -> canvas check.
 - One engine per stroke on a shared canvas. The app keeps one engine; persistent engine state across strokes may differ.
 - Window points are in points, so the mapping check does not cover backing-scale pixel rounding.
 - Recordings start only in debug builds (`cargo tauri dev`); release builds refuse Start.
+
+## Current status of local recordings (as of baseline)
+- 7 takes: 2 legacy (no preset recorded, fail to replay), 2 version-2 takes whose `app.png` does not match the
+  recorded canvas (fail the app compare), 3 replay cleanly. Those 3 are the baseline.
+- The window -> canvas check reports mismatches on every version-2 event (max error hundreds of px). Not investigated yet.
+- Coverage gaps: max pressure ~0.79 (never near 1.0); tilt_y always negative and tilt_x in 0..0.38; one stroke
+  per recording at most; no mouse-only takes, erasers or tilt-only variation.

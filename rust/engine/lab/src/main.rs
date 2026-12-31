@@ -4,6 +4,7 @@
 //! `CompositeStack`. Run from the repo root so the default `resources/` folders resolve.
 
 mod args;
+mod batch;
 mod paint;
 mod recording;
 mod replay;
@@ -39,6 +40,9 @@ fn run<I: IntoIterator<Item = String>>(raw_args: I) -> Result<String, String> {
     let raw_args: Vec<String> = raw_args.into_iter().collect();
     if raw_args.first().map(String::as_str) == Some("--replay") {
         return replay::run(&raw_args[1..]);
+    }
+    if raw_args.first().map(String::as_str) == Some("--replay-all") {
+        return batch::run(&raw_args[1..]);
     }
     let args = parse_args(raw_args)?;
     let stroke = read_stroke(&args)?;

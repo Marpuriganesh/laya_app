@@ -7,6 +7,7 @@
 use std::time::Instant;
 
 use serde::Serialize;
+use sketch_core::brush::kpp::CurvePoint;
 use sketch_core::brush::preset_load::curve_lut;
 use sketch_core::stroke::{apply_pressure_lut, stroke_event_time_seconds};
 use sketch_core::brush::preset_load::LoadedBrush;
@@ -76,7 +77,10 @@ pub fn paint(brush: &LoadedBrush, stroke: &StrokeFile) -> PaintOutcome {
     let mut stack = CompositeStack::with_background(stroke.width, stroke.height, [255, 255, 255, 255], true);
     let mut outcome = PaintOutcome { width: stroke.width, height: stroke.height, pixels: Vec::new(), events: Vec::new(), dabs: Vec::new(), total_ms: 0.0 };
     if brush.engine_supported {
-        let lut = stroke.pressure_curve.as_ref().map(|points| curve_lut(points));
+        let lut = stroke.pressure_curve.as_ref().map(|points| {
+            let knots: Vec<CurvePoint> = points.iter().map(|&(input, output)| CurvePoint::new(input, output)).collect();
+            curve_lut(&knots)
+        });
         let mut engine = PixelBrushEngine::new(configure(brush.config.clone(), stroke));
         paint_stroke_into(&mut engine, &mut stack, lut, stroke, &mut outcome);
     }
