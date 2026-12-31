@@ -21,7 +21,7 @@ const CDN_URLS = [
 ];
 
 const LOCAL_LUCIDE_ICONS_DIR = path.join(ROOT_DIR, 'node_modules/lucide-react/dist/esm/icons');
-const ASSETS_DIR = path.join(ROOT_DIR, 'ui/figcraft/assets');
+const ASSETS_DIR = path.join(ROOT_DIR, 'figcraft/assets');
 
 /**
  * Convert any SVG primitive tag + attributes to an SVG path data `d` string.
@@ -194,7 +194,7 @@ export async function buildAssets() {
     fs.mkdirSync(ASSETS_DIR, { recursive: true });
   }
 
-  // 1. Save ./ui/figcraft/assets/lucide-vectors.js
+  // 1. Save ./figcraft/assets/lucide-vectors.js
   const jsContent = `/**
  * Pre-bundled Lucide icon structural node data for FigCraft.
  * Total icons: ${iconNames.length}
@@ -205,11 +205,11 @@ export const LucideVectors = ${JSON.stringify(data, null, 2)};
   const jsPath = path.join(ASSETS_DIR, 'lucide-vectors.js');
   fs.writeFileSync(jsPath, jsContent, 'utf8');
 
-  // 2. Save ./ui/figcraft/assets/lucide-vectors.json
+  // 2. Save ./figcraft/assets/lucide-vectors.json
   const jsonPath = path.join(ASSETS_DIR, 'lucide-vectors.json');
   fs.writeFileSync(jsonPath, JSON.stringify(data, null, 2), 'utf8');
 
-  // 3. Save ./ui/figcraft/assets/lucide-paths.json (high-speed lookup for FigCraft vectors)
+  // 3. Save ./figcraft/assets/lucide-paths.json (high-speed lookup for FigCraft vectors)
   const pathsJsonPath = path.join(ASSETS_DIR, 'lucide-paths.json');
   fs.writeFileSync(pathsJsonPath, JSON.stringify(pathMap, null, 2), 'utf8');
 
@@ -343,7 +343,7 @@ async function main() {
     case 'get': {
       const name = args[1];
       if (!name) {
-        console.error('Usage: node scripts/figcraft-lucide.mjs get <icon-name>');
+        console.error('Usage: node ui/scripts/figcraft-lucide.mjs get <icon-name>');
         process.exit(1);
       }
       const info = getIconInfo(name);
@@ -360,9 +360,9 @@ async function main() {
 FigCraft Lucide Icon Utility
 
 Usage:
-  node scripts/figcraft-lucide.mjs build          # Fetch/extract and generate all asset files
-  node scripts/figcraft-lucide.mjs list [filter]  # Search available icons
-  node scripts/figcraft-lucide.mjs get <name>     # Get SVG path and FigCraft payloads for an icon
+  node ui/scripts/figcraft-lucide.mjs build          # Fetch/extract and generate all asset files
+  node ui/scripts/figcraft-lucide.mjs list [filter]  # Search available icons
+  node ui/scripts/figcraft-lucide.mjs get <name>     # Get SVG path and FigCraft payloads for an icon
 `);
       break;
   }

@@ -11,20 +11,20 @@ This skill enables agents to look up, generate, and insert crisp vector Lucide i
 
 ## 1. Quick Tooling & Scripts
 
-A dedicated zero-dependency utility script is provided at `scripts/figcraft-lucide.mjs`.
+A dedicated zero-dependency utility script is provided at `ui/scripts/figcraft-lucide.mjs`.
 
 ### Available Commands:
 ```bash
 # 1. Search for available icons
-node scripts/figcraft-lucide.mjs list <filter>
-# Example: node scripts/figcraft-lucide.mjs list cart
+node ui/scripts/figcraft-lucide.mjs list <filter>
+# Example: node ui/scripts/figcraft-lucide.mjs list cart
 
 # 2. Get SVG path & FigCraft payload for an icon
-node scripts/figcraft-lucide.mjs get <icon-name>
-# Example: node scripts/figcraft-lucide.mjs get shopping-cart
+node ui/scripts/figcraft-lucide.mjs get <icon-name>
+# Example: node ui/scripts/figcraft-lucide.mjs get shopping-cart
 
 # 3. Rebuild / update local asset bundle (downloads or syncs from package)
-node scripts/figcraft-lucide.mjs build
+node ui/scripts/figcraft-lucide.mjs build
 ```
 
 Pre-built assets are located at:
