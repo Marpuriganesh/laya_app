@@ -33,6 +33,7 @@ pub mod texture;
 pub mod tail_preview;
 pub mod tiled_canvas;
 pub mod tip;
+pub mod tip_outline;
 pub mod wash;
 
 pub use blend::{

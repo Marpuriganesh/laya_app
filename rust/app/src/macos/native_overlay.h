@@ -25,6 +25,9 @@ bool rust_overlay_copy_display_rect(int32_t x, int32_t y, int32_t w, int32_t h, 
 float rust_overlay_get_diameter(void);
 bool rust_overlay_get_size_dynamics(void);
 bool rust_overlay_get_smoothed_tip(float* out_x, float* out_y);
+uint32_t rust_overlay_sync_tip_outline(float* out_radius);
+uint32_t rust_overlay_copy_tip_outline(float* dst, uint32_t capacity);
+float rust_overlay_get_dab_angle(void);
 const uint8_t* rust_overlay_get_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 const uint8_t* rust_overlay_get_last_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 void rust_overlay_get_brush_color(uint8_t* out_rgba);

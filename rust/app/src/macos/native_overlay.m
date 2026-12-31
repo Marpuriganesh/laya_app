@@ -20,12 +20,19 @@ static NSRect g_artboard_rect = { { 0, 0 }, { 0, 0 } };
 static NSRect g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS];
 static uint32_t g_ui_blocking_count = 0;
 static BOOL g_is_dark_theme = YES;
+// Brush cursor outline, built in Rust. The path is in canvas px, y up, relative to the dab centre. Rebuilt only when
+// Rust's generation changes (brush, size, ratio or softness), never per pen event.
+static uint32_t g_tip_outline_generation = 0;
+static CGPathRef g_tip_outline_path = NULL;
+static float g_tip_outline_radius = 0.0f;
 
 
 @interface NativeBackgroundWorkspaceView : NSView
 - (void)handleMouseDown:(NSEvent *)event;
 - (void)handleMouseDragged:(NSEvent *)event;
 - (void)handleMouseUp:(NSEvent *)event;
+- (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY;
+- (NSRect)cursorRectAtX:(float)x y:(float)y;
 @end
 
 static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
@@ -63,6 +70,56 @@ static void release_owned_canvas_pixels(void *info, const void *data, size_t siz
 
 static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     return value < low ? low : (value > high ? high : value);
+}
+
+// Rebuilds the cached outline path when Rust reports a new generation. Otherwise it returns at once.
+static void sync_tip_outline_path(void) {
+    float radius = 0.0f;
+    uint32_t generation = rust_overlay_sync_tip_outline(&radius);
+    if (generation == g_tip_outline_generation) return;
+
+    g_tip_outline_generation = generation;
+    g_tip_outline_radius = radius;
+    if (g_tip_outline_path) {
+        CGPathRelease(g_tip_outline_path);
+        g_tip_outline_path = NULL;
+    }
+    uint32_t count = rust_overlay_copy_tip_outline(NULL, 0);
+    if (count < 3) return; // No outline (tiny, huge or missing tip): the cursor stays a circle.
+
+    float *points = malloc((size_t)count * 2 * sizeof(float));
+    if (!points) return;
+    count = rust_overlay_copy_tip_outline(points, count);
+    if (count >= 3) {
+        CGMutablePathRef path = CGPathCreateMutable();
+        CGPathMoveToPoint(path, NULL, points[0], points[1]);
+        for (uint32_t i = 1; i < count; i++) {
+            CGPathAddLineToPoint(path, NULL, points[i * 2], points[i * 2 + 1]);
+        }
+        CGPathCloseSubpath(path);
+        g_tip_outline_path = path;
+    }
+    free(points);
+}
+
+// Strokes the cached outline at the cursor: moved to the nib, turned by the live dab angle, scaled to the zoom and
+// pressure size. Stroked dark then light, like the circle. Line widths are divided by the scale to stay 2 pt and 1 pt.
+static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, x, y);
+    CGContextRotateCTM(ctx, rust_overlay_get_dab_angle());
+    CGContextScaleCTM(ctx, scale, scale);
+
+    CGContextSetRGBStrokeColor(ctx, 0.2, 0.2, 0.2, 0.4);
+    CGContextSetLineWidth(ctx, 2.0 / scale);
+    CGContextAddPath(ctx, g_tip_outline_path);
+    CGContextStrokePath(ctx);
+
+    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.9);
+    CGContextSetLineWidth(ctx, 1.0 / scale);
+    CGContextAddPath(ctx, g_tip_outline_path);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
 }
 
 @implementation NativeBackgroundWorkspaceView
@@ -220,10 +277,41 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     g_tail_preview_rect = NSZeroRect;
 }
 
+// Window-space square that holds the brush cursor at `point`. It is sized for the largest the cursor can draw:
+// the full-size circle or the cached outline's farthest point, whichever is bigger, plus the stroke width.
+- (NSRect)cursorRectAtX:(float)x y:(float)y {
+    float scaleX = [self canvasToWindowScaleX];
+    float circleRadius = rust_overlay_get_diameter() * 0.5f * scaleX;
+    float outlineRadius = g_tip_outline_radius * scaleX;
+    float r = fmaxf(circleRadius, outlineRadius) + 4.0f;
+    return NSMakeRect(x - r, y - r, r * 2.0f, r * 2.0f);
+}
+
+- (float)canvasToWindowScaleX {
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+    return (bufW > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufW) : 1.0f;
+}
+
+// Invalidates the cursor where it was and where it is now, so no stale outline stays on screen. An old point with
+// negative coordinates means no cursor was drawn there, so only the new rect is invalidated.
+- (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY {
+    NSRect newRect = [self cursorRectAtX:newX y:newY];
+    if (oldX < 0 && oldY < 0) {
+        [self setNeedsDisplayInRect:newRect];
+        return;
+    }
+    [self setNeedsDisplayInRect:NSUnionRect([self cursorRectAtX:oldX y:oldY], newRect)];
+}
+
 - (void)handleMouseDown:(NSEvent *)event {
     NSPoint loc = [event locationInWindow];
+    float oldCursorX = g_cursor_x;
+    float oldCursorY = g_cursor_y;
     g_cursor_x = (float)loc.x;
     g_cursor_y = (float)loc.y;
+    [self invalidateCursorFromX:oldCursorX y:oldCursorY toX:g_cursor_x y:g_cursor_y];
 
     NSPoint cp = [self canvasPointFromWindowPoint:loc];
     BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
@@ -255,8 +343,11 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
 
 - (void)handleMouseDragged:(NSEvent *)event {
     NSPoint loc = [event locationInWindow];
+    float oldCursorX = g_cursor_x;
+    float oldCursorY = g_cursor_y;
     g_cursor_x = (float)loc.x;
     g_cursor_y = (float)loc.y;
+    [self invalidateCursorFromX:oldCursorX y:oldCursorY toX:g_cursor_x y:g_cursor_y];
 
     NSPoint cp = [self canvasPointFromWindowPoint:loc];
     BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
@@ -289,8 +380,11 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     NSPoint loc = [event locationInWindow];
     NSPoint upPoint = [self canvasPointFromWindowPoint:loc];
     rust_record_pen_event(2, (float)loc.x, (float)loc.y, (float)upPoint.x, (float)upPoint.y, (float)[event pressure], (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
+    float oldCursorX = g_cursor_x;
+    float oldCursorY = g_cursor_y;
     g_cursor_x = (float)loc.x;
     g_cursor_y = (float)loc.y;
+    [self invalidateCursorFromX:oldCursorX y:oldCursorY toX:g_cursor_x y:g_cursor_y];
 
     if (g_is_drawing) {
         g_is_drawing = NO;
@@ -312,17 +406,12 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
         g_cursor_x = (float)loc.x;
         g_cursor_y = (float)loc.y;
 
-        float r = rust_overlay_get_diameter() * 0.5f + 4.0f;
-        NSRect oldRect = NSMakeRect(oldX - r, oldY - r, r * 2.0f, r * 2.0f);
-        NSRect newRect = NSMakeRect(g_cursor_x - r, g_cursor_y - r, r * 2.0f, r * 2.0f);
-        [self setNeedsDisplayInRect:NSUnionRect(oldRect, newRect)];
+        [self invalidateCursorFromX:oldX y:oldY toX:g_cursor_x y:g_cursor_y];
     } else {
         if (g_cursor_x >= 0 || g_cursor_y >= 0) {
-            float r = rust_overlay_get_diameter() * 0.5f + 4.0f;
-            NSRect oldRect = NSMakeRect(g_cursor_x - r, g_cursor_y - r, r * 2.0f, r * 2.0f);
+            [self setNeedsDisplayInRect:[self cursorRectAtX:g_cursor_x y:g_cursor_y]];
             g_cursor_x = -100.0f;
             g_cursor_y = -100.0f;
-            [self setNeedsDisplayInRect:oldRect];
         }
     }
 }
@@ -426,29 +515,32 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
         [self drawTailPreviewInPaperPath:paperPath dirtyRect:dirtyRect context:ctx];
     }
 
-    // 4. Draw Live Brush Reticle under the pen nib
+    // 4. Draw the live brush cursor under the pen nib: the tip outline when Rust has one, else the circle.
     if (g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(NSMakePoint(g_cursor_x, g_cursor_y), g_artboard_rect)) {
         float diameter = rust_overlay_get_diameter();
         bool sizeDyn = rust_overlay_get_size_dynamics();
         float scaleX = (bufferWidth > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufferWidth) : 1.0f;
-        float effectiveRadius = (diameter * 0.5f) * scaleX;
-        if (sizeDyn && g_last_pressure > 0.001f) {
-            effectiveRadius *= fmaxf(0.08f, g_last_pressure);
-        }
+        float pressureScale = (sizeDyn && g_last_pressure > 0.001f) ? fmaxf(0.08f, g_last_pressure) : 1.0f;
+        float effectiveRadius = (diameter * 0.5f) * scaleX * pressureScale;
         effectiveRadius = fmaxf(effectiveRadius, 2.0f);
 
-        NSRect ringRect = NSMakeRect(g_cursor_x - effectiveRadius,
-                                     g_cursor_y - effectiveRadius,
-                                     effectiveRadius * 2.0f,
-                                     effectiveRadius * 2.0f);
-        NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:ringRect];
-        [[NSColor colorWithCalibratedWhite:0.2f alpha:0.4f] setStroke];
-        [ring setLineWidth:2.0f];
-        [ring stroke];
+        sync_tip_outline_path();
+        if (g_tip_outline_path) {
+            draw_tip_outline(ctx, g_cursor_x, g_cursor_y, scaleX * pressureScale);
+        } else {
+            NSRect ringRect = NSMakeRect(g_cursor_x - effectiveRadius,
+                                         g_cursor_y - effectiveRadius,
+                                         effectiveRadius * 2.0f,
+                                         effectiveRadius * 2.0f);
+            NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:ringRect];
+            [[NSColor colorWithCalibratedWhite:0.2f alpha:0.4f] setStroke];
+            [ring setLineWidth:2.0f];
+            [ring stroke];
 
-        [[NSColor colorWithCalibratedWhite:1.0f alpha:0.9f] setStroke];
-        [ring setLineWidth:1.0f];
-        [ring stroke];
+            [[NSColor colorWithCalibratedWhite:1.0f alpha:0.9f] setStroke];
+            [ring setLineWidth:1.0f];
+            [ring stroke];
+        }
     }
 }
 
@@ -623,13 +715,15 @@ void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr) {
                         // Hover tracking for brush reticle
                         if ([event type] == NSEventTypeMouseMoved || (!g_is_drawing && [event type] == NSEventTypeTabletPoint)) {
                             if (NSPointInRect(loc, g_artboard_rect)) {
+                                float oldCursorX = g_cursor_x;
+                                float oldCursorY = g_cursor_y;
                                 g_cursor_x = (float)loc.x;
                                 g_cursor_y = (float)loc.y;
-                                [g_active_workspace_view setNeedsDisplay:YES];
+                                [g_active_workspace_view invalidateCursorFromX:oldCursorX y:oldCursorY toX:g_cursor_x y:g_cursor_y];
                             } else if (g_cursor_x >= 0) {
+                                [g_active_workspace_view setNeedsDisplayInRect:[g_active_workspace_view cursorRectAtX:g_cursor_x y:g_cursor_y]];
                                 g_cursor_x = -100.0f;
                                 g_cursor_y = -100.0f;
-                                [g_active_workspace_view setNeedsDisplay:YES];
                             }
                             return event; // Always pass hover to React UI
                         }

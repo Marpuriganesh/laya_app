@@ -12,6 +12,7 @@ pub mod preset_import;
 pub mod preset_store;
 pub mod resources;
 pub mod settings;
+pub mod tip_outline_overlay;
 pub mod studio_assets;
 pub mod studio_commands;
 pub mod studio_images;
