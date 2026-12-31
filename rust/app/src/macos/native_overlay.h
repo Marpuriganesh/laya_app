@@ -34,8 +34,14 @@ const uint8_t* rust_overlay_get_tail_preview(int32_t* out_x, int32_t* out_y, int
 const uint8_t* rust_overlay_get_last_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 void rust_overlay_get_brush_color(uint8_t* out_rgba);
 
+// Exported by Rust (gpu_canvas.rs), stage 0 GPU canvas spike. Only called when SKETCH_GPU=1.
+bool rust_gpu_canvas_start(void *ns_view, float width_pt, float height_pt, float scale);
+void rust_gpu_canvas_resize(float width_pt, float height_pt, float scale);
+bool rust_gpu_canvas_render(void);
+
 // Exported by Objective-C (native_overlay.m)
 void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr);
+void attach_gpu_canvas_spike(void);
 void set_native_overlay_modal_open(bool is_open);
 void set_native_overlay_pan_active(bool is_panning);
 void update_canvas_artboard_rect(float x, float y, float width, float height);

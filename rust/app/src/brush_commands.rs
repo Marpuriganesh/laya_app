@@ -431,6 +431,7 @@ pub extern "C" fn rust_overlay_get_brush_color(out_rgba: *mut u8) {
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     pub fn setup_native_canvas_overlay(ns_window_ptr: *mut std::ffi::c_void, ns_view_ptr: *mut std::ffi::c_void);
+    pub fn attach_gpu_canvas_spike();
     pub fn set_native_overlay_modal_open(is_open: bool);
     pub fn set_native_overlay_pan_active(is_panning: bool);
     pub fn update_canvas_artboard_rect(x: f32, y: f32, width: f32, height: f32);

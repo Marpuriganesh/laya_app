@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #import <string.h>
 #import "native_overlay.h"
 #import "ui_blocking_rects.h"
@@ -43,9 +44,17 @@ static float g_tip_outline_radius = 0.0f;
 - (void)endStrokeWithLostUp;
 - (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY;
 - (NSRect)cursorRectAtX:(float)x y:(float)y;
+- (void)setNeedsOverlayDisplayInRect:(NSRect)rect;
+- (void)setNeedsFullRedraw;
+- (void)drawCursorOverlayInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
 @end
 
 static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
+// Stage 0 GPU canvas spike (SKETCH_GPU=1). Both stay nil when the spike is off, and every call below then behaves as before.
+// The Metal view sits over the artboard only. The cursor overlay sits above it and takes the cursor and tail.
+static NSView *g_gpu_canvas_view = nil;
+static NSView *g_cursor_overlay_view = nil;
+static void sync_gpu_canvas_frame(void);
 
 static BOOL is_point_in_ui(NSPoint loc, float winH) {
     // 1. Built-in Fixed UI Regions:
@@ -307,7 +316,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (void)invalidateTailPreviewWithDirtyRect:(NSRect)dirtyRect {
     g_tail_redraw_pending = NO;
     [self setNeedsDisplayInRect:dirtyRect];
-    if (!NSIsEmptyRect(g_tail_preview_rect)) [self setNeedsDisplayInRect:g_tail_preview_rect];
+    if (!NSIsEmptyRect(g_tail_preview_rect)) [self setNeedsOverlayDisplayInRect:g_tail_preview_rect];
     g_tail_preview_rect = NSZeroRect;
 }
 
@@ -333,10 +342,10 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY {
     NSRect newRect = [self cursorRectAtX:newX y:newY];
     if (oldX < 0 && oldY < 0) {
-        [self setNeedsDisplayInRect:newRect];
+        [self setNeedsOverlayDisplayInRect:newRect];
         return;
     }
-    [self setNeedsDisplayInRect:NSUnionRect([self cursorRectAtX:oldX y:oldY], newRect)];
+    [self setNeedsOverlayDisplayInRect:NSUnionRect([self cursorRectAtX:oldX y:oldY], newRect)];
 }
 
 // Closes a stroke whose mouse-up never arrived (focus change, up delivered to another window). The stroke keeps
@@ -349,7 +358,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     g_tail_preview_rect = NSZeroRect;
     g_tail_redraw_pending = NO;
     g_last_pressure = 0.0f;
-    [self setNeedsDisplay:YES];
+    [self setNeedsFullRedraw];
 }
 
 - (void)handleMouseDown:(NSEvent *)event {
@@ -384,7 +393,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     if (hasDirty && dw > 0 && dh > 0) {
         [self invalidateTailPreviewWithDirtyRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
-        [self setNeedsDisplay:YES];
+        [self setNeedsFullRedraw];
     }
 }
 
@@ -419,7 +428,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     if (hasDirty && dw > 0 && dh > 0) {
         [self invalidateTailPreviewWithDirtyRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
-        [self setNeedsDisplay:YES];
+        [self setNeedsFullRedraw];
     }
 }
 
@@ -441,7 +450,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         g_tail_preview_rect = NSZeroRect;
         g_tail_redraw_pending = NO;
         g_last_pressure = 0.0f;
-        [self setNeedsDisplay:YES];
+        [self setNeedsFullRedraw];
     }
 }
 
@@ -456,7 +465,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [self invalidateCursorFromX:oldX y:oldY toX:g_cursor_x y:g_cursor_y];
     } else {
         if (g_cursor_x >= 0 || g_cursor_y >= 0) {
-            [self setNeedsDisplayInRect:[self cursorRectAtX:g_cursor_x y:g_cursor_y]];
+            [self setNeedsOverlayDisplayInRect:[self cursorRectAtX:g_cursor_x y:g_cursor_y]];
             g_cursor_x = -100.0f;
             g_cursor_y = -100.0f;
         }
@@ -486,7 +495,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     g_tail_preview_rect = tailRect;
     if (!NSContainsRect(dirtyRect, tailRect)) {
         g_tail_redraw_pending = YES;
-        [self setNeedsDisplayInRect:tailRect];
+        [self setNeedsOverlayDisplayInRect:tailRect];
     }
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
@@ -503,6 +512,22 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         CGContextRestoreGState(ctx);
         CGImageRelease(tailImage);
     }
+}
+
+// Cursor and tail are drawn by the overlay when the GPU spike is on, so their invalidation goes there. With the spike
+// off there is no overlay and this is the workspace's own setNeedsDisplayInRect, as before.
+- (void)setNeedsOverlayDisplayInRect:(NSRect)rect {
+    if (g_cursor_overlay_view) {
+        [g_cursor_overlay_view setNeedsDisplayInRect:rect];
+    } else {
+        [self setNeedsDisplayInRect:rect];
+    }
+}
+
+// Full repaint of the canvas and, when present, the cursor overlay.
+- (void)setNeedsFullRedraw {
+    [self setNeedsDisplay:YES];
+    [g_cursor_overlay_view setNeedsDisplay:YES];
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -556,6 +581,21 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [self drawCanvasPixelsInDirtyRect:dirtyRect paperPath:paperPath context:ctx];
     }
 
+    // 3.5 and 4. Release tail and brush cursor. With the GPU spike on, the overlay view draws them above the Metal view.
+    if (!g_cursor_overlay_view) {
+        [self drawCursorOverlayInDirtyRect:dirtyRect context:ctx];
+    }
+}
+
+// Draws the release tail and the brush cursor. Shared by the workspace (spike off) and the cursor overlay (spike on),
+// so both paths draw the same pixels.
+- (void)drawCursorOverlayInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
+    if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) return;
+    NSBezierPath *paperPath = [NSBezierPath bezierPathWithRoundedRect:g_artboard_rect xRadius:2.0f yRadius:2.0f];
+    int32_t bufferWidth = 0;
+    int32_t bufferHeight = 0;
+    rust_overlay_get_pixels(&bufferWidth, &bufferHeight);
+
     // 3.5. Release-tail preview: Rust composites what releasing the pen now would commit, so the
     // tail to the cursor keeps the brush's tip shape, flow, texture and erase mode.
     if (g_is_drawing && g_cursor_x >= 0 && g_cursor_y >= 0) {
@@ -563,6 +603,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     }
 
     // 4. Draw the live brush cursor under the pen nib: the tip outline when Rust has one, else the circle.
+    // A cursor over a floating panel is hidden, not drawn under it.
     float winHeight = (float)self.window.contentView.bounds.size.height;
     if (g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(NSMakePoint(g_cursor_x, g_cursor_y), g_artboard_rect)
         && !is_point_in_ui(NSMakePoint(g_cursor_x, g_cursor_y), winHeight)) {
@@ -600,6 +641,115 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 
 @end
 
+// Stage 0 spike: a CAMetalLayer view over the artboard rect only. It never takes clicks, so input keeps going to the
+// canvas monitor and the webview. Its drawable follows the view size in points and the window's backing scale.
+@interface NativeGpuCanvasView : NSView
+@end
+
+@implementation NativeGpuCanvasView
+
++ (Class)layerClass {
+    return [CAMetalLayer class];
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.wantsLayer = YES;
+    }
+    return self;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    return nil;
+}
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    [self syncDrawableSize];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self syncDrawableSize];
+}
+
+// Sets the layer scale to the window's backing scale and sizes the swapchain in device pixels, then presents once.
+- (void)syncDrawableSize {
+    CGFloat scale = self.window.backingScaleFactor;
+    if (scale <= 0) scale = 1.0;
+    self.layer.contentsScale = scale;
+    rust_gpu_canvas_resize((float)self.bounds.size.width, (float)self.bounds.size.height, (float)scale);
+    rust_gpu_canvas_render();
+}
+
+@end
+
+// Stage 0 spike: transparent view above the Metal view and below the webview. It draws the release tail and the brush
+// cursor, so both stay visible over the GPU canvas. hitTest returns nil, so it takes no clicks.
+@interface NativeCursorOverlayView : NSView
+@end
+
+@implementation NativeCursorOverlayView
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    return nil;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    if (!ctx) return;
+    [g_active_workspace_view drawCursorOverlayInDirtyRect:dirtyRect context:ctx];
+}
+
+@end
+
+// Moves the Metal view to the artboard rect and presents. Called whenever the artboard rect changes.
+static void sync_gpu_canvas_frame(void) {
+    if (!g_gpu_canvas_view) return;
+    [g_gpu_canvas_view setFrame:g_artboard_rect];
+    rust_gpu_canvas_render();
+}
+
+// Adds the Metal view and cursor overlay between the workspace view and the webview, then starts the GPU surface.
+// If the surface cannot start, both views are removed and the app keeps today's CPU path.
+void attach_gpu_canvas_spike(void) {
+    if (!g_active_workspace_view || g_gpu_canvas_view) return;
+    NSView *contentView = g_active_workspace_view.superview;
+    if (!contentView) return;
+
+    NativeGpuCanvasView *metalView = [[NativeGpuCanvasView alloc] initWithFrame:g_artboard_rect];
+    [contentView addSubview:metalView positioned:NSWindowAbove relativeTo:g_active_workspace_view];
+
+    NSView *overlayView = [[NativeCursorOverlayView alloc] initWithFrame:contentView.bounds];
+    overlayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [contentView addSubview:overlayView positioned:NSWindowAbove relativeTo:metalView];
+
+    CGFloat scale = contentView.window.backingScaleFactor;
+    if (scale <= 0) scale = 1.0;
+    BOOL started = rust_gpu_canvas_start((__bridge void *)metalView,
+                                         (float)g_artboard_rect.size.width,
+                                         (float)g_artboard_rect.size.height,
+                                         (float)scale);
+    if (!started) {
+        [metalView removeFromSuperview];
+        [overlayView removeFromSuperview];
+        return;
+    }
+    g_gpu_canvas_view = metalView;
+    g_cursor_overlay_view = overlayView;
+    sync_gpu_canvas_frame();
+    [g_active_workspace_view setNeedsFullRedraw];
+}
+
 void set_native_overlay_modal_open(bool is_open) {
     g_modal_open = is_open;
 }
@@ -611,7 +761,7 @@ void set_native_overlay_pan_active(bool is_panning) {
 void trigger_native_overlay_repaint(void) {
     if (g_active_workspace_view) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [g_active_workspace_view setNeedsDisplay:YES];
+            [g_active_workspace_view setNeedsFullRedraw];
         });
     }
 }
@@ -624,7 +774,8 @@ void update_canvas_artboard_rect(float x, float y, float width, float height) {
         float winH = (float)window.contentView.bounds.size.height;
         // Invert Y for Cocoa window coordinates (0 is bottom-left):
         g_artboard_rect = NSMakeRect(x, winH - y - height, width, height);
-        [g_active_workspace_view setNeedsDisplay:YES];
+        sync_gpu_canvas_frame();
+        [g_active_workspace_view setNeedsFullRedraw];
     };
 
     if ([NSThread isMainThread]) {
@@ -770,7 +921,7 @@ void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr) {
                                 g_cursor_y = (float)loc.y;
                                 [g_active_workspace_view invalidateCursorFromX:oldCursorX y:oldCursorY toX:g_cursor_x y:g_cursor_y];
                             } else if (g_cursor_x >= 0) {
-                                [g_active_workspace_view setNeedsDisplayInRect:[g_active_workspace_view cursorRectAtX:g_cursor_x y:g_cursor_y]];
+                                [g_active_workspace_view setNeedsOverlayDisplayInRect:[g_active_workspace_view cursorRectAtX:g_cursor_x y:g_cursor_y]];
                                 g_cursor_x = -100.0f;
                                 g_cursor_y = -100.0f;
                             }

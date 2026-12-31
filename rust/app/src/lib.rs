@@ -2,6 +2,8 @@ use tauri::Manager;
 
 pub mod brush_commands;
 pub mod brush_record;
+#[cfg(target_os = "macos")]
+pub mod gpu_canvas;
 pub mod brush_library;
 pub mod initial_brush;
 pub mod brush_preview;
@@ -139,6 +141,10 @@ pub fn run() {
                     if let (Ok(ns_win), Ok(ns_view)) = (main_window.ns_window(), main_window.ns_view()) {
                         unsafe {
                             brush_commands::setup_native_canvas_overlay(ns_win, ns_view);
+                            // Off unless SKETCH_GPU=1: no Metal view and no wgpu instance otherwise.
+                            if gpu_canvas::requested() {
+                                brush_commands::attach_gpu_canvas_spike();
+                            }
                         }
                     }
                 }

@@ -5,6 +5,7 @@
 
 pub mod dab;
 pub mod renderer;
+pub mod surface;
 
 pub use dab::{check_supported, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, GpuDab};
 pub use renderer::{request_device, DirtyRect, GpuBrushRenderer, StrokeSettings, StrokeTexture};

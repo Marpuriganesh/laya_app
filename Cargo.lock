@@ -1843,11 +1843,14 @@ dependencies = [
  "cc",
  "log",
  "png 0.18.1",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sketch_core",
+ "sketch_gpu",
  "tauri",
  "tauri-build",
+ "wgpu",
  "zip",
 ]
 
