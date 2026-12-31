@@ -4,6 +4,7 @@
 //! mask shape changes, checked against the engine config on each sync. Live rotation is not in the cache: the
 //! native side turns the cached path by `rust_overlay_get_dab_angle`.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sketch_core::brush::krita_mask::AutoMaskShape;
@@ -12,6 +13,7 @@ use sketch_core::brush::tip_outline::{outline_radius, tip_outline_points};
 use sketch_core::brush::BrushConfig;
 
 use crate::brush_commands::GLOBAL_SESSION;
+use crate::settings::CursorStyle;
 
 /// Which tip the outline was built from. Image tips compare by `Arc` identity, so no pixel data is compared per event.
 #[derive(Clone)]
@@ -123,6 +125,19 @@ fn copy_points(points: &[(f32, f32)], dst: *mut f32, capacity: u32) -> u32 {
     points.len() as u32
 }
 
+/// Cursor style the native overlay draws. Set from settings at startup and when the user switches it.
+static CURSOR_STYLE: AtomicU8 = AtomicU8::new(CursorStyle::TipOutline as u8);
+
+pub fn set_cursor_style(style: CursorStyle) {
+    CURSOR_STYLE.store(style as u8, Ordering::Relaxed);
+}
+
+/// Active cursor style as a `CursorStyle` discriminant: 0 tip outline, 1 circle, 2 crosshair dot (see native_overlay.h).
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_overlay_get_cursor_style() -> u8 {
+    CURSOR_STYLE.load(Ordering::Relaxed)
+}
+
 /// Dab rotation (radians, engine convention) the cursor outline turns by. Counter-clockwise in the y-up outline frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_get_dab_angle() -> f32 {
@@ -134,6 +149,16 @@ pub extern "C" fn rust_overlay_get_dab_angle() -> f32 {
 mod tests {
     use super::*;
     use sketch_core::brush::tip::BrushTipType;
+
+    #[test]
+    fn cursor_style_discriminants_match_the_native_constants() {
+        assert_eq!(CursorStyle::TipOutline as u8, 0);
+        assert_eq!(CursorStyle::Circle as u8, 1);
+        assert_eq!(CursorStyle::CrosshairDot as u8, 2);
+        set_cursor_style(CursorStyle::CrosshairDot);
+        assert_eq!(rust_overlay_get_cursor_style(), 2);
+        set_cursor_style(CursorStyle::TipOutline);
+    }
 
     fn round_config(diameter: f32) -> BrushConfig {
         BrushConfig { diameter, tip_type: BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: 0.0 }, ..BrushConfig::default() }

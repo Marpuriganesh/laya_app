@@ -25,6 +25,12 @@ static BOOL g_is_dark_theme = YES;
 static uint32_t g_tip_outline_generation = 0;
 static CGPathRef g_tip_outline_path = NULL;
 static float g_tip_outline_radius = 0.0f;
+// Cursor style, from Rust's CursorStyle discriminant (see native_overlay.h).
+#define CURSOR_STYLE_TIP_OUTLINE 0
+#define CURSOR_STYLE_CIRCLE 1
+#define CURSOR_STYLE_CROSSHAIR_DOT 2
+// Cursor reach that is always invalidated, so the crosshair arms are not left behind on small brushes.
+#define CURSOR_MIN_REACH_PX 8.0f
 
 
 @interface NativeBackgroundWorkspaceView : NSView
@@ -100,6 +106,35 @@ static void sync_tip_outline_path(void) {
         g_tip_outline_path = path;
     }
     free(points);
+}
+
+// Crosshair with a centre dot: arms around a small gap, dark then light, like the outline.
+static void draw_crosshair_cursor(CGContextRef ctx, float x, float y) {
+    const float arm = 7.0f;
+    const float gap = 2.0f;
+    CGContextSaveGState(ctx);
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0) {
+            CGContextSetRGBStrokeColor(ctx, 0.2, 0.2, 0.2, 0.4);
+            CGContextSetLineWidth(ctx, 2.0);
+        } else {
+            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.9);
+            CGContextSetLineWidth(ctx, 1.0);
+        }
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, x - arm, y);
+        CGContextAddLineToPoint(ctx, x - gap, y);
+        CGContextMoveToPoint(ctx, x + gap, y);
+        CGContextAddLineToPoint(ctx, x + arm, y);
+        CGContextMoveToPoint(ctx, x, y - arm);
+        CGContextAddLineToPoint(ctx, x, y - gap);
+        CGContextMoveToPoint(ctx, x, y + gap);
+        CGContextAddLineToPoint(ctx, x, y + arm);
+        CGContextStrokePath(ctx);
+    }
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.9);
+    CGContextFillEllipseInRect(ctx, CGRectMake(x - 1.0, y - 1.0, 2.0, 2.0));
+    CGContextRestoreGState(ctx);
 }
 
 // Strokes the cached outline at the cursor: moved to the nib, turned by the live dab angle, scaled to the zoom and
@@ -283,7 +318,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     float scaleX = [self canvasToWindowScaleX];
     float circleRadius = rust_overlay_get_diameter() * 0.5f * scaleX;
     float outlineRadius = g_tip_outline_radius * scaleX;
-    float r = fmaxf(circleRadius, outlineRadius) + 4.0f;
+    float r = fmaxf(fmaxf(circleRadius, outlineRadius), CURSOR_MIN_REACH_PX) + 4.0f;
     return NSMakeRect(x - r, y - r, r * 2.0f, r * 2.0f);
 }
 
@@ -524,8 +559,13 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         float effectiveRadius = (diameter * 0.5f) * scaleX * pressureScale;
         effectiveRadius = fmaxf(effectiveRadius, 2.0f);
 
-        sync_tip_outline_path();
-        if (g_tip_outline_path) {
+        int cursorStyle = rust_overlay_get_cursor_style();
+        if (cursorStyle == CURSOR_STYLE_CROSSHAIR_DOT) {
+            draw_crosshair_cursor(ctx, g_cursor_x, g_cursor_y);
+            return;
+        }
+        if (cursorStyle == CURSOR_STYLE_TIP_OUTLINE) sync_tip_outline_path();
+        if (cursorStyle == CURSOR_STYLE_TIP_OUTLINE && g_tip_outline_path) {
             draw_tip_outline(ctx, g_cursor_x, g_cursor_y, scaleX * pressureScale);
         } else {
             NSRect ringRect = NSMakeRect(g_cursor_x - effectiveRadius,

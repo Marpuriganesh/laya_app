@@ -28,6 +28,8 @@ bool rust_overlay_get_smoothed_tip(float* out_x, float* out_y);
 uint32_t rust_overlay_sync_tip_outline(float* out_radius);
 uint32_t rust_overlay_copy_tip_outline(float* dst, uint32_t capacity);
 float rust_overlay_get_dab_angle(void);
+// Cursor style: 0 tip outline, 1 circle, 2 crosshair dot. Set from settings.
+uint8_t rust_overlay_get_cursor_style(void);
 const uint8_t* rust_overlay_get_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 const uint8_t* rust_overlay_get_last_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 void rust_overlay_get_brush_color(uint8_t* out_rgba);

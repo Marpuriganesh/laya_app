@@ -45,7 +45,7 @@ use resources::{rust_resource_list, rust_resource_open_folder, rust_resource_rea
 use preset_commands::{
     rust_preset_delete, rust_preset_import, rust_preset_import_bytes, rust_preset_list, rust_preset_overwrite, rust_preset_save_new,
 };
-use settings::{rust_settings_load, rust_settings_save};
+use settings::{rust_set_cursor_style, rust_settings_load, rust_settings_save};
 use studio_commands::{rust_studio_open, rust_studio_pattern_files, rust_studio_pattern_image, rust_studio_revert, rust_studio_save, rust_studio_set, rust_studio_tip_files, rust_studio_tip_image};
 use studio_preview::{rust_studio_stroke_preview, rust_studio_strip_preview};
 use studio_session::StudioState;
@@ -121,6 +121,9 @@ pub fn run() {
             // Ensure OS application resource directories exist and default assets are seeded
             let _ = resources::ensure_resource_directories(app.handle());
 
+            // The saved cursor style applies before the overlay first draws.
+            tip_outline_overlay::set_cursor_style(settings::read_settings_from_disk(app.handle()).cursor_style);
+
             // Attach High-Performance Native Canvas Overlay on macOS
             #[cfg(target_os = "macos")]
             {
@@ -150,6 +153,7 @@ pub fn run() {
             brush_record::rust_record_list,
             brush_record::rust_record_delete,
             rust_brush_set_config,
+            rust_set_cursor_style,
             rust_brush_set_blend_mode,
             rust_brush_set_paint_blocked,
             rust_brush_set_pressure_lut,

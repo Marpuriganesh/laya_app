@@ -60,6 +60,14 @@ export interface ResourceItemDto {
   file_size_bytes: number;
 }
 
+/** How the native brush cursor is drawn. Matches the Rust `CursorStyle` names. */
+export type CursorStyle = "tip_outline" | "circle" | "crosshair_dot";
+
+/** Any stored value that is not a known style reads as the default, like the Rust side. */
+export function parseCursorStyle(value: unknown): CursorStyle {
+  return value === "circle" || value === "crosshair_dot" ? value : "tip_outline";
+}
+
 export interface AppSettingsDto {
   version: number;
   theme: string;
@@ -72,6 +80,7 @@ export interface AppSettingsDto {
   moving_average_velocity_multiplier: number;
   pull_string_enabled: boolean;
   pull_string_radius: number;
+  cursor_style?: string;
 }
 
 export class RustBrushBridge {
@@ -758,6 +767,16 @@ export class RustBrushBridge {
     } catch (err) {
       console.warn("Failed to load settings from Rust:", err);
       return null;
+    }
+  }
+
+  /** Saves the cursor style and applies it to the native overlay at once. */
+  public async setCursorStyle(style: CursorStyle): Promise<void> {
+    if (!(await this.checkAvailability()) || !this.invokeFn) return;
+    try {
+      await this.invokeFn("rust_set_cursor_style", { style });
+    } catch (err) {
+      console.warn("Failed to set cursor style:", err);
     }
   }
 

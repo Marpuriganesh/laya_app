@@ -20,6 +20,9 @@ import {
   Keyboard,
   Spline,
   Activity,
+  Circle,
+  CircleDashed,
+  Crosshair,
 } from "lucide-react";
 import { useTheme } from "@/ui/theme/ThemeProvider";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
@@ -27,6 +30,7 @@ import { CurveEditor } from "@/ui/components/CurveEditor";
 import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
 import type { ActiveTool, PopoverType, SoftProofMode } from "@/types/ui";
 import type { DocumentConfiguration } from "@/types/document";
+import { globalRustBrushBridge, parseCursorStyle, type CursorStyle } from "@/engine/brush/rust_brush_bridge";
 
 interface TopNavBarProps {
   document: DocumentConfiguration;
@@ -40,6 +44,12 @@ interface TopNavBarProps {
   onResetZoom?: () => void;
   onSelectSoftProofMode: (mode: SoftProofMode) => void;
 }
+
+const CURSOR_STYLE_OPTIONS: { id: CursorStyle; label: string; description: string; icon: typeof Circle }[] = [
+  { id: "tip_outline", label: "Tip outline", description: "Brush tip shape, turned with the stroke", icon: CircleDashed },
+  { id: "circle", label: "Circle", description: "Plain circle at brush size", icon: Circle },
+  { id: "crosshair_dot", label: "Crosshair dot", description: "Small crosshair for precise placement", icon: Crosshair },
+];
 
 const SOFT_PROOF_OPTIONS: { id: SoftProofMode; label: string; description: string }[] = [
   { id: "none", label: "Off (Standard View)", description: "Normal RGB display output" },
@@ -60,8 +70,26 @@ export const TopNavBar: FC<TopNavBarProps> = ({
 }) => {
   const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
   const [isProofSubmenuOpen, setIsProofSubmenuOpen] = useState(false);
+  const [isCursorSubmenuOpen, setIsCursorSubmenuOpen] = useState(false);
+  const [cursorStyle, setCursorStyleState] = useState<CursorStyle>("tip_outline");
   const [isCurveModalOpen, setIsCurveModalOpen] = useState(false);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
+
+  // Show the saved cursor style. The native side applies it at startup, so this is display only.
+  useEffect(() => {
+    let cancelled = false;
+    void globalRustBrushBridge.loadSettings().then((settings) => {
+      if (!cancelled && settings) setCursorStyleState(parseCursorStyle(settings.cursor_style));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSelectCursorStyle = (style: CursorStyle) => {
+    setCursorStyleState(style);
+    void globalRustBrushBridge.setCursorStyle(style);
+  };
   const { resolvedTheme, toggleTheme } = useTheme();
   const {
     palmRejection,
@@ -341,6 +369,68 @@ export const TopNavBar: FC<TopNavBarProps> = ({
                             <div className="text-[11px] font-medium leading-tight">{opt.label}</div>
                             <div className="text-[9px] text-zinc-400 dark:text-zinc-500 mt-0.5 leading-snug">
                               {opt.description}
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <Check className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400 shrink-0 mt-0.5 ml-1.5" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="h-px bg-zinc-100 dark:bg-zinc-800/80 my-0.5" />
+
+              {/* Brush Cursor Style Submenu */}
+              <div className="flex flex-col">
+                <button
+                  type="button"
+                  onClick={() => setIsCursorSubmenuOpen((prev) => !prev)}
+                  aria-expanded={isCursorSubmenuOpen}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2">
+                    <Crosshair className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Brush Cursor</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-blue-500 dark:text-blue-400 font-mono font-medium">
+                      {CURSOR_STYLE_OPTIONS.find((opt) => opt.id === cursorStyle)?.label}
+                    </span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                        isCursorSubmenuOpen ? "rotate-90" : ""
+                      }`}
+                    />
+                  </div>
+                </button>
+
+                {isCursorSubmenuOpen && (
+                  <div className="pl-3 pr-1 py-1 flex flex-col gap-0.5 animate-in fade-in slide-in-from-top-1 duration-100 bg-zinc-50/80 dark:bg-zinc-800/60 rounded-lg mt-0.5 border border-zinc-100 dark:border-white/5">
+                    {CURSOR_STYLE_OPTIONS.map((opt) => {
+                      const isSelected = cursorStyle === opt.id;
+                      const Icon = opt.icon;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectCursorStyle(opt.id)}
+                          aria-pressed={isSelected}
+                          className={`w-full flex items-start justify-between p-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? "bg-blue-500/15 text-blue-600 dark:text-blue-400 font-medium"
+                              : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-zinc-700/50 hover:text-zinc-900 dark:hover:text-zinc-200"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2">
+                            <Icon className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                            <div>
+                              <div className="text-[11px] font-medium leading-tight">{opt.label}</div>
+                              <div className="text-[9px] text-zinc-400 dark:text-zinc-500 mt-0.5 leading-snug">
+                                {opt.description}
+                              </div>
                             </div>
                           </div>
                           {isSelected && (
