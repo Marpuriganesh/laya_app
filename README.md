@@ -4,11 +4,10 @@
 
 # Laya (लय) <img src="./ui/public/favicon.svg" alt="Laya" width="34" height="34" valign="middle" /> 
 
-**A high-performance, local-first digital painting engine built in Rust, WebAssembly, and modern web technologies.**
+**A high-performance, local-first digital painting engine built in Rust, with a Tauri and React shell for macOS.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust)](https://www.rust-lang.org/)
-[![WebAssembly](https://img.shields.io/badge/WebAssembly-Wasm--Pack-654ff0?logo=webassembly)](https://webassembly.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24c8db?logo=tauri)](https://tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61dafb?logo=react)](https://react.dev/)
 [![Tailwind CSS v4](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8?logo=tailwindcss)](https://tailwindcss.com/)
@@ -47,7 +46,7 @@ Laya combines:
 
 ---
 
-## 🏗️ Dual-Runtime Architecture
+## 🏗️ Architecture
 
 A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`rust/engine/core`**.
 
@@ -57,22 +56,20 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
                            │   (Single Canonical Core) │
                            └─────────────┬─────────────┘
                                          │
-                    ┌────────────────────┴────────────────────┐
-                    ▼                                         ▼
-    ┌───────────────────────────────┐         ┌───────────────────────────────┐
-    │  WebAssembly Target (Browser) │         │  Native Desktop Target (macOS)│
-    │  - Compiled via wasm-pack     │         │  - Native Cocoa / AppKit view │
-    │  - Direct Wasm pixel buffer   │         │  - 120Hz/240Hz NSEvent monitor│
-    │  - 100% static PWA deployment │         │  - Sub-millisecond latency    │
-    └───────────────────────────────┘         └───────────────────────────────┘
+                                         │
+                                         ▼
+    ┌───────────────────────────────────────────┐
+    │  Native Desktop Target (macOS)            │
+    │  - Native Cocoa / AppKit view             │
+    │  - 120Hz/240Hz NSEvent monitor            │
+    │  - Sub-millisecond latency                │
+    └───────────────────────────────────────────┘
 ```
 
 1. **Single Canonical Core Engine (`rust/engine/core`)**:
    All dab stamping, blend modes, texture modulation, brush dynamics, and stroke trajectory math live in Rust. There is no duplicate JavaScript drawing implementation.
 2. **Native Desktop Overlay (macOS AppKit via Tauri v2)**:
    Draws directly into the Rust framebuffer using a high-frequency native local `NSEvent` monitor and native AppKit view (`drawRect:`), completely bypassing browser event loop latency for true 120Hz/240Hz Apple Pencil / stylus response.
-3. **Web / PWA Target**:
-   The exact same Rust core compiles to WebAssembly via `wasm-pack` and blits directly to canvas with zero server runtime dependencies.
 
 ---
 
@@ -127,7 +124,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 │   ├── pnpm-lock.yaml, vite.config.ts, tsconfig*.json, eslint.config.js, components.json, index.html
 │   ├── public/             # Static assets served by Vite
 │   ├── scripts/            # figcraft-lucide.mjs: Lucide icon asset generator
-│   ├── engine/             # Headless engine contracts, color science, math, and Wasm bridge
+│   ├── engine/             # Headless engine contracts, color science, math, and the native brush bridge
 │   ├── input/              # Pointer, stylus, Apple Pencil, and gesture normalization
 │   ├── types/              # Stable POD data types and subsystem interface contracts
 │   └── ui/                 # React UI shell, floating panels, sliders, and color wheels
@@ -148,10 +145,6 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
-- **wasm-pack**: For compiling the core engine to WebAssembly
-  ```bash
-  cargo install wasm-pack
-  ```
 - **macOS Build Tools** (for native desktop): Xcode Command Line Tools (`xcode-select --install`)
 
 ### Installation & Development
@@ -167,18 +160,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
    pnpm install --frozen-lockfile
    ```
 
-3. **Compile the Rust core to WebAssembly**:
-   ```bash
-   pnpm build:wasm
-   ```
-
-4. **Launch the Web Development Server**:
-   ```bash
-   pnpm dev
-   ```
-   Open [http://localhost:5173](http://localhost:5173) in your browser.
-
-5. **Launch the Native Desktop App (macOS via Tauri)**:
+3. **Launch the Native Desktop App (macOS via Tauri)**:
    ```bash
    pnpm tauri dev
    ```

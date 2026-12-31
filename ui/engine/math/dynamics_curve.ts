@@ -214,7 +214,7 @@ export function evaluateNaturalSplineCurve(points: readonly CurvePoint[], input:
 
 /**
  * Precomputes an ultra-fast 256-sample lookup table (LUT) from curve points.
- * Hot rendering loops (Rust dab stamping, Wasm, shaders) query this in O(1) time:
+ * Hot rendering loops (Rust dab stamping, shaders) query this in O(1) time:
  *   output = lut[(pressure * 255.0).round()]
  */
 export function generateCurveLookupTable256(points: readonly CurvePoint[]): Float32Array {

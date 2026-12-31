@@ -28,7 +28,6 @@ import {
 import { createLinearCurve, type CurvePoint } from "@/engine/math/dynamics_curve";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
-import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 
 const STORAGE_KEY_PRESSURE_CURVE = "sketch-global-pressure-curve";
 const STORAGE_KEY_SAVE_TWEAKS = "sketch-brush-temporarily-save-tweaks";
@@ -220,7 +219,6 @@ export const useBrushStore = create<BrushSubsystemState>((set, get) => ({
     set({ brushBlendMode: mode });
     globalDrawingEngine.setBlendMode?.(mode as any);
     void globalRustBrushBridge.setBrushBlendMode(mode);
-    globalWasmBrushBridge.setBrushBlendMode(mode);
   },
 
   setActivePresetId: (activePresetId: string) => {

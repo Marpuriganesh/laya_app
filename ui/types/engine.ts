@@ -6,7 +6,6 @@
 
 import type { BrushPreset, StrokeSmoothingConfig, PullStringConfig, MovingAverageConfig } from "./brush";
 import type { IRasterTarget } from "./raster";
-import type { StrokePoint } from "./stroke";
 
 export interface IDrawingEngine {
   // --- Canvas Lifecycle ---
@@ -22,11 +21,6 @@ export interface IDrawingEngine {
   updateActivePreset?(updates: Partial<import("./brush").PixelBrushParameters>, smoothing?: Partial<StrokeSmoothingConfig>): void;
 
   // --- Active Stroke ---
-  beginStroke(point: StrokePoint): void;
-  extendStroke(point: StrokePoint): void;
-  extendStrokeBatch?(points: readonly StrokePoint[]): void;
-  endStroke(): void;
-  getSmoothedTip?(): [number, number] | null;
 
   // --- Real-time Brush Adjustments ---
   setForegroundColor(r: number, g: number, b: number, a?: number): void;

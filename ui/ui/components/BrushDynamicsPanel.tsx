@@ -26,7 +26,6 @@ import {
   type CurvePoint,
 } from "@/engine/math/dynamics_curve";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
-import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { useBrushStore } from "@/ui/stores/brush_store";
 import { useHorizontalWheelBinder } from "@/ui/hooks/useHorizontalWheelScroll";
@@ -393,7 +392,7 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
     });
   };
 
-  // Sync parameter curve and 256-LUT directly to Rust (Desktop AppKit) and Wasm (Browser)
+  // Sync parameter curve and 256-LUT directly to the Rust engine
   const syncToEngines = useCallback(
     (paramId: DynamicsParameterId, paramState: ParameterMultiDynamicsState) => {
       for (const s of SENSORS) {
@@ -413,22 +412,11 @@ export const BrushDynamicsPanel: FC<BrushDynamicsPanelProps> = ({
           effectiveMax,
           lut
         );
-
-        // Browser Web Wasm core bridge
-        globalWasmBrushBridge.setDynamicsMapping(
-          paramId,
-          isSensorActive,
-          s.id,
-          sensorConfig.minOutput,
-          effectiveMax,
-          lut
-        );
       }
 
       // Sync calculation mode
       const calculationMode = paramState.calculationMode as CalculationMode;
       void globalRustBrushBridge.setDynamicsCalculationMode(paramId, calculationMode);
-      globalWasmBrushBridge.setDynamicsCalculationMode(paramId, calculationMode);
 
       // Sync into active preset for storage and live previews
       const anySensorActive = Object.values(paramState.sensors).some((s) => s.enabled);

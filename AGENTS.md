@@ -47,6 +47,3 @@ Brush engine that is compatible with Krita's Pixel brush engine, so Krita brush 
 - Floating panels and menus must have `data-native-ui="<id>"` or `role="menu|dialog|listbox|combobox"`, and call `triggerNativeUiRectsSync()` when opened or closed.
 - Floating panels stop pointer propagation (`onPointerDown={(e) => e.stopPropagation()}`) and use `overflow-hidden` so overflowing rects don't block painting.
 - Keep layouts fluid (`w-full`, `max-w-full`). No rigid pixel widths in narrow popovers.
-
-## Legacy (not in use)
-- `rust/engine/core/src/wasm.rs` and `ui/engine/wasm/` are web-only. They are not removed yet, and the UI still depends on them: the UI still imports `ui/engine/wasm/wasm_brush_bridge.ts` from 6 source files (e.g. `ui/ui/hooks/useDocumentStore.ts`, `ui/ui/stores/brush_store.ts`), and `vite build`/`tsc` need the generated `ui/engine/wasm/pkg` from `pnpm build:wasm`. Do not extend them.

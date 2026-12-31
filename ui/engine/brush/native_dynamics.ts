@@ -17,7 +17,7 @@ const LINEAR_POINTS: readonly DynamicsCurvePoint[] = [
   { inputValue: 1, outputValue: 1 },
 ];
 
-/** The part of a native bridge that receives dynamics. Both the Tauri and the wasm bridge fit. */
+/** The part of a native bridge that receives dynamics. The Tauri bridge fits. */
 export interface DynamicsBridge {
   setDynamicsMapping(
     param: string,

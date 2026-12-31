@@ -21,7 +21,6 @@ import {
   type MovingAverageConfig,
 } from "@/types/brush";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
-import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { useBrushStore } from "@/ui/stores/brush_store";
 
 export interface DocumentState {
@@ -112,7 +111,6 @@ function flushLayerOpacities() {
   pendingLayerOpacityRaf = null;
   pendingLayerOpacities.forEach((opacity, id) => {
     globalRustBrushBridge.setLayerOpacity(id, opacity);
-    globalWasmBrushBridge.setLayerOpacity(id, opacity);
   });
   pendingLayerOpacities.clear();
 }
@@ -328,11 +326,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       } catch (err) {
         console.warn("Rust addLayer warning:", err);
       }
-      try {
-        globalWasmBrushBridge.addLayer(newLayer.id, newLayer.name);
-      } catch (err) {
-        console.warn("Wasm addLayer warning:", err);
-      }
 
       // Insert above current active layer or at the very top (index 0)
       const activeIndex = existingLayers.findIndex((l) => l.id === state.layerStack.activeLayerId);
@@ -375,11 +368,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       } catch (err) {
         console.warn("Rust addVectorLayer warning:", err);
       }
-      try {
-        globalWasmBrushBridge.addVectorLayer(newLayer.id, newLayer.name);
-      } catch (err) {
-        console.warn("Wasm addVectorLayer warning:", err);
-      }
 
       // Insert above current active layer or at the very top (index 0)
       const activeIndex = existingLayers.findIndex((l) => l.id === state.layerStack.activeLayerId);
@@ -409,7 +397,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
 
       // Sync layer deletion to Rust core
       globalRustBrushBridge.deleteLayer(id);
-      globalWasmBrushBridge.removeLayer(id);
 
       const nextLayers = existingLayers.filter((l) => l.id !== id);
       const nextActiveId =
@@ -442,7 +429,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
 
       // Sync layer duplication to Rust core
       globalRustBrushBridge.duplicateLayer(target.id, clonedLayer.id, clonedLayer.name);
-      globalWasmBrushBridge.duplicateLayer(target.id, clonedLayer.id, clonedLayer.name);
 
       const nextLayers = [
         ...existingLayers.slice(0, targetIndex),
@@ -460,7 +446,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
 
   setActiveLayerId: (activeLayerId: string) => {
     globalRustBrushBridge.setActiveLayer(activeLayerId);
-    globalWasmBrushBridge.setActiveLayer(activeLayerId);
     set((state) => ({
       layerStack: {
         ...state.layerStack,
@@ -475,7 +460,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       if (target) {
         const nextVisible = !target.visible;
         globalRustBrushBridge.setLayerVisibility(id, nextVisible);
-        globalWasmBrushBridge.setLayerVisibility(id, nextVisible);
       }
       return {
         layerStack: {
@@ -508,7 +492,7 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       },
     }));
 
-    // Debounce expensive multi-layer composite IPC across the Rust/Wasm bridge to animation frame cadence
+    // Debounce expensive multi-layer composite IPC across the Rust bridge to animation frame cadence
     pendingLayerOpacities.set(id, clamped);
     if (typeof requestAnimationFrame !== "undefined") {
       if (pendingLayerOpacityRaf === null) {
@@ -521,7 +505,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
 
   setLayerBlendMode: (id: string, blendMode: LayerBlendMode) => {
     globalRustBrushBridge.setLayerBlendMode(id, blendMode);
-    globalWasmBrushBridge.setLayerBlendMode(id, blendMode);
     set((state) => ({
       layerStack: {
         ...state.layerStack,
@@ -548,7 +531,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
         if (l.id !== id || l.isBackground) return l;
         const nextLocked = !l.alphaLocked;
         globalRustBrushBridge.setLayerAlphaLock(id, nextLocked);
-        globalWasmBrushBridge.setLayerAlphaLock(id, nextLocked);
         return { ...l, alphaLocked: nextLocked };
       });
       return { layerStack: { ...state.layerStack, layers: nextLayers } };
@@ -560,7 +542,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
         if (l.id !== id || l.isBackground) return l;
         const nextClipped = !l.isClipped;
         globalRustBrushBridge.setLayerClipped(id, nextClipped);
-        globalWasmBrushBridge.setLayerClipped(id, nextClipped);
         return { ...l, isClipped: nextClipped };
       });
       return { layerStack: { ...state.layerStack, layers: nextLayers } };
@@ -571,7 +552,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       const nextLayers = state.layerStack.layers.map((l) => {
         if (l.id !== id || l.isBackground) return l;
         globalRustBrushBridge.addLayerMask(id);
-        globalWasmBrushBridge.addLayerMask(id);
         return {
           ...l,
           mask: { enabled: true, inverted: false },
@@ -586,7 +566,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
       const nextLayers = state.layerStack.layers.map((l) => {
         if (l.id !== id || l.isBackground) return l;
         globalRustBrushBridge.deleteLayerMask(id);
-        globalWasmBrushBridge.deleteLayerMask(id);
         const { mask, ...rest } = l;
         return { ...rest, activeTarget: "pixels" as const };
       });
@@ -599,7 +578,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
         if (l.id !== id || !l.mask) return l;
         const nextEnabled = !l.mask.enabled;
         globalRustBrushBridge.setLayerMaskEnabled(id, nextEnabled);
-        globalWasmBrushBridge.setLayerMaskEnabled(id, nextEnabled);
         return {
           ...l,
           mask: { ...l.mask, enabled: nextEnabled },
@@ -614,7 +592,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
         if (l.id !== id) return l;
         if (target === "mask" && !l.mask) return l;
         globalRustBrushBridge.setLayerEditTarget(id, target);
-        globalWasmBrushBridge.setLayerEditTarget(id, target);
         return { ...l, activeTarget: target };
       });
       return { layerStack: { ...state.layerStack, layers: nextLayers } };
@@ -622,7 +599,6 @@ export const useDocumentStore = create<DocumentState>((set) => ({
 
   adjustVectorLineWidth: (id: string, factor: number) => {
     void globalRustBrushBridge.adjustVectorLineWidth(id, factor);
-    globalWasmBrushBridge.adjustVectorLineWidth(id, factor);
   },
 }));
 

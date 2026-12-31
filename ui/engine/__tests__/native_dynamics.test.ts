@@ -17,7 +17,7 @@ interface MappingCall {
   lut: Float32Array;
 }
 
-/** Records what a Studio write sends, as the scratchpad's wasm bridge and the Tauri bridge both receive it. */
+/** Records what a Studio write sends to the dynamics bridge. */
 function recordingBridge() {
   const mappings: MappingCall[] = [];
   const modes: Array<{ param: string; mode: string }> = [];

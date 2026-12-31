@@ -16,16 +16,13 @@ pub mod config_json;
 pub mod dynamics;
 pub mod fuzzy;
 pub mod engine;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod kpp;
 pub mod krita_gauss_mask;
 pub mod krita_mask;
 pub mod krita_pixel;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod pixel_surface;
 pub mod preset_files;
 pub mod preview;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod preset_load;
 pub mod rasterizer;
 pub mod rect;

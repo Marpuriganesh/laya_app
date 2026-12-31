@@ -4,7 +4,6 @@
   "description": "Root workspace for Laya. Forwards scripts to the ui/ package.",
   "scripts": {
     "dev": "pnpm --filter laya dev",
-    "build:wasm": "pnpm --filter laya build:wasm",
     "build": "pnpm --filter laya build",
     "test": "pnpm --filter laya test",
     "lint": "pnpm --filter laya lint",

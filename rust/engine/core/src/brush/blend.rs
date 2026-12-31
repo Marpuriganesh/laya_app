@@ -3,7 +3,7 @@
 /// Designed in accordance with:
 /// - Rule I: Mathematical transparency & explanatory comments.
 /// - Rule II: Strict Single Responsibility Principle (one function = one job).
-/// - Rule IV: 1:1 C++/Rust/Wasm and WGSL translatability.
+/// - Rule IV: 1:1 C++/Rust and WGSL translatability.
 ///
 /// Every channel function operates on `f32` in `[0.0, 255.0]` (or normalized `[0.0, 1.0]`),
 /// and integer helpers provide zero-allocation `u8` operations.

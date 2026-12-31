@@ -9,11 +9,9 @@ import { DEFAULT_STROKE_SMOOTHING_CONFIG, DEFAULT_PULL_STRING_CONFIG, DEFAULT_MO
 import type { IDrawingEngine } from "@/types/engine";
 import { DEFAULT_ARTWORK_HEIGHT, DEFAULT_ARTWORK_WIDTH } from "@/types/document";
 import type { BlendMode, IRasterTarget } from "@/types/raster";
-import type { StrokePoint } from "@/types/stroke";
 import { Canvas2dRasterTarget } from "./raster/canvas2d_raster_target";
 import { MemoryRasterBuffer } from "./raster/memory_raster_buffer";
 import { globalRustBrushBridge, type BrushPresetLoadResult, type PresetCurveDto } from "./brush/rust_brush_bridge";
-import { globalWasmBrushBridge } from "./wasm/wasm_brush_bridge";
 import { generateCurveLookupTable256, type CurvePoint } from "./math/dynamics_curve";
 import { deepEqual } from "./brush/preset_repository";
 import { diskQuickSettings, type QuickValues } from "./brush/disk_quick_settings";
@@ -121,7 +119,6 @@ export class DrawingAppEngine implements IDrawingEngine {
   private opacityByPressure = false;
   private brushAntialias = true;
 
-  private lastPoint: StrokePoint | null = null;
   private smoothingConfig: StrokeSmoothingConfig = { ...DEFAULT_STROKE_SMOOTHING_CONFIG };
   private movingAverageConfig: MovingAverageConfig = { ...DEFAULT_MOVING_AVERAGE_CONFIG };
   private pullStringConfig: PullStringConfig = { ...DEFAULT_PULL_STRING_CONFIG };
@@ -148,12 +145,6 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.ctx = canvasElement.getContext("2d", { willReadFrequently: true });
     this.rasterTarget = new Canvas2dRasterTarget(canvasElement);
     this.syncBrushConfigToRust();
-    void globalWasmBrushBridge.initialize(canvasElement.width, canvasElement.height).then((success) => {
-      if (success) {
-        globalWasmBrushBridge.resizeCanvas(canvasElement.width, canvasElement.height, 0, 0, 0, 0);
-        this.syncBrushConfigToRust();
-      }
-    });
   }
 
   public unmount(): void {
@@ -554,88 +545,6 @@ export class DrawingAppEngine implements IDrawingEngine {
     return this.loadedPresets;
   }
 
-  // --- Active Stroke Drawing ---
-
-  public beginStroke(point: StrokePoint): void {
-    this.lastPoint = point;
-    if (!this.ctx) return;
-
-    if (globalWasmBrushBridge.ready) {
-      globalWasmBrushBridge.beginStroke(point, this.ctx);
-      return;
-    }
-
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.globalCompositeOperation = this.blendMode === "erase" ? "destination-out" : "source-over";
-
-    const rawP = typeof point.pressure === "number" ? point.pressure : 1.0;
-    const pressure = Math.max(0.05, Math.min(1.0, rawP));
-    const effectiveRadius = Math.max(1, (this.brushSize * pressure) / 2);
-
-    ctx.fillStyle = `rgba(${this.brushColor.r}, ${this.brushColor.g}, ${this.brushColor.b}, ${this.brushOpacity * this.brushColor.a})`;
-    ctx.beginPath();
-    ctx.arc(point.canvasX, point.canvasY, effectiveRadius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  public extendStroke(point: StrokePoint): void {
-    if (!this.lastPoint || !this.ctx) {
-      this.beginStroke(point);
-      return;
-    }
-
-    if (globalWasmBrushBridge.ready) {
-      globalWasmBrushBridge.extendStroke(point, this.ctx);
-      this.lastPoint = point;
-      return;
-    }
-
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.globalCompositeOperation = this.blendMode === "erase" ? "destination-out" : "source-over";
-
-    const p1P = typeof this.lastPoint.pressure === "number" ? Math.max(0.05, this.lastPoint.pressure) : 1.0;
-    const p2P = typeof point.pressure === "number" ? Math.max(0.05, point.pressure) : 1.0;
-    const avgPressure = (p1P + p2P) / 2;
-    const effectiveWidth = Math.max(1, this.brushSize * avgPressure);
-
-    ctx.strokeStyle = `rgba(${this.brushColor.r}, ${this.brushColor.g}, ${this.brushColor.b}, ${this.brushOpacity * this.brushColor.a})`;
-    ctx.lineWidth = effectiveWidth;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-
-    ctx.beginPath();
-    ctx.moveTo(this.lastPoint.canvasX, this.lastPoint.canvasY);
-    ctx.lineTo(point.canvasX, point.canvasY);
-    ctx.stroke();
-    ctx.restore();
-
-    this.lastPoint = point;
-  }
-
-  public extendStrokeBatch(points: readonly StrokePoint[]): void {
-    if (!this.ctx || points.length === 0) return;
-
-    if (globalWasmBrushBridge.ready) {
-      globalWasmBrushBridge.extendStrokeBatch(points, this.ctx);
-      this.lastPoint = points[points.length - 1];
-      return;
-    }
-
-    for (const point of points) {
-      this.extendStroke(point);
-    }
-  }
-
-  public endStroke(): void {
-    if (globalWasmBrushBridge.ready && this.ctx) {
-      globalWasmBrushBridge.finishStroke(this.ctx);
-    }
-    this.lastPoint = null;
-  }
-
   private syncBrushConfigToRust(): void {
     const rgb = [
       this.brushColor.r,
@@ -667,25 +576,10 @@ export class DrawingAppEngine implements IDrawingEngine {
       angle_radians: nativeOwned ? undefined : angleRadians,
     });
 
-    globalWasmBrushBridge.setBrushConfig({
-      diameter: this.brushSize,
-      spacing: this.brushSpacing,
-      softness: this.brushSoftness,
-      color: rgb,
-      opacity: this.brushOpacity,
-      flow: this.brushFlow,
-      sizeByPressure: this.sizeByPressure,
-      opacityByPressure: this.opacityByPressure,
-      isErase,
-      antialias: this.brushAntialias,
-    });
 
-    globalWasmBrushBridge.setBrushBlendMode(this.blendMode);
     void globalRustBrushBridge.setBrushBlendMode(this.blendMode);
 
-    globalWasmBrushBridge.setMovingAverageConfig(this.movingAverageConfig);
     void globalRustBrushBridge.setMovingAverageConfig(this.movingAverageConfig);
-    globalWasmBrushBridge.setPullStringConfig(this.pullStringConfig);
     void globalRustBrushBridge.setPullStringConfig(this.pullStringConfig);
 
     // Sync predefined tip vs generated tip. Skipped while the native loader owns the tip and texture.
@@ -694,12 +588,9 @@ export class DrawingAppEngine implements IDrawingEngine {
       if (tip && tip.tipType === "predefined" && tip.imageData && tip.width > 0 && tip.height > 0) {
         const tipId = `tip-${this.activeBrush.presetId}`;
         const maskBytes = new Uint8Array(tip.imageData.buffer, tip.imageData.byteOffset, tip.imageData.byteLength);
-        globalWasmBrushBridge.registerTipMask(tipId, "Tip", tip.width, tip.height, maskBytes, true);
-        globalWasmBrushBridge.setBrushPredefinedTip(tipId, 1.0, 0.0);
         void globalRustBrushBridge.registerTipMask(tipId, "Tip", tip.width, tip.height, maskBytes, true);
         void globalRustBrushBridge.setActiveTip(tipId, 1.0, 0.0);
       } else {
-        globalWasmBrushBridge.clearBrushPredefinedTip();
         void globalRustBrushBridge.setActiveTip(null);
       }
 
@@ -707,17 +598,6 @@ export class DrawingAppEngine implements IDrawingEngine {
       const tex = this.activeBrush.engineParameters.grainTexture;
       if (tex && tex.bytes && tex.bytes.length > 0) {
         const patBytes = tex.bytes instanceof Uint8Array ? tex.bytes : new Uint8Array(tex.bytes);
-        globalWasmBrushBridge.registerPatternGrayscale(tex.patternId, tex.name, tex.width, tex.height, patBytes);
-        globalWasmBrushBridge.setBrushTextureResource(
-          tex.patternId,
-          tex.scale ?? 1.0,
-          tex.mode ?? "multiply",
-          tex.strength ?? 1.0,
-          tex.invert ?? false,
-          tex.brightness ?? 0.0,
-          tex.contrast ?? 1.0,
-          tex.byPressure ?? false
-        );
         void globalRustBrushBridge.registerPatternGrayscale(tex.patternId, tex.name, tex.width, tex.height, patBytes);
         void globalRustBrushBridge.setActivePattern(
           tex.patternId,
@@ -730,7 +610,6 @@ export class DrawingAppEngine implements IDrawingEngine {
           tex.byPressure ?? false
         );
       } else {
-        globalWasmBrushBridge.clearBrushTexture();
         void globalRustBrushBridge.setActivePattern(null);
       }
     }
@@ -771,10 +650,6 @@ export class DrawingAppEngine implements IDrawingEngine {
 
   public getBrushSize(): number {
     return this.brushSize;
-  }
-
-  public getSmoothedTip(): [number, number] | null {
-    return globalWasmBrushBridge.getSmoothedTip();
   }
 
   public setBrushOpacity(opacityNormalized: number): void {
@@ -852,9 +727,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.movingAverageConfig = config;
     this.syncActivePresetSmoothing({ movingAverage: config, pullString: this.pullStringConfig });
     this.rememberActiveStabilizer();
-    globalWasmBrushBridge.setMovingAverageConfig(config);
     void globalRustBrushBridge.setMovingAverageConfig(config);
-    globalWasmBrushBridge.setPullStringConfig(this.pullStringConfig);
     void globalRustBrushBridge.setPullStringConfig(this.pullStringConfig);
   }
 
@@ -867,9 +740,7 @@ export class DrawingAppEngine implements IDrawingEngine {
     this.pullStringConfig = config;
     this.syncActivePresetSmoothing({ movingAverage: this.movingAverageConfig, pullString: config });
     this.rememberActiveStabilizer();
-    globalWasmBrushBridge.setPullStringConfig(config);
     void globalRustBrushBridge.setPullStringConfig(config);
-    globalWasmBrushBridge.setMovingAverageConfig(this.movingAverageConfig);
     void globalRustBrushBridge.setMovingAverageConfig(this.movingAverageConfig);
   }
 
@@ -973,7 +844,6 @@ export class DrawingAppEngine implements IDrawingEngine {
   public setPressureCurve(points: readonly CurvePoint[]): void {
     this.pressureLut = points.length >= 2 ? generateCurveLookupTable256(points) : null;
     globalRustBrushBridge.setPressureLut(this.pressureLut ?? []);
-    if (this.pressureLut) globalWasmBrushBridge.setPressureLut(this.pressureLut);
   }
 
   public getPressureLut(): Float32Array | null {
@@ -985,14 +855,12 @@ export class DrawingAppEngine implements IDrawingEngine {
       this.canvasElement.width = widthPx;
       this.canvasElement.height = heightPx;
     }
-    globalWasmBrushBridge.resizeCanvas(widthPx, heightPx, 0, 0, 0, 0);
   }
 
   public clearCanvas(): void {
     if (this.ctx && this.canvasElement) {
       this.ctx.clearRect(0, 0, this.canvasElement.width, this.canvasElement.height);
     }
-    globalWasmBrushBridge.clear(0, 0, 0, 0);
     globalRustBrushBridge.clearCanvas();
   }
 

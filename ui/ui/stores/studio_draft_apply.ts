@@ -6,7 +6,6 @@
 import { normalizeStabilizerConfig, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
-import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import { useBrushStore } from "@/ui/stores/brush_store";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 
@@ -34,14 +33,6 @@ function applyEngineParams(draftPreset: BrushPreset, draftSmoothing: StrokeSmoot
   if (typeof params.baseFlow === "number") {
     globalDrawingEngine.setBrushFlow?.(params.baseFlow);
   }
-
-  globalWasmBrushBridge.setBrushConfig({
-    diameter: params.baseSizePx,
-    softness: params.softness,
-    spacing: params.spacingFraction,
-    flow: params.baseFlow,
-    opacity: params.baseOpacity,
-  });
 
   // The native brush config is not written here: updateActivePreset above re-syncs it from the
   // engine, which sends the active tip's aspect and angle. A second partial write would reset the tip.

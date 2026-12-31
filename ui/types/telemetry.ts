@@ -4,7 +4,7 @@
  * kinematics, and real-time diagnostics.
  */
 
-export type BrushTelemetrySource = "web-pointer" | "native-appkit" | "wasm";
+export type BrushTelemetrySource = "web-pointer" | "native-appkit";
 
 /**
  * Complete hardware and kinematic snapshot of a single pointer/brush event.

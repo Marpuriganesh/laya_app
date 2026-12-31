@@ -22,7 +22,6 @@ import {
 import type { CurvePoint } from "@/engine/math/dynamics_curve";
 import { createLinearCurve, curvePointFromDynamics, dynamicsPointFromCurve } from "@/engine/math/dynamics_curve";
 import { globalRustBrushBridge, type ResourceItemDto } from "@/engine/brush/rust_brush_bridge";
-import { globalWasmBrushBridge } from "@/engine/wasm/wasm_brush_bridge";
 import {
   createDefaultCanvasTextureConfig,
   createDefaultCharcoalTextureConfig,
@@ -230,7 +229,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
 
     for (const bp of BUILTIN_PROCEDURAL_TEXTURES) {
       const bBytes = bp.bytes instanceof Uint8Array ? bp.bytes : new Uint8Array(bp.bytes);
-      globalWasmBrushBridge.registerPatternGrayscale(bp.patternId, bp.name, bp.width, bp.height, bBytes);
       void globalRustBrushBridge.registerPatternGrayscale(bp.patternId, bp.name, bp.width, bp.height, bBytes);
     }
 
@@ -322,8 +320,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
         },
       });
       await globalRustBrushBridge.setActiveTip(null);
-      globalWasmBrushBridge.clearBrushPredefinedTip();
-      globalWasmBrushBridge.setBrushAutoTip(curAr, curAngle);
       return;
     }
     const bytes = await globalRustBrushBridge.readResourceFile(item.path);
@@ -344,9 +340,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
         });
         const maskBytes = new Uint8Array(parsed.mask.buffer, parsed.mask.byteOffset, parsed.mask.byteLength);
         await globalRustBrushBridge.registerTipMask(item.id, parsed.name, parsed.width, parsed.height, maskBytes, true);
-        globalWasmBrushBridge.registerTipMask(item.id, parsed.name, parsed.width, parsed.height, maskBytes, true);
         await globalRustBrushBridge.setActiveTip(item.id, 1.0, curAngle);
-        globalWasmBrushBridge.setBrushPredefinedTip(item.id, 1.0, curAngle);
       }
     } else {
       const decoded = await decodeImageToRgba(bytes);
@@ -365,9 +359,7 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
         });
         const alphaBytes = new Uint8Array(alphaMask.buffer, alphaMask.byteOffset, alphaMask.byteLength);
         await globalRustBrushBridge.registerTipMask(item.id, item.name, decoded.width, decoded.height, alphaBytes, true);
-        globalWasmBrushBridge.registerTipMask(item.id, item.name, decoded.width, decoded.height, alphaBytes, true);
         await globalRustBrushBridge.setActiveTip(item.id, 1.0, curAngle);
-        globalWasmBrushBridge.setBrushPredefinedTip(item.id, 1.0, curAngle);
       }
     }
   };
@@ -707,7 +699,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
             angleRadians: newAngleRad,
           },
         });
-        globalWasmBrushBridge.setBrushAutoTip(params.brushTip.aspectRatio ?? 1.0, newAngleRad);
       } else if (params?.brushTip?.tipType === "predefined") {
         onUpdateEngineParams({
           brushTip: {
@@ -726,7 +717,6 @@ export const BrushStudioInspector: FC<BrushStudioInspectorProps> = ({
             aspectRatio: newRatio,
           },
         });
-        globalWasmBrushBridge.setBrushAutoTip(newRatio, currentAngle);
       }
     };
 

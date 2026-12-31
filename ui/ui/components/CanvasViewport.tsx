@@ -52,7 +52,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   stylusOnlyMode: initialStylusOnlyMode,
 }) => {
   // Only macOS Tauri runs the AppKit NSView drawing overlay.
-  // Windows, Linux, and Web use the universal high-performance Wasm canvas pipeline.
+  // Other platforms have no drawing overlay: the app is native macOS only.
   const isMacNativeOverlay =
     typeof window !== "undefined" &&
     "__TAURI_INTERNALS__" in window &&
@@ -60,7 +60,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const liveOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const artboardRef = useRef<HTMLDivElement>(null);
 
@@ -230,11 +229,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     canvas.width = doc.width;
     canvas.height = doc.height;
 
-    if (liveOverlayCanvasRef.current) {
-      liveOverlayCanvasRef.current.width = doc.width;
-      liveOverlayCanvasRef.current.height = doc.height;
-    }
-
     globalDrawingEngine.mountToCanvas(canvas);
 
     const ctx = canvas.getContext("2d");
@@ -251,75 +245,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       globalDrawingEngine.unmount();
     };
   }, [doc.id, doc.width, doc.height, doc.backgroundColor]);
-
-  const clearLiveOverlay = useCallback(() => {
-    const canvas = liveOverlayCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-  }, []);
-
-  const updateLiveOverlay = useCallback(
-    (currentPoint: StrokePoint) => {
-      if (isMacNativeOverlay) return;
-      const overlayCanvas = liveOverlayCanvasRef.current;
-      if (!overlayCanvas) return;
-      const ctx = overlayCanvas.getContext("2d");
-      if (!ctx) return;
-
-      ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
-
-      if (!isDrawingRef.current) return;
-
-      const smoothedTip = globalDrawingEngine.getSmoothedTip?.();
-      if (!smoothedTip) return;
-
-      const [tipX, tipY] = smoothedTip;
-      const curX = currentPoint.canvasX;
-      const curY = currentPoint.canvasY;
-
-      const dx = curX - tipX;
-      const dy = curY - tipY;
-      if (dx * dx + dy * dy < 0.25) return;
-
-      if (activeTool === "eraser") return;
-
-      // 1. Draw live connecting ink segment from last committed tip directly to current pen nib
-      ctx.save();
-      const baseDiameter = globalDrawingEngine.getBrushSize ? globalDrawingEngine.getBrushSize() : 24;
-      const sizeDyn = globalDrawingEngine.getSizeDynamicsEnabled ? globalDrawingEngine.getSizeDynamicsEnabled() : true;
-      const pressure = typeof currentPoint.pressure === "number" ? Math.max(0.05, currentPoint.pressure) : 1.0;
-      const effectiveWidth = sizeDyn ? Math.max(1, baseDiameter * pressure) : baseDiameter;
-
-      const rgb = hexToRgb(activeColor) ?? [24, 24, 27];
-
-      ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${brushOpacity})`;
-      ctx.lineWidth = effectiveWidth;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(curX, curY);
-      ctx.stroke();
-      ctx.restore();
-
-      // 2. If Pull String is enabled, render a subtle indicator dot at the smoothed anchor tip
-      const pullConfig = globalDrawingEngine.getPullStringConfig?.();
-      const isPullEnabled = pullConfig?.enabled && pullConfig.maxStringLength > 0;
-      if (isPullEnabled) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(tipX, tipY, 3, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(59, 130, 246, 0.85)";
-        ctx.fill();
-        ctx.restore();
-      }
-    },
-    [isMacNativeOverlay, activeColor, brushOpacity, activeTool]
-  );
 
   // Synchronize foreground color strictly on activeColor change
   useEffect(() => {
@@ -608,8 +533,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         drawingPointerIdRef.current = null;
         drawingPointerTypeRef.current = null;
         lastStrokePointRef.current = null;
-        globalDrawingEngine.endStroke();
-        clearLiveOverlay();
       }
       if (isPanningRef.current) {
         isPanningRef.current = false;
@@ -684,8 +607,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     const effectiveTransform = getEffectiveTransform();
     const strokePoint = normalizePointerEvent(e.nativeEvent, effectiveTransform);
     lastStrokePointRef.current = strokePoint;
-    clearLiveOverlay();
-    globalDrawingEngine.beginStroke(strokePoint);
     globalBrushTelemetryStore.recordWebEvent(e.nativeEvent, strokePoint, true);
   };
 
@@ -778,27 +699,8 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       globalBrushTelemetryStore.recordWebEvent(e.nativeEvent, points[points.length - 1], true);
     }
 
-    if (globalDrawingEngine.extendStrokeBatch) {
-      globalDrawingEngine.extendStrokeBatch(points);
-      if (points.length > 0) {
-        lastStrokePointRef.current = points[points.length - 1];
-        updateLiveOverlay(lastStrokePointRef.current);
-      }
-    } else {
-      for (const point of points) {
-        if (lastStrokePointRef.current) {
-          const deltaX = point.canvasX - lastStrokePointRef.current.canvasX;
-          const deltaY = point.canvasY - lastStrokePointRef.current.canvasY;
-          if (deltaX * deltaX + deltaY * deltaY < 0.25) {
-            continue;
-          }
-        }
-        globalDrawingEngine.extendStroke(point);
-        lastStrokePointRef.current = point;
-      }
-      if (lastStrokePointRef.current) {
-        updateLiveOverlay(lastStrokePointRef.current);
-      }
+    if (points.length > 0) {
+      lastStrokePointRef.current = points[points.length - 1];
     }
   };
 
@@ -866,8 +768,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       drawingPointerIdRef.current = null;
       drawingPointerTypeRef.current = null;
       lastStrokePointRef.current = null;
-      globalDrawingEngine.endStroke();
-      clearLiveOverlay();
       try {
         if (canvasRef.current?.hasPointerCapture(e.pointerId)) {
           canvasRef.current.releasePointerCapture(e.pointerId);
@@ -993,19 +893,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
             }}
           />
 
-          {/* Live Tip Connection & Stabilizer Reticle Overlay (Web / Non-macOS) */}
-          {!isMacNativeOverlay && (
-            <canvas
-              ref={liveOverlayCanvasRef}
-              width={doc.width}
-              height={doc.height}
-              className="absolute inset-0 pointer-events-none select-none z-10"
-              style={{
-                width: doc.width,
-                height: doc.height,
-              }}
-            />
-          )}
         </div>
       </div>
 
