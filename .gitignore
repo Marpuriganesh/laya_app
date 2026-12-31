@@ -28,3 +28,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Third-party brushes for local testing only; do not commit
+test-brushes/

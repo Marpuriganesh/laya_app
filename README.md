@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="./src-tauri/icons/icon.png" alt="Laya App Icon" width="128" height="128" style="border-radius: 28px;" />
+<img src="./rust/app/icons/icon.png" alt="Laya App Icon" width="128" height="128" style="border-radius: 28px;" />
 
-# Laya (लय) <img src="./public/favicon.svg" alt="Laya" width="34" height="34" valign="middle" /> 
+# Laya (लय) <img src="./ui/public/favicon.svg" alt="Laya" width="34" height="34" valign="middle" /> 
 
 **A high-performance, local-first digital painting engine built in Rust, WebAssembly, and modern web technologies.**
 
@@ -49,11 +49,11 @@ Laya combines:
 
 ## 🏗️ Dual-Runtime Architecture
 
-A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`crates/sketch_core`**.
+A core architectural mandate of Laya is **one single canonical drawing engine** written in pure Rust: **`rust/engine/core`**.
 
 ```
                            ┌───────────────────────────┐
-                           │    crates/sketch_core     │
+                           │    rust/engine/core    │
                            │   (Single Canonical Core) │
                            └─────────────┬─────────────┘
                                          │
@@ -67,7 +67,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
     └───────────────────────────────┘         └───────────────────────────────┘
 ```
 
-1. **Single Canonical Core Engine (`crates/sketch_core`)**:
+1. **Single Canonical Core Engine (`rust/engine/core`)**:
    All dab stamping, blend modes, texture modulation, brush dynamics, and stroke trajectory math live in Rust. There is no duplicate JavaScript drawing implementation.
 2. **Native Desktop Overlay (macOS AppKit via Tauri v2)**:
    Draws directly into the Rust framebuffer using a high-frequency native local `NSEvent` monitor and native AppKit view (`drawRect:`), completely bypassing browser event loop latency for true 120Hz/240Hz Apple Pencil / stylus response.
@@ -116,16 +116,26 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 ## 📁 Repository Structure
 
 ```
-├── crates/
-│   ├── sketch_core/        # Pure Rust drawing engine (dabs, dynamics, trajectory, composition)
-│   └── sketch_native/      # Standalone native AppKit test harness
-├── src/
+├── rust/                   # Rust crates (workspace members are listed in the root Cargo.toml)
+│   ├── app/                # Tauri v2 desktop host, native AppKit overlay (src/macos/), and IPC bridge
+│   └── engine/
+│       ├── core/           # sketch_core: pure Rust drawing engine (dabs, dynamics, trajectory, composition)
+│       ├── lab/            # brush_lab: CLI brush test tool
+│       └── playground/     # sketch_native: standalone native AppKit POC for brush testing
+├── ui/                     # Frontend: React 19 + Vite (pnpm workspace package; run pnpm commands from the repo root)
+│   ├── package.json        # Node scripts and dependencies (single package, no pnpm workspaces)
+│   ├── pnpm-lock.yaml, vite.config.ts, tsconfig*.json, eslint.config.js, components.json, index.html
+│   ├── public/             # Static assets served by Vite
+│   ├── scripts/            # figcraft-lucide.mjs: Lucide icon asset generator
 │   ├── engine/             # Headless engine contracts, color science, math, and Wasm bridge
 │   ├── input/              # Pointer, stylus, Apple Pencil, and gesture normalization
 │   ├── types/              # Stable POD data types and subsystem interface contracts
-│   └── ui/                 # React 19 UI shell, floating panels, sliders, and color wheels
-├── src-tauri/              # Tauri v2 desktop host, native AppKit overlay, and IPC bridge
-└── package.json            # Node workspace scripts and dependencies
+│   └── ui/                 # React UI shell, floating panels, sliders, and color wheels
+├── resources/              # Brushes, patterns, and presets bundled into the app
+├── docs/                   # TRACKING.md roadmap, status, plans, and the phase 1 spec
+│   └── designs/            # Design source files
+├── Cargo.toml              # Rust workspace root
+└── LICENSE, README.md, AGENTS.md
 ```
 
 ---
@@ -133,7 +143,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 ## 🛠️ Prerequisites & Setup
 
 ### Prerequisites
-- **Node.js**: `v20.x` or later (with `npm` or `pnpm`)
+- **Node.js**: `v20.x` or later (with `pnpm`)
 - **Rust**: Latest stable Rust toolchain (2024 edition)
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -152,25 +162,25 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
    cd sketch_app
    ```
 
-2. **Install frontend dependencies**:
+2. **Install dependencies** (all `pnpm` commands below run from the repo root; `pnpm-workspace.yaml` links the `ui/` package):
    ```bash
-   npm install
+   pnpm install --frozen-lockfile
    ```
 
 3. **Compile the Rust core to WebAssembly**:
    ```bash
-   npm run build:wasm
+   pnpm build:wasm
    ```
 
 4. **Launch the Web Development Server**:
    ```bash
-   npm run dev
+   pnpm dev
    ```
    Open [http://localhost:5173](http://localhost:5173) in your browser.
 
 5. **Launch the Native Desktop App (macOS via Tauri)**:
    ```bash
-   npm run tauri dev
+   pnpm tauri dev
    ```
 
 ---
@@ -181,10 +191,10 @@ The project enforces strict headless unit test coverage for all mathematical for
 
 ```bash
 # Run all TypeScript & engine unit tests (Vitest)
-npm test
+pnpm test
 
 # Run Rust core drawing engine tests
-cargo test --manifest-path crates/sketch_core/Cargo.toml
+cargo test --manifest-path rust/engine/core/Cargo.toml
 
 # Check Cargo workspace compilation
 cargo check --manifest-path Cargo.toml
@@ -197,8 +207,8 @@ cargo check --manifest-path Cargo.toml
 We welcome early contributors, artists, and testers! Whether you want to improve brush dynamics, add new color algorithms, enhance native Cocoa bridges, or report usability issues:
 
 1. Check existing issues or open a discussion describing your idea.
-2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `crates/sketch_core`).
-3. Ensure all automated tests pass (`npm test` and `cargo test`) before opening a pull request.
+2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `rust/engine/core`).
+3. Ensure all automated tests pass (`pnpm test` from the repo root and `cargo test`) before opening a pull request.
 
 ---
 

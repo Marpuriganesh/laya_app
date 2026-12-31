@@ -1,0 +1,676 @@
+#import <Cocoa/Cocoa.h>
+#import "native_overlay.h"
+
+#define MAX_UI_BLOCKING_RECTS 256
+
+static BOOL g_modal_open = NO;
+static BOOL g_pan_active = NO;
+static float g_last_pressure = 0.0f;
+static float g_last_tilt_x = 0.0f;
+static float g_last_tilt_y = 0.0f;
+static float g_cursor_x = -100.0f;
+static float g_cursor_y = -100.0f;
+static BOOL g_is_drawing = NO;
+
+static NSRect g_artboard_rect = { { 0, 0 }, { 0, 0 } };
+static NSRect g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS];
+static uint32_t g_ui_blocking_count = 0;
+static BOOL g_is_dark_theme = YES;
+
+
+@interface NativeBackgroundWorkspaceView : NSView
+- (void)handleMouseDown:(NSEvent *)event;
+- (void)handleMouseDragged:(NSEvent *)event;
+- (void)handleMouseUp:(NSEvent *)event;
+@end
+
+static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
+
+static BOOL is_point_in_ui(NSPoint loc, float winH) {
+    // 1. Built-in Fixed UI Regions:
+    // Top Navigation Bar: top 48px
+    if (loc.y >= (winH - 48.0f)) {
+        return YES;
+    }
+    // Left Sidebar Rail: left 56px (below the top nav bar)
+    if (loc.x <= 56.0f && loc.y < (winH - 48.0f)) {
+        return YES;
+    }
+    // Floating Zoom Controls Pill: [x: 56..200, y: (winH - 100)..(winH - 48)]
+    // Built-in guard ensures zoom pill is 100% immune to being captured by the artboard
+    if (loc.x >= 56.0f && loc.x <= 200.0f && loc.y >= (winH - 100.0f) && loc.y <= (winH - 48.0f)) {
+        return YES;
+    }
+
+    // 2. Dynamic UI Rectangles registered by React (popovers, modals, zoom pill):
+    for (uint32_t i = 0; i < g_ui_blocking_count; i++) {
+        if (NSPointInRect(loc, g_ui_blocking_rects[i])) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void release_owned_canvas_pixels(void *info, const void *data, size_t size) {
+    (void)info;
+    (void)size;
+    free((void *)data);
+}
+
+static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
+    return value < low ? low : (value > high ? high : value);
+}
+
+@implementation NativeBackgroundWorkspaceView
+
+// Draws only the canvas pixels under `dirtyRect` (window coords). Copies that canvas rect out of Rust while the
+// session lock is held, so the CGImage owns its bytes and never points into Rust memory that might be replaced.
+- (void)drawCanvasPixelsInDirtyRect:(NSRect)dirtyRect paperPath:(NSBezierPath *)paperPath context:(CGContextRef)ctx {
+    NSRect visible = NSIntersectionRect(dirtyRect, g_artboard_rect);
+    if (visible.size.width <= 0 || visible.size.height <= 0) return;
+
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+    if (bufW <= 0 || bufH <= 0) return;
+
+    // Window rect -> canvas pixel rect. Padded by one pixel so neighbouring invalidations overlap without seams.
+    NSPoint c0 = [self canvasPointFromWindowPoint:NSMakePoint(NSMinX(visible), NSMinY(visible))];
+    NSPoint c1 = [self canvasPointFromWindowPoint:NSMakePoint(NSMaxX(visible), NSMaxY(visible))];
+    int32_t x0 = clamp_canvas_index((int32_t)floorf(fminf(c0.x, c1.x)) - 1, 0, bufW);
+    int32_t y0 = clamp_canvas_index((int32_t)floorf(fminf(c0.y, c1.y)) - 1, 0, bufH);
+    int32_t x1 = clamp_canvas_index((int32_t)ceilf(fmaxf(c0.x, c1.x)) + 1, 0, bufW);
+    int32_t y1 = clamp_canvas_index((int32_t)ceilf(fmaxf(c0.y, c1.y)) + 1, 0, bufH);
+    if (x1 <= x0 || y1 <= y0) return;
+
+    int32_t w = x1 - x0;
+    int32_t h = y1 - y0;
+    size_t byteCount = (size_t)w * (size_t)h * 4;
+    uint8_t *pixels = malloc(byteCount);
+    if (!pixels) return;
+    if (!rust_overlay_copy_display_rect(x0, y0, w, h, pixels, byteCount)) {
+        free(pixels);
+        return;
+    }
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount, release_owned_canvas_pixels);
+    CGImageRef image = CGImageCreate(w, h, 8, 32, (size_t)w * 4, colorSpace,
+                                     kCGImageAlphaLast | kCGBitmapByteOrder32Big, provider, NULL, NO,
+                                     kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(colorSpace);
+    if (!image) return;
+
+    // Canvas rect -> window rect. Canvas row 0 is the artboard top, so the image's first row lands on the top edge.
+    NSPoint w0 = [self windowPointFromCanvasPoint:NSMakePoint(x0, y0)];
+    NSPoint w1 = [self windowPointFromCanvasPoint:NSMakePoint(x1, y1)];
+    NSRect destRect = NSMakeRect(fminf(w0.x, w1.x), fminf(w0.y, w1.y), fabs((double)(w1.x - w0.x)), fabs((double)(w1.y - w0.y)));
+
+    CGContextSaveGState(ctx);
+    [paperPath addClip]; // Clip strokes to artboard paper boundary
+    // Zoomed-out pages average many canvas pixels into each screen pixel; high interpolation keeps that smooth.
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, destRect, image);
+    CGContextRestoreGState(ctx);
+    CGImageRelease(image);
+}
+
+- (BOOL)isFlipped {
+    return NO;
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    // Return nil so AppKit naturally routes mouse clicks to WKWebView on top.
+    // The NSEvent local monitor intercepts drawing strokes before hit-testing.
+    return nil;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        [self setWantsLayer:YES];
+        // Native rounded corners (12px / 0.75rem matching Tailwind rounded-xl)
+        self.layer.cornerRadius = 12.0f;
+        self.layer.masksToBounds = YES;
+        self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+
+        NSTrackingAreaOptions options = (NSTrackingActiveAlways | NSTrackingMouseMoved | NSTrackingInVisibleRect);
+        NSTrackingArea *trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:options owner:self userInfo:nil];
+        [self addTrackingArea:trackingArea];
+    }
+    return self;
+}
+
+- (NSPoint)canvasPointFromWindowPoint:(NSPoint)windowLocation {
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+
+    float scaleX = (g_artboard_rect.size.width > 0 && bufW > 0) ? ((float)bufW / g_artboard_rect.size.width) : 1.0f;
+    float scaleY = (g_artboard_rect.size.height > 0 && bufH > 0) ? ((float)bufH / g_artboard_rect.size.height) : 1.0f;
+
+    // Convert from window coordinates to artboard coordinates:
+    float localX = windowLocation.x - g_artboard_rect.origin.x;
+    float localY = windowLocation.y - g_artboard_rect.origin.y;
+
+    // Cocoa Y=0 is at bottom; Rust canvas Y=0 is at top. Invert Y inside the artboard:
+    float invY = g_artboard_rect.size.height - localY;
+
+    float x = localX * scaleX;
+    float y = invY * scaleY;
+
+    return NSMakePoint(x, y);
+}
+
+- (NSPoint)windowPointFromCanvasPoint:(NSPoint)canvasPoint {
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+
+    float scaleX = (g_artboard_rect.size.width > 0 && bufW > 0) ? ((float)bufW / g_artboard_rect.size.width) : 1.0f;
+    float scaleY = (g_artboard_rect.size.height > 0 && bufH > 0) ? ((float)bufH / g_artboard_rect.size.height) : 1.0f;
+
+    float localX = canvasPoint.x / scaleX;
+    float invY = canvasPoint.y / scaleY;
+    float localY = g_artboard_rect.size.height - invY;
+
+    float winX = g_artboard_rect.origin.x + localX;
+    float winY = g_artboard_rect.origin.y + localY;
+
+    return NSMakePoint(winX, winY);
+}
+
+- (NSRect)windowRectFromCanvasRectX:(int32_t)cx y:(int32_t)cy w:(int32_t)cw h:(int32_t)ch {
+    NSPoint p0 = [self windowPointFromCanvasPoint:NSMakePoint(cx, cy)];
+    NSPoint p1 = [self windowPointFromCanvasPoint:NSMakePoint(cx + cw, cy + ch)];
+    float minX = fminf(p0.x, p1.x);
+    float maxX = fmaxf(p0.x, p1.x);
+    float minY = fminf(p0.y, p1.y);
+    float maxY = fmaxf(p0.y, p1.y);
+    float pad = fmaxf(rust_overlay_get_diameter() * 2.5f, 48.0f);
+    return NSMakeRect(minX - pad, minY - pad, (maxX - minX) + pad * 2.0f, (maxY - minY) + pad * 2.0f);
+}
+
+- (void)handleMouseDown:(NSEvent *)event {
+    NSPoint loc = [event locationInWindow];
+    g_cursor_x = (float)loc.x;
+    g_cursor_y = (float)loc.y;
+
+    NSPoint cp = [self canvasPointFromWindowPoint:loc];
+    BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
+
+    float pressure = (float)[event pressure];
+    // Krita: input without a tablet is full pressure, whatever the trackpad reports (force click).
+    if (!isTablet) {
+        pressure = 1.0f;
+    }
+    rust_record_pen_event(0, (float)loc.x, (float)loc.y, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
+
+    g_last_pressure = pressure;
+    g_is_drawing = YES;
+
+    NSPoint tilt = [event tilt];
+    float tiltX = (float)tilt.x;
+    float tiltY = (float)tilt.y;
+    g_last_tilt_x = tiltX;
+    g_last_tilt_y = tiltY;
+
+    int32_t dx = 0, dy = 0, dw = 0, dh = 0;
+    bool hasDirty = rust_overlay_begin_stroke_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
+    if (hasDirty && dw > 0 && dh > 0) {
+        [self setNeedsDisplayInRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
+    } else {
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)handleMouseDragged:(NSEvent *)event {
+    NSPoint loc = [event locationInWindow];
+    g_cursor_x = (float)loc.x;
+    g_cursor_y = (float)loc.y;
+
+    NSPoint cp = [self canvasPointFromWindowPoint:loc];
+    BOOL isTablet = ([event type] == NSEventTypeTabletPoint) || ([event subtype] == NSEventSubtypeTabletPoint);
+
+    float pressure = (float)[event pressure];
+    // Krita: input without a tablet is full pressure, whatever the trackpad reports (force click).
+    if (!isTablet) {
+        pressure = 1.0f;
+    }
+    rust_record_pen_event(1, (float)loc.x, (float)loc.y, (float)cp.x, (float)cp.y, pressure, (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
+
+    g_last_pressure = pressure;
+
+    NSPoint tilt = [event tilt];
+    float tiltX = (float)tilt.x;
+    float tiltY = (float)tilt.y;
+    g_last_tilt_x = tiltX;
+    g_last_tilt_y = tiltY;
+
+    int32_t dx = 0, dy = 0, dw = 0, dh = 0;
+    bool hasDirty = rust_overlay_paint_event_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
+    if (hasDirty && dw > 0 && dh > 0) {
+        [self setNeedsDisplayInRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
+    } else {
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)handleMouseUp:(NSEvent *)event {
+    NSPoint loc = [event locationInWindow];
+    NSPoint upPoint = [self canvasPointFromWindowPoint:loc];
+    rust_record_pen_event(2, (float)loc.x, (float)loc.y, (float)upPoint.x, (float)upPoint.y, (float)[event pressure], (float)[event tilt].x, (float)[event tilt].y, [event timestamp], (float)[self.window backingScaleFactor]);
+    g_cursor_x = (float)loc.x;
+    g_cursor_y = (float)loc.y;
+
+    if (g_is_drawing) {
+        g_is_drawing = NO;
+        int32_t ex = 0, ey = 0, ew = 0, eh = 0;
+        rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint loc = [event locationInWindow];
+    if (NSPointInRect(loc, g_artboard_rect)) {
+        float oldX = g_cursor_x;
+        float oldY = g_cursor_y;
+        g_cursor_x = (float)loc.x;
+        g_cursor_y = (float)loc.y;
+
+        float r = rust_overlay_get_diameter() * 0.5f + 4.0f;
+        NSRect oldRect = NSMakeRect(oldX - r, oldY - r, r * 2.0f, r * 2.0f);
+        NSRect newRect = NSMakeRect(g_cursor_x - r, g_cursor_y - r, r * 2.0f, r * 2.0f);
+        [self setNeedsDisplayInRect:NSUnionRect(oldRect, newRect)];
+    } else {
+        if (g_cursor_x >= 0 || g_cursor_y >= 0) {
+            float r = rust_overlay_get_diameter() * 0.5f + 4.0f;
+            NSRect oldRect = NSMakeRect(g_cursor_x - r, g_cursor_y - r, r * 2.0f, r * 2.0f);
+            g_cursor_x = -100.0f;
+            g_cursor_y = -100.0f;
+            [self setNeedsDisplayInRect:oldRect];
+        }
+    }
+}
+
+- (void)drawTailPreviewInPaperPath:(NSBezierPath *)paperPath context:(CGContextRef)ctx {
+    int32_t rectX = 0;
+    int32_t rectY = 0;
+    int32_t rectW = 0;
+    int32_t rectH = 0;
+    const uint8_t *tailPixels = rust_overlay_get_tail_preview(&rectX, &rectY, &rectW, &rectH);
+    int32_t bufW = 0;
+    int32_t bufH = 0;
+    rust_overlay_get_pixels(&bufW, &bufH);
+    if (!tailPixels || rectW <= 0 || rectH <= 0 || bufW <= 0 || bufH <= 0) {
+        return;
+    }
+
+    // Map the canvas rect to artboard space. The view is not flipped, and canvas row 0 is the artboard top edge.
+    float scaleX = g_artboard_rect.size.width / (float)bufW;
+    float scaleY = g_artboard_rect.size.height / (float)bufH;
+    NSRect tailRect = NSMakeRect(g_artboard_rect.origin.x + rectX * scaleX,
+                                 g_artboard_rect.origin.y + g_artboard_rect.size.height - (rectY + rectH) * scaleY,
+                                 rectW * scaleX,
+                                 rectH * scaleY);
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, tailPixels, (size_t)rectW * rectH * 4, NULL);
+    CGImageRef tailImage = CGImageCreate(rectW, rectH, 8, 32, rectW * 4, colorSpace,
+                                         kCGImageAlphaLast | kCGBitmapByteOrder32Big,
+                                         provider, NULL, NO, kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(colorSpace);
+    if (tailImage) {
+        CGContextSaveGState(ctx);
+        [paperPath addClip]; // Keep the preview inside the artboard, like the canvas image
+        CGContextDrawImage(ctx, tailRect, tailImage);
+        CGContextRestoreGState(ctx);
+        CGImageRelease(tailImage);
+    }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    if (!ctx) return;
+
+    // 1. Draw Native Workspace Backdrop with theme awareness (clipped to dirty rect)
+    if (g_is_dark_theme) {
+        // Dark theme workbench (#18181b / zinc-900)
+        [[NSColor colorWithCalibratedRed:24.0f/255.0f green:24.0f/255.0f blue:27.0f/255.0f alpha:1.0f] setFill];
+    } else {
+        // Light theme workbench (#e4e4e7 / zinc-200 for clean contrast against white paper)
+        [[NSColor colorWithCalibratedRed:228.0f/255.0f green:228.0f/255.0f blue:231.0f/255.0f alpha:1.0f] setFill];
+    }
+    NSRectFill(dirtyRect);
+
+    if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) {
+        return;
+    }
+
+    NSBezierPath *paperPath = [NSBezierPath bezierPathWithRoundedRect:g_artboard_rect xRadius:2.0f yRadius:2.0f];
+    int32_t bufferWidth = 0;
+    int32_t bufferHeight = 0;
+    rust_overlay_get_pixels(&bufferWidth, &bufferHeight);
+
+    // Only draw artboard and canvas if dirtyRect intersects the artboard
+    if (NSIntersectsRect(dirtyRect, g_artboard_rect)) {
+        // 2. Draw Artboard Paper Drop Shadow & Surface
+        CGContextSaveGState(ctx);
+        CGColorRef shadowColor = g_is_dark_theme
+            ? CGColorCreateGenericRGB(0.0, 0.0, 0.0, 0.40)
+            : CGColorCreateGenericRGB(0.0, 0.0, 0.0, 0.18);
+        CGContextSetShadowWithColor(ctx, CGSizeMake(0, -4), 14.0f, shadowColor);
+        CGColorRelease(shadowColor);
+
+        // Clean white paper background
+        [[NSColor whiteColor] setFill];
+        [paperPath fill];
+        CGContextRestoreGState(ctx); // Clear shadow state
+
+        // Artboard subtle border
+        if (g_is_dark_theme) {
+            [[NSColor colorWithCalibratedWhite:0.3f alpha:0.4f] setStroke];
+        } else {
+            [[NSColor colorWithCalibratedWhite:0.75f alpha:0.8f] setStroke];
+        }
+        [paperPath setLineWidth:1.0f];
+        [paperPath stroke];
+
+        // 3. Draw the invalidated part of the Rust canvas onto the artboard paper.
+        [self drawCanvasPixelsInDirtyRect:dirtyRect paperPath:paperPath context:ctx];
+    }
+
+    // 3.5. Release-tail preview: Rust composites what releasing the pen now would commit, so the
+    // tail to the cursor keeps the brush's tip shape, flow, texture and erase mode.
+    if (g_is_drawing && g_cursor_x >= 0 && g_cursor_y >= 0) {
+        [self drawTailPreviewInPaperPath:paperPath context:ctx];
+    }
+
+    // 4. Draw Live Brush Reticle under the pen nib
+    if (g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(NSMakePoint(g_cursor_x, g_cursor_y), g_artboard_rect)) {
+        float diameter = rust_overlay_get_diameter();
+        bool sizeDyn = rust_overlay_get_size_dynamics();
+        float scaleX = (bufferWidth > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufferWidth) : 1.0f;
+        float effectiveRadius = (diameter * 0.5f) * scaleX;
+        if (sizeDyn && g_last_pressure > 0.001f) {
+            effectiveRadius *= fmaxf(0.08f, g_last_pressure);
+        }
+        effectiveRadius = fmaxf(effectiveRadius, 2.0f);
+
+        NSRect ringRect = NSMakeRect(g_cursor_x - effectiveRadius,
+                                     g_cursor_y - effectiveRadius,
+                                     effectiveRadius * 2.0f,
+                                     effectiveRadius * 2.0f);
+        NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:ringRect];
+        [[NSColor colorWithCalibratedWhite:0.2f alpha:0.4f] setStroke];
+        [ring setLineWidth:2.0f];
+        [ring stroke];
+
+        [[NSColor colorWithCalibratedWhite:1.0f alpha:0.9f] setStroke];
+        [ring setLineWidth:1.0f];
+        [ring stroke];
+    }
+}
+
+@end
+
+void set_native_overlay_modal_open(bool is_open) {
+    g_modal_open = is_open;
+}
+
+void set_native_overlay_pan_active(bool is_panning) {
+    g_pan_active = is_panning;
+}
+
+void trigger_native_overlay_repaint(void) {
+    if (g_active_workspace_view) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [g_active_workspace_view setNeedsDisplay:YES];
+        });
+    }
+}
+
+void update_canvas_artboard_rect(float x, float y, float width, float height) {
+    if (!g_active_workspace_view) return;
+    void (^applyBlock)(void) = ^{
+        NSWindow *window = [g_active_workspace_view window];
+        if (!window) return;
+        float winH = (float)window.contentView.bounds.size.height;
+        // Invert Y for Cocoa window coordinates (0 is bottom-left):
+        g_artboard_rect = NSMakeRect(x, winH - y - height, width, height);
+        [g_active_workspace_view setNeedsDisplay:YES];
+    };
+
+    if ([NSThread isMainThread]) {
+        applyBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), applyBlock);
+    }
+}
+
+void set_ui_blocking_rects(const float *rects, uint32_t count) {
+    if (!g_active_workspace_view) return;
+    uint32_t safeCount = (count < MAX_UI_BLOCKING_RECTS) ? count : MAX_UI_BLOCKING_RECTS;
+
+    if (safeCount == 0 || !rects) {
+        void (^clearBlock)(void) = ^{
+            g_ui_blocking_count = 0;
+        };
+        if ([NSThread isMainThread]) {
+            clearBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), clearBlock);
+        }
+        return;
+    }
+
+    // Retain rect data in NSData so we do not read from a dropped Rust buffer
+    NSData *data = [NSData dataWithBytes:rects length:(safeCount * 4 * sizeof(float))];
+    void (^applyBlock)(void) = ^{
+        NSWindow *window = [g_active_workspace_view window];
+        if (!window) return;
+        float winH = (float)window.contentView.bounds.size.height;
+
+        const float *r = (const float *)[data bytes];
+        g_ui_blocking_count = safeCount;
+        for (uint32_t i = 0; i < safeCount; i++) {
+            float rx = r[i * 4 + 0];
+            float ry = r[i * 4 + 1];
+            float rw = r[i * 4 + 2];
+            float rh = r[i * 4 + 3];
+            // Convert Web top-left coords to Cocoa bottom-left coords:
+            g_ui_blocking_rects[i] = NSMakeRect(rx, winH - ry - rh, rw, rh);
+        }
+    };
+
+    if ([NSThread isMainThread]) {
+        applyBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), applyBlock);
+    }
+}
+
+void set_workspace_theme(bool is_dark) {
+    g_is_dark_theme = is_dark;
+    if (g_active_workspace_view) {
+        void (^applyBlock)(void) = ^{
+            [g_active_workspace_view setNeedsDisplay:YES];
+        };
+        if ([NSThread isMainThread]) {
+            applyBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), applyBlock);
+        }
+    }
+}
+
+void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr) {
+    if (!ns_window_ptr || !ns_view_ptr) return;
+
+    @autoreleasepool {
+        @try {
+            NSWindow *window = (__bridge NSWindow *)ns_window_ptr;
+            NSView *webView = (__bridge NSView *)ns_view_ptr;
+            NSView *contentView = [window contentView];
+            if (!contentView) return;
+
+            // Detect initial macOS system appearance so theme matches before React mounts
+            @try {
+                NSAppearance *appearance = [window effectiveAppearance] ?: [NSApp effectiveAppearance];
+                NSAppearanceName matched = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+                g_is_dark_theme = ![matched isEqualToString:NSAppearanceNameAqua];
+            } @catch (id ex) {}
+
+            // Ensure window supports smooth transparency & rounded corners
+            [window setOpaque:NO];
+            [window setBackgroundColor:[NSColor clearColor]];
+            [contentView setWantsLayer:YES];
+            contentView.layer.cornerRadius = 12.0f;
+            contentView.layer.masksToBounds = YES;
+
+            // Initialize Native Background View to fill the ENTIRE window
+            NativeBackgroundWorkspaceView *workspaceView = [[NativeBackgroundWorkspaceView alloc] initWithFrame:contentView.bounds];
+
+            // Safely place native workspace view BEHIND the transparent WKWebView
+            [contentView addSubview:workspaceView positioned:NSWindowBelow relativeTo:nil];
+            g_active_workspace_view = workspaceView;
+
+            // Ensure WKWebView transparent background so native canvas & backdrop show through
+            @try {
+                if ([webView respondsToSelector:@selector(setValue:forKey:)]) {
+                    [webView setValue:@NO forKey:@"drawsBackground"];
+                }
+                if ([webView respondsToSelector:@selector(setUnderPageBackgroundColor:)]) {
+                    [(id)webView performSelector:@selector(setUnderPageBackgroundColor:) withObject:[NSColor clearColor]];
+                }
+            } @catch (id ex) {}
+
+            // Immediate initial repaint to paint workspace theme backdrop right on launch
+            [workspaceView setNeedsDisplay:YES];
+            [contentView setNeedsDisplay:YES];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (g_active_workspace_view) {
+                    [g_active_workspace_view setNeedsDisplay:YES];
+                }
+            });
+
+            rust_overlay_init(1000, 1000);
+
+            // Disable AppKit mouse coalescing so the native drawing engine receives
+            // every single raw high-frequency hardware sample (120Hz-240Hz stylus/tablet points)
+            // without macOS dropping or compressing intermediate samples.
+            [NSEvent setMouseCoalescingEnabled:NO];
+
+            // First-class Apple AppKit Local Event Monitor
+            [NSEvent addLocalMonitorForEventsMatchingMask:
+                (NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskMouseMoved | NSEventMaskTabletPoint)
+                handler:^NSEvent *(NSEvent *event) {
+                    @try {
+                        if (!g_active_workspace_view) {
+                            return event;
+                        }
+
+                        NSWindow *mainCanvasWin = [g_active_workspace_view window];
+                        // If event occurred in another window (e.g. detached secondary panel window),
+                        // never intercept as canvas drawing: always pass through to WebKit!
+                        if (!mainCanvasWin || [event window] != mainCanvasWin) {
+                            return event;
+                        }
+
+                        NSPoint loc = [event locationInWindow];
+                        float winH = (float)mainCanvasWin.contentView.bounds.size.height;
+
+                        // Hover tracking for brush reticle
+                        if ([event type] == NSEventTypeMouseMoved || (!g_is_drawing && [event type] == NSEventTypeTabletPoint)) {
+                            if (NSPointInRect(loc, g_artboard_rect)) {
+                                g_cursor_x = (float)loc.x;
+                                g_cursor_y = (float)loc.y;
+                                [g_active_workspace_view setNeedsDisplay:YES];
+                            } else if (g_cursor_x >= 0) {
+                                g_cursor_x = -100.0f;
+                                g_cursor_y = -100.0f;
+                                [g_active_workspace_view setNeedsDisplay:YES];
+                            }
+                            return event; // Always pass hover to React UI
+                        }
+
+                        // Active Drawing: If already drawing a stroke, drag/tablet movement and up must continue/end the stroke
+                        if (g_is_drawing) {
+                            if ([event type] == NSEventTypeLeftMouseDragged || [event type] == NSEventTypeTabletPoint) {
+                                [g_active_workspace_view handleMouseDragged:event];
+                                return nil;
+                            } else if ([event type] == NSEventTypeLeftMouseUp) {
+                                [g_active_workspace_view handleMouseUp:event];
+                                return nil;
+                            }
+                        }
+
+                        // 1. If point is on React UI (top bar, sidebar rail, popover, modal, zoom pill):
+                        // Pass event directly through to WKWebView!
+                        if (is_point_in_ui(loc, winH)) {
+                            return event;
+                        }
+
+                        // 2. If a modal is open or workspace pan is active:
+                        // Pass event through to React!
+                        if (g_modal_open || g_pan_active) {
+                            return event;
+                        }
+
+                        // 3. If point is OUTSIDE the artboard paper:
+                        // Pass event through to React for canvas panning and shortcuts!
+                        if (!NSPointInRect(loc, g_artboard_rect)) {
+                            return event;
+                        }
+
+                        // 4. Point is directly ON THE ARTBOARD (and no UI blocking):
+                        // Draw via Native Rust Brush Engine with zero latency!
+                        if ([event type] == NSEventTypeLeftMouseDown) {
+                            [g_active_workspace_view handleMouseDown:event];
+                            return nil;
+                        }
+                    } @catch (id ex) {
+                        NSLog(@"[NativeOverlay] Monitor Exception: %@", ex);
+                    }
+                    return event;
+                }
+            ];
+
+            NSLog(@"[NativeOverlay] Native Background Workspace View initialized successfully!");
+        } @catch (NSException *exception) {
+            NSLog(@"[NativeOverlay] Setup Exception: %@", exception);
+        }
+    }
+}
+
+void set_native_app_dock_icon(const uint8_t *bytes, uint32_t length) {
+    // If running as a bundled macOS application (.app), do NOT override the dock icon!
+    // macOS LaunchServices natively renders icon.icns, which enables macOS 15 Sequoia
+    // system icon styles (Clear / Liquid Glass, Tinted, and Default).
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    if ([bundlePath hasSuffix:@".app"]) {
+        return;
+    }
+
+    // Only apply programmatic icon when running as an unbundled binary (e.g. `tauri dev`)
+    if (bytes != NULL && length > 0) {
+        @try {
+            NSData *data = [NSData dataWithBytes:bytes length:length];
+            NSImage *image = [[NSImage alloc] initWithData:data];
+            if (image != nil) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [NSApp setApplicationIconImage:image];
+                });
+            }
+        } @catch (NSException *ex) {
+            NSLog(@"[NativeOverlay] set_native_app_dock_icon Exception: %@", ex);
+        }
+    }
+}
