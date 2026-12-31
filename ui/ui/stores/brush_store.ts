@@ -146,7 +146,7 @@ function readBackStabilizers(): Pick<BrushSubsystemState, "movingAverageConfig" 
 }
 
 export const useBrushStore = create<BrushSubsystemState>((set, get) => ({
-  activePresetId: "default-studio-pen",
+  activePresetId: "studio_pen.kpp",
   brushSize: 32,
   brushOpacity: 1.0,
   brushBlendMode: "normal",

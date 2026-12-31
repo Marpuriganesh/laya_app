@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDefaultStudioPenPreset } from "@/engine/drawing_app_engine";
+
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import {
   buildOpeningDraft,
@@ -10,6 +10,7 @@ import { applyStudioDraft } from "@/ui/stores/studio_draft_apply";
 import type { BrushPreset } from "@/types/brush";
 import { DEFAULT_STROKE_SMOOTHING_CONFIG } from "@/types/brush";
 import { useBrushStore } from "@/ui/stores/brush_store";
+import { shippedPresetFixture } from "@/engine/brush/__fixtures__/shipped_presets";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -26,7 +27,7 @@ function callsTo(command: string): Array<Record<string, unknown>> {
 }
 
 function diskPreset(presetId: string): BrushPreset {
-  return { ...createDefaultStudioPenPreset(), presetId, displayName: presetId };
+  return { ...shippedPresetFixture("studio_pen.kpp"), presetId, displayName: presetId };
 }
 
 beforeAll(() => {
@@ -112,7 +113,7 @@ describe("picking a brush keeps the user's stabilizer", () => {
     globalDrawingEngine.setMovingAverageConfig({ enabled: true, windowMs: 333, velocityMultiplier: 1.5 });
 
     globalDrawingEngine.setActiveBrush({
-      ...createDefaultStudioPenPreset(),
+      ...shippedPresetFixture("studio_pen.kpp"),
       presetId: "other.kpp",
       smoothingConfig: { ...DEFAULT_STROKE_SMOOTHING_CONFIG },
     });
@@ -126,7 +127,7 @@ describe("picking a brush keeps the user's stabilizer", () => {
       mode: "movingAverage" as const,
       movingAverage: { enabled: true, windowMs: 77, velocityMultiplier: 1.5 },
     };
-    globalDrawingEngine.setActiveBrush({ ...createDefaultStudioPenPreset(), presetId: "saved-custom", smoothingConfig: saved });
+    globalDrawingEngine.setActiveBrush({ ...shippedPresetFixture("studio_pen.kpp"), presetId: "saved-custom", smoothingConfig: saved });
 
     expect(globalDrawingEngine.getMovingAverageConfig?.()).toMatchObject({ enabled: true, windowMs: 77 });
   });

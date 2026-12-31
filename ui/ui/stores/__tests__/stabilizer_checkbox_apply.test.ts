@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDefaultStudioPenPreset } from "@/engine/drawing_app_engine";
+
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { buildOpeningDraft, withSmoothing, type StudioDraft } from "@/ui/hooks/useBrushStudioDraft";
 import { applyStudioDraft } from "@/ui/stores/studio_draft_apply";
 import type { BrushPreset } from "@/types/brush";
+import { shippedPresetFixture } from "@/engine/brush/__fixtures__/shipped_presets";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -54,7 +55,7 @@ beforeEach(() => {
     return undefined;
   });
   // The shared engine keeps each brush's edits and remembered stabilizer across tests: reset to the file copy.
-  const pen = { ...createDefaultStudioPenPreset(), presetId: "pen", displayName: "pen" } as BrushPreset;
+  const pen = { ...shippedPresetFixture("studio_pen.kpp"), presetId: "pen", displayName: "pen" } as BrushPreset;
   globalDrawingEngine.setRememberedStabilizer("pen", null);
   globalDrawingEngine.replacePreset(pen);
   globalDrawingEngine.setActiveBrush(pen);

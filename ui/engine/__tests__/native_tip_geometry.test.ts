@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultCalligraphyPenPreset, createDefaultPresets, nativeTipGeometry } from "@/engine/drawing_app_engine";
+import { nativeTipGeometry } from "@/engine/drawing_app_engine";
 import type { BrushPreset } from "@/types/brush";
+import { shippedPresetFixture, shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
 describe("nativeTipGeometry", () => {
   it("returns the calligraphy pen's oval aspect and angle in radians", () => {
-    expect(nativeTipGeometry(createDefaultCalligraphyPenPreset())).toEqual({
+    expect(nativeTipGeometry(shippedPresetFixture("calligraphy_pen.kpp"))).toEqual({
       aspectRatio: 0.6,
       angleRadians: 0.785,
     });
@@ -20,7 +21,7 @@ describe("nativeTipGeometry", () => {
   });
 
   it("uses the default for generated tips that omit aspect and angle", () => {
-    const preset = createDefaultPresets()[0];
+    const preset = shippedPresets()[0];
     if (preset.engineParameters.engineId !== "pixelbrush") throw new Error("not pixel");
     const tip = { ...preset.engineParameters.brushTip, aspectRatio: undefined, angleRadians: undefined };
     const geometry = nativeTipGeometry({

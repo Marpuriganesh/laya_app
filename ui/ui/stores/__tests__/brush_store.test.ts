@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useBrushStore } from "../brush_store";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
-import { createDefaultPresets } from "@/engine/drawing_app_engine";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
 describe("useBrushStore", () => {
-  const dummyPreset = createDefaultPresets()[0];
+  const dummyPreset = shippedPresets()[0];
 
   beforeEach(() => {
     useBrushStore.setState({

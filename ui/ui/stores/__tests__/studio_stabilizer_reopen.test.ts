@@ -1,12 +1,13 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
-import { createDefaultPresets } from "@/engine/drawing_app_engine";
+
 import { buildOpeningDraft, withSmoothing } from "@/ui/hooks/useBrushStudioDraft";
 import { applyStudioDraft } from "@/ui/stores/studio_draft_apply";
 import { DEFAULT_MOVING_AVERAGE_CONFIG, DEFAULT_PULL_STRING_CONFIG, normalizeStabilizerConfig, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
 const STREAMLINE: StrokeSmoothingConfig = {
-  ...createDefaultPresets()[0].smoothingConfig,
+  ...shippedPresets()[0].smoothingConfig,
   mode: "streamline",
   movingAverage: { ...DEFAULT_MOVING_AVERAGE_CONFIG, enabled: false, windowMs: 180, velocityMultiplier: 4 },
   pullString: {
@@ -31,10 +32,10 @@ const MOVING_AVERAGE: StrokeSmoothingConfig = {
 
 /** One brush as the engine holds it: a shipped preset, or a .kpp file (presetId ends in .kpp). */
 function shipped(): BrushPreset {
-  return createDefaultPresets()[0];
+  return shippedPresets()[0];
 }
 function kppFile(): BrushPreset {
-  return { ...createDefaultPresets()[0], presetId: "ink.kpp", displayName: "Ink" };
+  return { ...shippedPresets()[0], presetId: "ink.kpp", displayName: "Ink" };
 }
 
 /** Opens the studio on the engine's active brush, edits the stabilizer, presses Done (apply only), then reopens. */
@@ -95,10 +96,10 @@ describe("stabilizer survives Done and reopen", () => {
 });
 
 describe("pressure smoothing defaults to 0", () => {
-  it("is 0 in the shared defaults and for every shipped preset", () => {
+  it("is 0 in the shared defaults; the shipped files state their own value (0.35)", () => {
     expect(DEFAULT_PULL_STRING_CONFIG.pressureSmoothing).toBe(0);
-    for (const preset of createDefaultPresets()) {
-      expect(preset.smoothingConfig.pullString?.pressureSmoothing ?? 0).toBe(0);
+    for (const preset of shippedPresets()) {
+      expect(preset.smoothingConfig.pullString?.pressureSmoothing).toBe(0.35);
     }
   });
 

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultPresets, DrawingAppEngine } from "@/engine/drawing_app_engine";
+import { DrawingAppEngine } from "@/engine/drawing_app_engine";
 import { DEFAULT_MOVING_AVERAGE_CONFIG, DEFAULT_STROKE_SMOOTHING_CONFIG, type StrokeSmoothingConfig } from "@/types/brush";
 import type { BrushPreset } from "@/types/brush";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
-const [studioPen] = createDefaultPresets();
+const [studioPen] = shippedPresets();
 const brushA: BrushPreset = { ...studioPen, presetId: "a.kpp", smoothingConfig: { ...DEFAULT_STROKE_SMOOTHING_CONFIG } };
 const brushB: BrushPreset = { ...studioPen, presetId: "b.kpp", smoothingConfig: { ...DEFAULT_STROKE_SMOOTHING_CONFIG } };
 

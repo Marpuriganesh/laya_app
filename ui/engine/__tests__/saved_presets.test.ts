@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultPresets, DrawingAppEngine } from "@/engine/drawing_app_engine";
+import { DrawingAppEngine } from "@/engine/drawing_app_engine";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
-const [studioPen, , airbrush] = createDefaultPresets();
+const [studioPen, , airbrush] = shippedPresets();
 const saved = [
   { ...studioPen, presetId: "studio_pen.kpp" },
   { ...airbrush, presetId: "soft_airbrush.kpp" },

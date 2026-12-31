@@ -1,12 +1,13 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { globalRustBrushBridge } from "@/engine/brush/rust_brush_bridge";
-import { createDefaultCalligraphyPenPreset, createDefaultPresets } from "@/engine/drawing_app_engine";
+
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { applyStudioDraft } from "@/ui/stores/studio_draft_apply";
 import type { BrushPreset } from "@/types/brush";
 import { DEFAULT_STROKE_SMOOTHING_CONFIG } from "@/types/brush";
 import { createLinearCurve } from "@/engine/math/dynamics_curve";
+import { shippedPresetFixture, shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
 function pixelParams(preset: BrushPreset) {
   if (preset.engineParameters.engineId !== "pixelbrush") throw new Error("not pixel");
@@ -15,7 +16,7 @@ function pixelParams(preset: BrushPreset) {
 
 describe("applyStudioDraft", () => {
   beforeEach(() => {
-    const [first] = createDefaultPresets();
+    const [first] = shippedPresets();
     globalDrawingEngine.setActiveBrush(first);
   });
 
@@ -64,7 +65,7 @@ describe("applyStudioDraft native stroke config", () => {
   it("sends the engine's foreground color, not black", () => {
     const spy = vi.spyOn(globalRustBrushBridge, "setBrushConfig").mockResolvedValue(undefined);
     globalDrawingEngine.setForegroundColor(255, 128, 0, 1.0);
-    const [first] = createDefaultPresets();
+    const [first] = shippedPresets();
 
     applyStudioDraft(first, DEFAULT_STROKE_SMOOTHING_CONFIG, createLinearCurve());
 
@@ -73,7 +74,7 @@ describe("applyStudioDraft native stroke config", () => {
 
   it("keeps the erase state of the engine", () => {
     const spy = vi.spyOn(globalRustBrushBridge, "setBrushConfig").mockResolvedValue(undefined);
-    const [first] = createDefaultPresets();
+    const [first] = shippedPresets();
 
     globalDrawingEngine.setBlendMode("erase");
     applyStudioDraft(first, DEFAULT_STROKE_SMOOTHING_CONFIG, createLinearCurve());
@@ -86,7 +87,7 @@ describe("applyStudioDraft native stroke config", () => {
 
   it("sends the calligraphy tip's aspect ratio and angle in radians", () => {
     const spy = vi.spyOn(globalRustBrushBridge, "setBrushConfig").mockResolvedValue(undefined);
-    const calligraphy = createDefaultCalligraphyPenPreset();
+    const calligraphy = shippedPresetFixture("calligraphy_pen.kpp");
 
     applyStudioDraft(calligraphy, DEFAULT_STROKE_SMOOTHING_CONFIG, createLinearCurve());
 
@@ -102,7 +103,7 @@ describe("applyStudioDraft native stroke config", () => {
 
   it("does not reset the native tip with a write that has no tip fields", () => {
     const spy = vi.spyOn(globalRustBrushBridge, "setBrushConfig").mockResolvedValue(undefined);
-    applyStudioDraft(createDefaultCalligraphyPenPreset(), DEFAULT_STROKE_SMOOTHING_CONFIG, createLinearCurve());
+    applyStudioDraft(shippedPresetFixture("calligraphy_pen.kpp"), DEFAULT_STROKE_SMOOTHING_CONFIG, createLinearCurve());
 
     for (const config of nativeConfigCalls(spy)) {
       expect(config.aspect_ratio).toBeDefined();

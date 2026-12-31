@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDefaultStudioPenPreset } from "@/engine/drawing_app_engine";
+
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { buildOpeningDraft, cloneDraft } from "@/ui/hooks/useBrushStudioDraft";
 import { applyStudioDraft } from "@/ui/stores/studio_draft_apply";
 import type { BrushPreset, PixelBrushParameters } from "@/types/brush";
+import { shippedPresetFixture } from "@/engine/brush/__fixtures__/shipped_presets";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -20,7 +21,7 @@ function callsTo(command: string): Array<Record<string, unknown>> {
 }
 
 function kppPreset(): BrushPreset {
-  return { ...createDefaultStudioPenPreset(), presetId: "ink.kpp", displayName: "ink.kpp" };
+  return { ...shippedPresetFixture("studio_pen.kpp"), presetId: "ink.kpp", displayName: "ink.kpp" };
 }
 
 beforeAll(() => {

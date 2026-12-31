@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
 import type { PresetRepository } from "@/engine/brush/preset_repository";
 import { revertActiveBrush, saveNewActiveBrush, type BrushEngine } from "@/ui/stores/brush_session";
-import { createDefaultPresets } from "@/engine/drawing_app_engine";
-import { DEFAULT_MOVING_AVERAGE_CONFIG, DEFAULT_STROKE_SMOOTHING_CONFIG, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";
 
-const [studioPen] = createDefaultPresets();
+import { DEFAULT_MOVING_AVERAGE_CONFIG, DEFAULT_STROKE_SMOOTHING_CONFIG, type BrushPreset, type StrokeSmoothingConfig } from "@/types/brush";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
+
+const [studioPen] = shippedPresets();
 const original: BrushPreset = { ...studioPen, presetId: "ink.kpp", displayName: "Ink", tags: [], smoothingConfig: DEFAULT_STROKE_SMOOTHING_CONFIG };
 const tweak: StrokeSmoothingConfig = {
   ...DEFAULT_STROKE_SMOOTHING_CONFIG,

@@ -35,6 +35,22 @@ export interface BrushPresetState {
   remove(id: string): Promise<void>;
 }
 
+/**
+ * Ids the built-in brushes had before they became the shipped `.kpp` files. A stored or passed id in the
+ * old form maps to the file, so it still selects the same brush.
+ */
+const RETIRED_BUILTIN_IDS: Readonly<Record<string, string>> = {
+  "default-studio-pen": "studio_pen.kpp",
+  "default-technical-pencil": "technical_pencil.kpp",
+  "default-calligraphy-pen": "calligraphy_pen.kpp",
+  "default-soft-airbrush": "soft_airbrush.kpp",
+};
+
+/** The current id for a brush id, following the retired built-in ids. Any other id is returned unchanged. */
+export function migrateRetiredBrushId(id: string): string {
+  return Object.hasOwn(RETIRED_BUILTIN_IDS, id) ? RETIRED_BUILTIN_IDS[id] : id;
+}
+
 /** The file's version of a brush: the native loader's copy once loaded, else the listed one. */
 export function selectFileVersion(state: Pick<BrushPresetState, "saved" | "adopted">, id: string): BrushPreset | undefined {
   return state.adopted[id] ?? state.saved[id];
@@ -141,8 +157,9 @@ export function createBrushPresetStore(repository: PresetRepository) {
       set((state) => ({ adopted: { ...state.adopted, [id]: loaded }, tweaks: without(state.tweaks, id) }));
     },
 
-    select(id) {
+    select(requestedId) {
       const state = get();
+      const id = migrateRetiredBrushId(requestedId);
       if (!(id in state.saved) || id === state.activePresetId) return;
       const previousId = state.activePresetId;
       const discardPrevious = !state.temporarilySaveTweaks && previousId !== null;

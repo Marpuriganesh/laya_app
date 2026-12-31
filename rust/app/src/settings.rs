@@ -31,7 +31,7 @@ pub struct AppSettings {
 
 fn default_version() -> u32 { 1 }
 fn default_theme() -> String { "dark".into() }
-fn default_preset() -> String { "default-technical-pencil".into() }
+fn default_preset() -> String { "technical_pencil.kpp".into() }
 fn default_size() -> f32 { 24.0 }
 fn default_opacity() -> f32 { 1.0 }
 fn default_color() -> String { "#18181b".into() }
@@ -46,7 +46,7 @@ impl Default for AppSettings {
         Self {
             version: 1,
             theme: "dark".into(),
-            last_brush_preset_id: "default-technical-pencil".into(),
+            last_brush_preset_id: "technical_pencil.kpp".into(),
             brush_size: 24.0,
             brush_opacity: 1.0,
             active_color: "#18181b".into(),

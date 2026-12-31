@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { createDefaultPresets } from "@/engine/drawing_app_engine";
+
 import type { BrushPreset } from "@/types/brush";
 import {
   buildOpeningDraft,
@@ -10,8 +10,9 @@ import {
   withSmoothing,
   type StudioDraft,
 } from "@/ui/hooks/useBrushStudioDraft";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
-const [FIRST] = createDefaultPresets();
+const [FIRST] = shippedPresets();
 
 function baseDraft(): StudioDraft {
   return buildOpeningDraft(FIRST);

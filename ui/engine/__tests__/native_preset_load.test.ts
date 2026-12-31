@@ -1,11 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrushPreset, PixelBrushParameters } from "@/types/brush";
-import {
-  createDefaultCalligraphyPenPreset,
-  createDefaultStudioPenPreset,
-  DrawingAppEngine,
-} from "@/engine/drawing_app_engine";
+import { DrawingAppEngine } from "@/engine/drawing_app_engine";
 import { globalRustBrushBridge, type BrushPresetLoadResult } from "@/engine/brush/rust_brush_bridge";
+import { sessionCopyFixture, shippedPresetFixture } from "@/engine/brush/__fixtures__/shipped_presets";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -47,7 +44,7 @@ function activeParams(engine: DrawingAppEngine): PixelBrushParameters {
 }
 
 function diskPreset(presetId: string): BrushPreset {
-  return { ...createDefaultStudioPenPreset(), presetId, displayName: presetId };
+  return { ...shippedPresetFixture("studio_pen.kpp"), presetId, displayName: presetId };
 }
 
 /** Arguments as Tauri sends them: JSON, so `undefined` fields are absent. */
@@ -166,13 +163,13 @@ describe("disk preset loads through the native loader", () => {
     expect(lastConfigSent()).toMatchObject({ aspect_ratio: 0.5 });
   });
 
-  it("picking a built-in brush after a disk preset clears native dynamics and restores its tip", async () => {
+  it("picking a session copy after a disk preset clears native dynamics and restores its tip", async () => {
     const engine = new DrawingAppEngine(16, 16);
     engine.setActiveBrush(diskPreset("ink.kpp"));
     await flush();
     invokeMock.mockClear();
 
-    engine.setActiveBrush(createDefaultCalligraphyPenPreset());
+    engine.setActiveBrush(sessionCopyFixture("calligraphy_pen.kpp", "session-calligraphy"));
     await flush();
 
     expect(callsTo("rust_brush_clear_dynamics")).toHaveLength(1);
@@ -238,13 +235,13 @@ describe("disk preset loads through the native loader", () => {
     expect(engine.getBrushSize()).toBe(7);
   });
 
-  it("a load that finishes after a built-in was picked restores the built-in in Rust", async () => {
+  it("a load that finishes after a session copy was picked restores the session copy in Rust", async () => {
     const pending = deferred<BrushPresetLoadResult | null>();
     respondToLoad = () => pending.promise;
     const engine = new DrawingAppEngine(16, 16);
     engine.setActiveBrush(diskPreset("a.kpp"));
     await flush();
-    engine.setActiveBrush(createDefaultCalligraphyPenPreset());
+    engine.setActiveBrush(sessionCopyFixture("calligraphy_pen.kpp", "session-calligraphy"));
     await flush();
     invokeMock.mockClear();
 
@@ -253,7 +250,7 @@ describe("disk preset loads through the native loader", () => {
 
     expect(callsTo("rust_brush_clear_dynamics")).toHaveLength(1);
     expect(lastConfigSent()).toMatchObject({ aspect_ratio: 0.6, angle_radians: 0.785 });
-    expect(engine.getActiveBrush()?.presetId).toBe("default-calligraphy-pen");
+    expect(engine.getActiveBrush()?.presetId).toBe("session-calligraphy");
     expect(engine.getBrushSize()).toBe(28);
   });
 
@@ -266,9 +263,9 @@ describe("disk preset loads through the native loader", () => {
     expect(callsTo("rust_brush_set_config")).toEqual([]);
   });
 
-  it("built-in default brushes keep the TS path and never call the loader", async () => {
+  it("a session copy with no file keeps the TS path and never calls the loader", async () => {
     const engine = new DrawingAppEngine(16, 16);
-    engine.setActiveBrush(createDefaultStudioPenPreset());
+    engine.setActiveBrush(sessionCopyFixture("studio_pen.kpp", "session-pen"));
     await flush();
 
     expect(callsTo("rust_brush_load_preset")).toEqual([]);

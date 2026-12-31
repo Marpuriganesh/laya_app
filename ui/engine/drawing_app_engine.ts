@@ -48,7 +48,7 @@ function quickValuesAsParams(values: QuickValues): Partial<PixelBrushParameters>
 
 /**
  * A disk preset is a `.kpp` file in the presets folder. Its id is the file name.
- * Built-ins (`default-*`), session copies and imports are not disk presets.
+ * Session copies and imports that are not saved to disk have no such id.
  */
 export function isDiskPresetId(presetId: string): boolean {
   return presetId.endsWith(".kpp");
@@ -86,248 +86,6 @@ function changesNativeReleasingField(current: PixelBrushParameters, updates: Par
 function hasUserSavedSmoothing(config: StrokeSmoothingConfig | null | undefined): config is StrokeSmoothingConfig {
   return config !== null && config !== undefined && !deepEqual(config, DEFAULT_STROKE_SMOOTHING_CONFIG);
 }
-
-/**
- * Creates default brush preset configuration.
- */
-export function createDefaultStudioPenPreset(): BrushPreset {
-  const defaultParams: PixelBrushParameters = {
-    engineId: "pixelbrush",
-    brushTip: {
-      tipType: "generated",
-      diameter: 24,
-      hardness: 0.85,
-      aspectRatio: 1.0,
-      angleRadians: 0.0,
-    },
-    spacingFraction: 0.12,
-    baseOpacity: 1.0,
-    baseFlow: 1.0,
-    baseSizePx: 24,
-    softness: 0.15,
-    scatterAmplitude: 0.0,
-    scatterX: true,
-    scatterY: true,
-    isAirbrushMode: false,
-    sizeDynamics: {
-      sensorInput: "pressure",
-      curvePoints: [
-        { inputValue: 0.0, outputValue: 0.15 },
-        { inputValue: 1.0, outputValue: 1.0 },
-      ],
-      isEnabled: true,
-    },
-    opacityDynamics: null,
-    flowDynamics: null,
-    angleDynamics: null,
-    scatterDynamics: null,
-  };
-
-  return {
-    presetId: "default-studio-pen",
-    displayName: "Studio Pen",
-    engineType: "pixelbrush",
-    thumbnailPngData: null,
-    engineParameters: defaultParams,
-    smoothingConfig: {
-      ...DEFAULT_STROKE_SMOOTHING_CONFIG,
-      mode: "movingAverage",
-      movingAverage: {
-        enabled: true,
-        windowMs: 100,
-        velocityMultiplier: 1.5,
-        weight: 0.8,
-      },
-      pullString: {
-        ...DEFAULT_PULL_STRING_CONFIG,
-        enabled: false,
-      },
-    },
-    tags: ["Inking", "Default"],
-  };
-}
-
-export function createDefaultTechnicalPencilPreset(): BrushPreset {
-  return {
-    presetId: "default-technical-pencil",
-    displayName: "Technical Pencil",
-    engineType: "pixelbrush",
-    thumbnailPngData: null,
-    engineParameters: {
-      engineId: "pixelbrush",
-      brushTip: {
-        tipType: "generated",
-        diameter: 8,
-        hardness: 0.70,
-        aspectRatio: 1.0,
-        angleRadians: 0.0,
-      },
-      spacingFraction: 0.08,
-      baseOpacity: 0.85,
-      baseFlow: 0.9,
-      baseSizePx: 8,
-      softness: 0.30,
-      scatterAmplitude: 0.0,
-      scatterX: true,
-      scatterY: true,
-      isAirbrushMode: false,
-      sizeDynamics: {
-        sensorInput: "pressure",
-        curvePoints: [
-          { inputValue: 0.0, outputValue: 0.3 },
-          { inputValue: 1.0, outputValue: 1.0 },
-        ],
-        isEnabled: true,
-      },
-      opacityDynamics: {
-        sensorInput: "pressure",
-        curvePoints: [
-          { inputValue: 0.0, outputValue: 0.2 },
-          { inputValue: 1.0, outputValue: 1.0 },
-        ],
-        isEnabled: true,
-      },
-      flowDynamics: null,
-      angleDynamics: null,
-      scatterDynamics: null,
-    },
-    smoothingConfig: {
-      ...DEFAULT_STROKE_SMOOTHING_CONFIG,
-      mode: "movingAverage",
-      movingAverage: {
-        enabled: true,
-        windowMs: 30,
-        velocityMultiplier: 1.0,
-      },
-      pullString: {
-        ...DEFAULT_PULL_STRING_CONFIG,
-        enabled: false,
-      },
-    },
-    tags: ["Pencils"],
-  };
-}
-
-export function createDefaultSoftAirbrushPreset(): BrushPreset {
-  return {
-    presetId: "default-soft-airbrush",
-    displayName: "Soft Airbrush",
-    engineType: "pixelbrush",
-    thumbnailPngData: null,
-    engineParameters: {
-      engineId: "pixelbrush",
-      brushTip: {
-        tipType: "generated",
-        diameter: 64,
-        hardness: 0.10,
-        aspectRatio: 1.0,
-        angleRadians: 0.0,
-      },
-      spacingFraction: 0.08,
-      baseOpacity: 0.70,
-      baseFlow: 0.60,
-      baseSizePx: 64,
-      softness: 0.85,
-      scatterAmplitude: 0.0,
-      scatterX: true,
-      scatterY: true,
-      isAirbrushMode: true,
-      sizeDynamics: null,
-      opacityDynamics: {
-        sensorInput: "pressure",
-        curvePoints: [
-          { inputValue: 0.0, outputValue: 0.1 },
-          { inputValue: 1.0, outputValue: 1.0 },
-        ],
-        isEnabled: true,
-      },
-      flowDynamics: null,
-      angleDynamics: null,
-      scatterDynamics: null,
-    },
-    smoothingConfig: {
-      ...DEFAULT_STROKE_SMOOTHING_CONFIG,
-      mode: "none",
-      movingAverage: {
-        enabled: false,
-        windowMs: 60,
-        velocityMultiplier: 1.0,
-      },
-      pullString: {
-        ...DEFAULT_PULL_STRING_CONFIG,
-        enabled: false,
-      },
-    },
-    tags: ["Airbrush"],
-  };
-}
-
-export function createDefaultCalligraphyPenPreset(): BrushPreset {
-  return {
-    presetId: "default-calligraphy-pen",
-    displayName: "Calligraphy Pen",
-    engineType: "pixelbrush",
-    thumbnailPngData: null,
-    engineParameters: {
-      engineId: "pixelbrush",
-      brushTip: {
-        tipType: "generated",
-        diameter: 28,
-        hardness: 0.90,
-        aspectRatio: 0.60,
-        angleRadians: 0.785, // 45 degrees
-      },
-      spacingFraction: 0.08,
-      baseOpacity: 1.0,
-      baseFlow: 1.0,
-      baseSizePx: 28,
-      softness: 0.10,
-      scatterAmplitude: 0.0,
-      scatterX: true,
-      scatterY: true,
-      isAirbrushMode: false,
-      sizeDynamics: {
-        sensorInput: "pressure",
-        curvePoints: [
-          { inputValue: 0.0, outputValue: 0.1 },
-          { inputValue: 1.0, outputValue: 1.0 },
-        ],
-        isEnabled: true,
-      },
-      opacityDynamics: null,
-      flowDynamics: null,
-      angleDynamics: null,
-      scatterDynamics: null,
-    },
-    smoothingConfig: {
-      ...DEFAULT_STROKE_SMOOTHING_CONFIG,
-      mode: "streamline",
-      movingAverage: {
-        enabled: false,
-        windowMs: 60,
-        velocityMultiplier: 1.0,
-      },
-      pullString: {
-        ...DEFAULT_PULL_STRING_CONFIG,
-        enabled: true,
-        maxStringLength: 36,
-        velocityMultiplier: 1.5,
-        catchUpSpeed: 0.35,
-      },
-    },
-    tags: ["Inking"],
-  };
-}
-
-export function createDefaultPresets(): BrushPreset[] {
-  return [
-    createDefaultStudioPenPreset(),
-    createDefaultTechnicalPencilPreset(),
-    createDefaultCalligraphyPenPreset(),
-    createDefaultSoftAirbrushPreset(),
-  ];
-}
-
 
 /**
  * Tip shape the native stamp must use: aspect ratio and angle (radians) of the active generated tip.
@@ -380,10 +138,7 @@ export class DrawingAppEngine implements IDrawingEngine {
 
   constructor(widthPx = DEFAULT_ARTWORK_WIDTH, heightPx = DEFAULT_ARTWORK_HEIGHT) {
     this.rasterTarget = new MemoryRasterBuffer(widthPx, heightPx);
-    const defaults = createDefaultPresets();
-    this.loadedPresets = [...defaults];
-    this.activeBrush = defaults[0];
-    this.applyPresetSmoothing(defaults[0]);
+    // No brush until the library loads (see `useSavedPresets`): the list is only the brushes on disk.
   }
 
   // --- Canvas Lifecycle ---
@@ -438,9 +193,9 @@ export class DrawingAppEngine implements IDrawingEngine {
   public useSavedPresets(saved: readonly BrushPreset[], activeId: string | null): void {
     if (saved.length === 0) return;
     const savedIds = new Set(saved.map((p) => p.presetId));
-    // Drop built-ins, and session copies of brushes that now come from disk (else they show twice).
+    // Session copies of brushes that now come from disk are dropped (else they show twice).
     const sessionPresets = this.loadedPresets.filter(
-      (p) => !p.presetId.startsWith("default-") && !savedIds.has(p.presetId),
+      (p) => !savedIds.has(p.presetId),
     );
     this.loadedPresets = [...saved, ...sessionPresets];
     if (activeId === null) return;

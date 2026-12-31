@@ -1,13 +1,14 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { createDefaultPresets } from "@/engine/drawing_app_engine";
+
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { applyDetachedStudioBrush } from "@/ui/hooks/useDetachedWindowSync";
 import type { BrushPreset } from "@/types/brush";
 import { DEFAULT_STROKE_SMOOTHING_CONFIG } from "@/types/brush";
 import { createLinearCurve } from "@/engine/math/dynamics_curve";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
-const [FIRST, SECOND] = createDefaultPresets();
+const [FIRST, SECOND] = shippedPresets();
 
 function withSize(preset: BrushPreset, size: number): BrushPreset {
   if (preset.engineParameters.engineId !== "pixelbrush") throw new Error("not pixel");

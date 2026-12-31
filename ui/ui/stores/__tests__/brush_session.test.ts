@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultPresets, DrawingAppEngine } from "@/engine/drawing_app_engine";
+import { DrawingAppEngine } from "@/engine/drawing_app_engine";
 import type { PresetRepository } from "@/engine/brush/preset_repository";
 import type { BrushPreset } from "@/types/brush";
 import { createBrushPresetStore } from "@/ui/stores/brush_preset_store";
 import { adoptLoadedBrush, followEngine, revertActiveBrush, saveActiveBrush, saveNewActiveBrush } from "@/ui/stores/brush_session";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
 const ID = "studio_pen.kpp";
 
 async function setup() {
-  const files: Record<string, BrushPreset> = { [ID]: { ...createDefaultPresets()[0], presetId: ID } };
+  const files: Record<string, BrushPreset> = { [ID]: { ...shippedPresets()[0], presetId: ID } };
   const repository: PresetRepository = {
     list: async () => ({ presets: Object.values(files), warnings: {} }),
     overwrite: async (preset) => {
@@ -63,7 +64,7 @@ describe("brush session", () => {
 
 describe("save new brush", () => {
   async function setupWithFiles() {
-    const files: Record<string, BrushPreset> = { [ID]: { ...createDefaultPresets()[0], presetId: ID } };
+    const files: Record<string, BrushPreset> = { [ID]: { ...shippedPresets()[0], presetId: ID } };
     const repository: PresetRepository = {
       list: async () => ({ presets: Object.values(files), warnings: {} }),
       overwrite: async (preset) => {

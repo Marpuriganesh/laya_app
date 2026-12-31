@@ -6,20 +6,18 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import {
-  DrawingAppEngine,
-  createDefaultTechnicalPencilPreset,
-  createDefaultCalligraphyPenPreset,
-} from "../../drawing_app_engine";
+import { DrawingAppEngine } from "../../drawing_app_engine";
+import { shippedPresetFixture, shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
 describe("DrawingAppEngine - Per-Brush Presets", () => {
   let engine: DrawingAppEngine;
 
   beforeEach(() => {
     engine = new DrawingAppEngine(800, 600);
+    engine.useSavedPresets(shippedPresets(), "studio_pen.kpp");
   });
 
-  it("initializes with default presets and sets Studio Pen as active", () => {
+  it("with the library loaded, sets Studio Pen as active", () => {
     const presets = engine.getLoadedPresets();
     expect(presets.length).toBeGreaterThanOrEqual(1);
 
@@ -29,7 +27,7 @@ describe("DrawingAppEngine - Per-Brush Presets", () => {
   });
 
   it("applies preset parameters to active engine state on setActiveBrush", () => {
-    const technicalPencil = createDefaultTechnicalPencilPreset();
+    const technicalPencil = shippedPresetFixture("technical_pencil.kpp");
     engine.setActiveBrush(technicalPencil);
     expect(engine.getActiveBrush()?.presetId).toBe(technicalPencil.presetId);
 
@@ -69,7 +67,7 @@ describe("DrawingAppEngine - Per-Brush Presets", () => {
 
   it("preserves independent customizations when switching between brushes", () => {
     const studioPen = engine.getLoadedPresets()[0];
-    const pencil = createDefaultTechnicalPencilPreset();
+    const pencil = shippedPresetFixture("technical_pencil.kpp");
 
     // Select Studio Pen and customize
     engine.setActiveBrush(studioPen);
@@ -94,7 +92,7 @@ describe("DrawingAppEngine - Per-Brush Presets", () => {
 
   it("maintains independent stroke smoothing configurations per brush", () => {
     const studioPen = engine.getLoadedPresets()[0];
-    const calligraphy = createDefaultCalligraphyPenPreset();
+    const calligraphy = shippedPresetFixture("calligraphy_pen.kpp");
 
     expect(studioPen).toBeDefined();
     expect(calligraphy).toBeDefined();

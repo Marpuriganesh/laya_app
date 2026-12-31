@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultPresets, DrawingAppEngine } from "@/engine/drawing_app_engine";
+import { DrawingAppEngine } from "@/engine/drawing_app_engine";
 import {
   DEFAULT_MOVING_AVERAGE_CONFIG,
   DEFAULT_PULL_STRING_CONFIG,
@@ -8,8 +8,9 @@ import {
   type BrushPreset,
   type StrokeSmoothingConfig,
 } from "@/types/brush";
+import { shippedPresets } from "@/engine/brush/__fixtures__/shipped_presets";
 
-const [studioPen] = createDefaultPresets();
+const [studioPen] = shippedPresets();
 const brushA: BrushPreset = { ...studioPen, presetId: "a.kpp", smoothingConfig: { ...DEFAULT_STROKE_SMOOTHING_CONFIG } };
 
 /** A stored entry as seen in the bug: mode streamline, but both flags on. */
