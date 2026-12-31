@@ -1,0 +1,493 @@
+//! Headless wgpu renderer for one wash stroke on one canvas layer.
+//!
+//! Per input event the renderer receives the core's dab list, runs one instanced dab pass into the
+//! coverage target (blending does the wash accumulation), then one scissored composite pass over the
+//! dirty rectangle that writes the layer and the paper-composited display. Textures never leave the GPU
+//! during a stroke. Nothing here is platform specific: wgpu picks the backend (Metal on macOS).
+
+use std::sync::mpsc;
+
+use bytemuck::{Pod, Zeroable};
+use sketch_core::brush::PatternData;
+
+use crate::dab::GpuDab;
+
+/// Coverage is stored as f16: the smallest blendable float format with the right accumulation behaviour.
+const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DAB_STRIDE: u64 = std::mem::size_of::<GpuDab>() as u64;
+
+/// Uniform for the dab pass. Scalars only, 32 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct FrameUniform {
+    canvas_w: u32,
+    canvas_h: u32,
+    pattern_w: u32,
+    pattern_h: u32,
+    offset_x: i32,
+    offset_y: i32,
+    inv_scale: f32,
+    cap: f32,
+}
+
+/// Uniform for the composite pass, matching `struct Composite` in `shaders/composite.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct CompositeUniform {
+    color: [f32; 4],
+    paper: [f32; 4],
+}
+
+/// Stroke-level settings, fixed for the whole stroke.
+pub struct StrokeSettings<'a> {
+    /// Stroke opacity: the cap every coverage approaches and never passes.
+    pub opacity: f32,
+    /// Brush colour, RGBA8.
+    pub color: [u8; 4],
+    /// Paper texture, if the brush has one. `lut` comes from `dab::texture_mask_lut`.
+    pub texture: Option<StrokeTexture<'a>>,
+}
+
+/// Paper texture settings for one stroke.
+pub struct StrokeTexture<'a> {
+    pub pattern: &'a PatternData,
+    pub offset: (i32, i32),
+    pub scale: f32,
+    pub lut: [u32; 256],
+}
+
+/// Dirty rectangle in canvas pixels, already clipped to the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The GPU, its canvas textures and both pipelines. One instance paints one canvas.
+pub struct GpuBrushRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    width: u32,
+    height: u32,
+    /// Layer pixels: the stroke's output after each event.
+    layer: wgpu::Texture,
+    /// Layer pixels before the current stroke. The wash is always rebuilt from this, as `WashStroke` does.
+    original: wgpu::Texture,
+    /// Layer over paper: what the screen shows.
+    display: wgpu::Texture,
+    /// Per-pixel stroke coverage, in `[0, cap]`.
+    coverage: wgpu::Texture,
+    pattern: wgpu::Texture,
+    frame_buffer: wgpu::Buffer,
+    composite_buffer: wgpu::Buffer,
+    lut_buffer: wgpu::Buffer,
+    dab_buffer: wgpu::Buffer,
+    dab_capacity: u64,
+    dab_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    dab_layout: wgpu::BindGroupLayout,
+    composite_layout: wgpu::BindGroupLayout,
+    dab_bind: wgpu::BindGroup,
+    composite_bind: wgpu::BindGroup,
+    frame: FrameUniform,
+}
+
+/// Creates a headless device on the best available backend (Metal on macOS). Errors are human-readable.
+pub fn request_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None, apply_limit_buckets: false };
+    let adapter = pollster::block_on(instance.request_adapter(&options)).map_err(|error| format!("no GPU adapter: {error}"))?;
+    let info = adapter.get_info();
+    let description = format!("{} ({:?})", info.name, info.backend);
+    let descriptor = wgpu::DeviceDescriptor { label: Some("sketch_gpu"), ..Default::default() };
+    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|error| format!("no GPU device: {error}"))?;
+    Ok((device, queue, description))
+}
+
+fn canvas_texture(device: &wgpu::Device, width: u32, height: u32, label: &str, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CANVAS_FORMAT,
+        usage,
+        view_formats: &[],
+    })
+}
+
+fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+        count: None,
+    }
+}
+
+fn buffer_entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None }
+}
+
+fn blend_over() -> wgpu::BlendState {
+    // src is (step * cap, 0, 0, step): out = src + dst * (1 - step).
+    let component = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    wgpu::BlendState { color: component, alpha: component }
+}
+
+impl GpuBrushRenderer {
+    /// Creates the canvas textures and pipelines for a `width` x `height` layer, cleared to transparent
+    /// with white paper on the display.
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32) -> Self {
+        let canvas_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        let layer = canvas_texture(&device, width, height, "layer", canvas_usage);
+        let original = canvas_texture(&device, width, height, "original", canvas_usage);
+        let display = canvas_texture(&device, width, height, "display", canvas_usage);
+        let coverage = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("coverage"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COVERAGE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let pattern = pattern_texture(&device, &queue, &PatternData::from_grayscale(1, 1, vec![255]));
+        let frame_buffer = uniform_buffer(&device, std::mem::size_of::<FrameUniform>() as u64, "frame");
+        let composite_buffer = uniform_buffer(&device, std::mem::size_of::<CompositeUniform>() as u64, "composite");
+        let lut_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mask lut"), size: 256 * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let dab_capacity = 256;
+        let dab_buffer = dab_storage(&device, dab_capacity);
+
+        let dab_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("dab layout"),
+            entries: &[
+                buffer_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BufferBindingType::Uniform),
+                buffer_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
+                texture_entry(3, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("composite layout"),
+            entries: &[
+                buffer_entry(0, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Uniform),
+                texture_entry(1, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(2, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let dab_pipeline = dab_pipeline(&device, &dab_layout);
+        let composite_pipeline = composite_pipeline(&device, &composite_layout);
+        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, composite: &composite_buffer, pattern: &pattern, original: &original, coverage: &coverage };
+        let (dab_bind, composite_bind) = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
+        let mut renderer = Self {
+            device,
+            queue,
+            width,
+            height,
+            layer,
+            original,
+            display,
+            coverage,
+            pattern,
+            frame_buffer,
+            composite_buffer,
+            lut_buffer,
+            dab_buffer,
+            dab_capacity,
+            dab_pipeline,
+            composite_pipeline,
+            dab_layout,
+            composite_layout,
+            dab_bind,
+            composite_bind,
+            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0 },
+        };
+        renderer.reset();
+        renderer
+    }
+
+    /// Clears the layer to transparent and the display to paper, as a new canvas.
+    pub fn reset(&mut self) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("reset") });
+        clear_texture(&mut encoder, &self.layer, [0.0; 4]);
+        clear_texture(&mut encoder, &self.display, [1.0; 4]);
+        self.queue.submit([encoder.finish()]);
+        self.wait();
+    }
+
+    /// Starts a stroke: copies the layer to `original`, clears coverage, and uploads the stroke settings.
+    pub fn begin_stroke(&mut self, settings: &StrokeSettings) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("begin stroke") });
+        encoder.copy_texture_to_texture(self.layer.as_image_copy(), self.original.as_image_copy(), wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
+        clear_texture(&mut encoder, &self.coverage, [0.0; 4]);
+        self.queue.submit([encoder.finish()]);
+        let color = settings.color.map(|channel| channel as f32 / 255.0);
+        let composite = CompositeUniform { color, paper: [1.0; 4] };
+        self.queue.write_buffer(&self.composite_buffer, 0, bytemuck::bytes_of(&composite));
+        self.frame.cap = settings.opacity.clamp(0.0, 1.0);
+        self.frame.pattern_w = 1;
+        self.frame.pattern_h = 1;
+        self.frame.inv_scale = 1.0;
+        if let Some(texture) = &settings.texture {
+            self.pattern = pattern_texture(&self.device, &self.queue, texture.pattern);
+            self.frame.pattern_w = texture.pattern.width;
+            self.frame.pattern_h = texture.pattern.height;
+            self.frame.offset_x = texture.offset.0;
+            self.frame.offset_y = texture.offset.1;
+            self.frame.inv_scale = 1.0 / texture.scale.max(0.01);
+            self.queue.write_buffer(&self.lut_buffer, 0, bytemuck::cast_slice(&texture.lut));
+        }
+        self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame));
+        self.rebuild_bind_groups();
+        self.wait();
+    }
+
+    /// Paints one event's dabs, then recomposites the dirty rectangle. Submits and waits for the GPU.
+    /// Returns the dirty rectangle, or `None` when no dab touches the canvas.
+    pub fn paint_dabs(&mut self, dabs: &[GpuDab]) -> Option<DirtyRect> {
+        let dirty = self.dirty_rect(dabs)?;
+        self.ensure_dab_capacity(dabs.len());
+        self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(dabs));
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("paint dabs") });
+        self.dab_pass(&mut encoder, dabs.len() as u32);
+        self.composite_pass(&mut encoder, dirty);
+        self.queue.submit([encoder.finish()]);
+        self.wait();
+        Some(dirty)
+    }
+
+    /// Reads the display back as RGBA8, row-major, full canvas. Not part of the per-event path.
+    pub fn read_display(&self) -> Vec<u8> {
+        let row_bytes = self.width * 4;
+        let padded = row_bytes.div_ceil(256) * 256;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: (padded * self.height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback copy") });
+        encoder.copy_texture_to_buffer(
+            self.display.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.height) } },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (sender, receiver) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.wait();
+        receiver.recv().expect("map callback").expect("map readback");
+        let data = slice.get_mapped_range().expect("mapped range");
+        let mut out = Vec::with_capacity((row_bytes * self.height) as usize);
+        for row in 0..self.height as usize {
+            let start = row * padded as usize;
+            out.extend_from_slice(&data[start..start + row_bytes as usize]);
+        }
+        drop(data);
+        buffer.unmap();
+        out
+    }
+
+    fn wait(&self) {
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
+    }
+
+    /// Union of the dab boxes, clipped to the canvas. `None` when nothing lands on the canvas.
+    fn dirty_rect(&self, dabs: &[GpuDab]) -> Option<DirtyRect> {
+        let mut bounds: Option<(i64, i64, i64, i64)> = None;
+        for dab in dabs {
+            let x0 = (dab.blit_x as i64).max(0);
+            let y0 = (dab.blit_y as i64).max(0);
+            let x1 = (dab.blit_x as i64 + dab.size_x as i64).min(self.width as i64);
+            let y1 = (dab.blit_y as i64 + dab.size_y as i64).min(self.height as i64);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            bounds = Some(match bounds {
+                None => (x0, y0, x1, y1),
+                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+            });
+        }
+        bounds.map(|(x0, y0, x1, y1)| DirtyRect { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+    }
+
+    fn ensure_dab_capacity(&mut self, count: usize) {
+        let needed = count.max(1) as u64;
+        if needed <= self.dab_capacity {
+            return;
+        }
+        self.dab_capacity = needed.next_power_of_two();
+        self.dab_buffer = dab_storage(&self.device, self.dab_capacity);
+        self.rebuild_bind_groups();
+    }
+
+    fn rebuild_bind_groups(&mut self) {
+        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, composite: &self.composite_buffer, pattern: &self.pattern, original: &self.original, coverage: &self.coverage };
+        (self.dab_bind, self.composite_bind) = make_bind_groups(&self.device, &self.dab_layout, &self.composite_layout, &bindings);
+    }
+
+    fn dab_pass(&self, encoder: &mut wgpu::CommandEncoder, count: u32) {
+        let coverage_view = self.coverage.create_view(&Default::default());
+        let attachment = Some(wgpu::RenderPassColorAttachment {
+            view: &coverage_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("dab pass"),
+            color_attachments: &[attachment],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.dab_pipeline);
+        pass.set_bind_group(0, &self.dab_bind, &[]);
+        pass.draw(0..6, 0..count);
+    }
+
+    fn composite_pass(&self, encoder: &mut wgpu::CommandEncoder, dirty: DirtyRect) {
+        let layer_view = self.layer.create_view(&Default::default());
+        let display_view = self.display.create_view(&Default::default());
+        let attachments = [
+            Some(wgpu::RenderPassColorAttachment { view: &layer_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+            Some(wgpu::RenderPassColorAttachment { view: &display_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+        ];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("composite pass"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_scissor_rect(dirty.x, dirty.y, dirty.w, dirty.h);
+        pass.set_pipeline(&self.composite_pipeline);
+        pass.set_bind_group(0, &self.composite_bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// The resources the two bind groups point at, borrowed for one rebuild.
+struct Bindings<'a> {
+    frame: &'a wgpu::Buffer,
+    dabs: &'a wgpu::Buffer,
+    lut: &'a wgpu::Buffer,
+    composite: &'a wgpu::Buffer,
+    pattern: &'a wgpu::Texture,
+    original: &'a wgpu::Texture,
+    coverage: &'a wgpu::Texture,
+}
+
+/// Builds the dab and composite bind groups. Returns `(dab, composite)`.
+fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, composite_layout: &wgpu::BindGroupLayout, bindings: &Bindings) -> (wgpu::BindGroup, wgpu::BindGroup) {
+    let pattern_view = bindings.pattern.create_view(&Default::default());
+    let dab = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("dab bind"),
+        layout: dab_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: bindings.frame.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: bindings.dabs.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: bindings.lut.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&pattern_view) },
+        ],
+    });
+    let original_view = bindings.original.create_view(&Default::default());
+    let coverage_view = bindings.coverage.create_view(&Default::default());
+    let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("composite bind"),
+        layout: composite_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: bindings.composite.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&original_view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&coverage_view) },
+        ],
+    });
+    (dab, composite)
+}
+
+fn clear_texture(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, color: [f64; 4]) {
+    let view = texture.create_view(&Default::default());
+    let color = wgpu::Color { r: color[0], g: color[1], b: color[2], a: color[3] };
+    let attachment = Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store } });
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[attachment],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+fn uniform_buffer(device: &wgpu::Device, size: u64, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
+fn dab_storage(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some("dabs"), size: capacity * DAB_STRIDE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
+/// Uploads a grayscale pattern as R8Unorm. Values are read with `textureLoad`, so no sampler is needed.
+fn pattern_texture(device: &wgpu::Device, queue: &wgpu::Queue, pattern: &PatternData) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pattern"),
+        size: wgpu::Extent3d { width: pattern.width, height: pattern.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        &pattern.bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pattern.width), rows_per_image: Some(pattern.height) },
+        wgpu::Extent3d { width: pattern.width, height: pattern.height, depth_or_array_layers: 1 },
+    );
+    texture
+}
+
+fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dab"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dab.wgsl").into()) });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("dab"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("dab"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_dab"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_dab"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: COVERAGE_FORMAT, blend: Some(blend_over()), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn composite_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composite"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()) });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composite"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+    let target = Some(wgpu::ColorTargetState { format: CANVAS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("composite"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_composite"), compilation_options: Default::default(), targets: &[target.clone(), target] }),
+        multiview_mask: None,
+        cache: None,
+    })
+}

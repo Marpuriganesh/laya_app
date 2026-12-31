@@ -1,0 +1,14 @@
+[package]
+name = "sketch_gpu"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Stage 1 GPU brush prototype (wgpu): renders the CPU core's dab list headlessly. Not wired into the app."
+
+[dependencies]
+sketch_core = { path = "../core" }
+wgpu = "30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.18"
+serde_json = "1"

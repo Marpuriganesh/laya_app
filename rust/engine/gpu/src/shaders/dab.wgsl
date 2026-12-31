@@ -1,0 +1,168 @@
+// Dab pass: one instanced quad per dab. Each fragment computes the core's auto circle mask
+// (KritaCircleMask::transparency_at, supersampled), applies the Subtract paper texture, and writes the
+// wash coverage step. Blending into the coverage target does the accumulation:
+//   out = src * 1 + dst * (1 - src.a) with src = (step * cap, 0, 0, step)
+//   => coverage' = step * cap + (1 - step) * coverage, which is accumulate_coverage in wash.rs.
+
+struct Frame {
+    canvas_w: u32,
+    canvas_h: u32,
+    pattern_w: u32,
+    pattern_h: u32,
+    offset_x: i32,
+    offset_y: i32,
+    inv_scale: f32,
+    cap: f32,
+};
+
+// Field order and types must match `GpuDab` in src/dab.rs (72 bytes).
+struct Dab {
+    blit_x: i32,
+    blit_y: i32,
+    size_x: u32,
+    size_y: u32,
+    sub_x: f32,
+    sub_y: f32,
+    x_coef: f32,
+    y_coef: f32,
+    x_fade_coef: f32,
+    y_fade_coef: f32,
+    cos_a: f32,
+    sin_a: f32,
+    dab_alpha: f32,
+    texture_strength: f32,
+    flags: u32,
+    supersample: u32,
+    tex_x: i32,
+    tex_y: i32,
+};
+
+const FLAG_EMPTY: u32 = 1u;
+const FLAG_ANTIALIAS: u32 = 2u;
+const FLAG_TEXTURE: u32 = 4u;
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> dabs: array<Dab>;
+@group(0) @binding(2) var<storage, read> mask_lut: array<u32>;
+@group(0) @binding(3) var pattern: texture_2d<f32>;
+
+struct VsOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) dab_index: u32,
+};
+
+@vertex
+fn vs_dab(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VsOut {
+    let dab = dabs[instance];
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    let box_size = vec2<f32>(f32(dab.size_x), f32(dab.size_y));
+    let pixel = vec2<f32>(f32(dab.blit_x), f32(dab.blit_y)) + corners[vertex] * box_size;
+    let canvas = vec2<f32>(f32(frame.canvas_w), f32(frame.canvas_h));
+    var out: VsOut;
+    out.position = vec4<f32>(pixel.x / canvas.x * 2.0 - 1.0, 1.0 - pixel.y / canvas.y * 2.0, 0.0, 1.0);
+    out.dab_index = instance;
+    return out;
+}
+
+fn squared_norm(a: f32, b: f32) -> f32 {
+    return a * a + b * b;
+}
+
+// KritaCircleMask::transparency_at: integer transparency (0 opaque, 255 clear) at a brush-local point.
+fn transparency_at(dab: Dab, point: vec2<f32>) -> u32 {
+    let n = squared_norm(point.x * dab.x_coef, point.y * dab.y_coef);
+    if n > 1.0 {
+        return 255u;
+    }
+    var fade_x = point.x;
+    var fade_y = point.y;
+    if (dab.flags & FLAG_ANTIALIAS) != 0u {
+        fade_x = abs(point.x) + 1.0;
+        fade_y = abs(point.y) + 1.0;
+    }
+    let nf = squared_norm(fade_x * dab.x_fade_coef, fade_y * dab.y_fade_coef);
+    if nf <= 1.0 {
+        return 0u;
+    }
+    let denominator = nf - n;
+    // `!(x > 0)` also catches NaN, as the core's guard does.
+    if !(denominator > 0.0) {
+        return 255u;
+    }
+    let transparency = 255.0 * n * (nf - 1.0) / denominator;
+    return u32(clamp(transparency, 0.0, 255.0));
+}
+
+// Canvas offset -> brush-local point: x_r = dx cos + dy sin, y_r = -dx sin + dy cos.
+fn rotate_to_local(dab: Dab, dx: f32, dy: f32) -> vec2<f32> {
+    return vec2<f32>(dx * dab.cos_a + dy * dab.sin_a, -dx * dab.sin_a + dy * dab.cos_a);
+}
+
+// dab_mask_alpha: alpha (255 opaque) at mask index `local`, averaged over the supersample grid with
+// integer division, as supersampled_alpha does.
+fn dab_mask_alpha(dab: Dab, local: vec2<i32>) -> u32 {
+    if (dab.flags & FLAG_EMPTY) != 0u {
+        return 0u;
+    }
+    let grid = dab.supersample;
+    var transparency_sum: u32 = 0u;
+    for (var sy: u32 = 0u; sy < grid; sy = sy + 1u) {
+        for (var sx: u32 = 0u; sx < grid; sx = sx + 1u) {
+            let offset = vec2<f32>(f32(sx), f32(sy)) / f32(grid);
+            let dx = (f32(local.x) + 0.5 - dab.sub_x) + offset.x;
+            let dy = (f32(local.y) + 0.5 - dab.sub_y) + offset.y;
+            transparency_sum = transparency_sum + transparency_at(dab, rotate_to_local(dab, dx, dy));
+        }
+    }
+    return 255u - transparency_sum / (grid * grid);
+}
+
+// Pattern index with Euclidean wrap, as rem_euclid in texture.rs.
+fn wrap_index(value: f32, size: u32) -> u32 {
+    let s = i32(size);
+    var index = i32(value) % s;
+    if index < 0 {
+        index = index + s;
+    }
+    return u32(index);
+}
+
+// Subtract (non-soft): the cut is mask_value + (1 - s), with s = round(strength * 255) / 255.
+fn subtract_cut(mask_value: u32, strength: f32) -> u32 {
+    let steps = round(strength * 255.0) / 255.0;
+    let value = f32(mask_value) / 255.0 + (1.0 - steps);
+    return u32(clamp(round(value * 255.0), 0.0, 255.0));
+}
+
+// Dab alpha after the Subtract texture: max(0, alpha - cut(pattern sample)).
+fn textured_alpha(dab: Dab, local: vec2<i32>, alpha: u32) -> u32 {
+    if alpha == 0u {
+        return 0u;
+    }
+    let world = vec2<i32>(dab.tex_x, dab.tex_y) + local;
+    let u = wrap_index(floor(f32(world.x - frame.offset_x) * frame.inv_scale), frame.pattern_w);
+    let v = wrap_index(floor(f32(world.y - frame.offset_y) * frame.inv_scale), frame.pattern_h);
+    let gray = u32(round(textureLoad(pattern, vec2<i32>(i32(u), i32(v)), 0).r * 255.0));
+    let cut = subtract_cut(mask_lut[gray], dab.texture_strength);
+    return u32(max(i32(alpha) - i32(cut), 0));
+}
+
+@fragment
+fn fs_dab(input: VsOut) -> @location(0) vec4<f32> {
+    let dab = dabs[input.dab_index];
+    let pixel = vec2<i32>(floor(input.position.xy));
+    let local = pixel - vec2<i32>(dab.blit_x, dab.blit_y);
+    var alpha = dab_mask_alpha(dab, local);
+    if (dab.flags & FLAG_TEXTURE) != 0u {
+        alpha = textured_alpha(dab, local, alpha);
+    }
+    // dab_coverage_step: (alpha / 255) * dab alpha, clamped. Zero steps leave the coverage alone.
+    let step = clamp(f32(alpha) / 255.0 * dab.dab_alpha, 0.0, 1.0);
+    if step <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(step * frame.cap, 0.0, 0.0, step);
+}

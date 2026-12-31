@@ -49,6 +49,19 @@ pub struct DabRecord {
     pub angle_radians: f32,
     /// Ellipse aspect ratio used for this dab (1.0 for image tips).
     pub aspect_ratio: f32,
+    /// Mask origin: the pre-jitter top-left the tip mask and texture were generated at (canvas pixels).
+    pub mask_x: i32,
+    pub mask_y: i32,
+    /// Blit origin: where the mask is composited, after jitter. Equal to `mask_x/y` without jitter.
+    pub blit_x: i32,
+    pub blit_y: i32,
+    /// Sub-pixel centre of the dab inside its mask box, from `mask_x/y`: the mask samples at `(i + 0.5) - sub`.
+    pub sub_x: f32,
+    pub sub_y: f32,
+    /// Effective softness after dynamics, in `[0, 1]`.
+    pub softness: f32,
+    /// Texture strength after dynamics, `(strength x dynamic)` clamped to `[0, 1]`. Zero when there is no texture.
+    pub texture_strength: f32,
 }
 
 /// Out of line and marked cold so the logging code stays off the hot dab path when the log is disabled.
@@ -742,6 +755,7 @@ impl PixelBrushEngine {
         };
 
         // 2. Apply paper texture grain modulation in world canvas coordinates if enabled
+        let mut logged_texture_strength = 0.0_f32;
         if let Some(ref texture_config) = config.texture {
             // Krita: texture strength = strength x curve (kis_texture_option.cpp:311-312). The base
             // strength is in `texture_config.strength`, so only the curve and pressure multiply here.
@@ -755,6 +769,8 @@ impl PixelBrushEngine {
             } else {
                 1.0
             };
+            // Same total as `apply_texture_to_dab` computes from these two factors. Logged for the GPU prototype.
+            logged_texture_strength = (texture_config.strength * pressure_strength * curve_strength).clamp(0.0, 1.0);
             crate::brush::texture::apply_texture_to_dab(
                 &mut scratch_mask[..dab_w * dab_h],
                 dab_w,
@@ -811,6 +827,14 @@ impl PixelBrushEngine {
                 flow: config.flow * flow_dynamic,
                 angle_radians,
                 aspect_ratio: logged_aspect_ratio,
+                mask_x: dest_x,
+                mask_y: dest_y,
+                blit_x: final_dest_x,
+                blit_y: final_dest_y,
+                sub_x,
+                sub_y,
+                softness: effective_softness,
+                texture_strength: logged_texture_strength,
             };
             push_dab_record(log, record);
         }
@@ -1110,6 +1134,21 @@ mod tests {
         assert!(!moved.is_empty(), "moving 30 px with 2 px spacing stamps dabs");
         assert!(moved.iter().all(|dab| dab.time >= 0.0 && dab.time <= 0.1 + 1e-6));
         assert!(engine.take_dab_log().is_empty(), "take clears the log");
+    }
+
+    #[test]
+    fn test_dab_log_records_mask_origin_sub_pixel_and_softness() {
+        let mut engine = dab_log_test_engine();
+        let mut canvas = CanvasView::new(64, 64);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(10.25, 10.5, 0.5, 0.0), &mut canvas);
+        let dab = engine.take_dab_log()[0];
+        // Auto tip is a square of `diameter`: half-extent 5, so the mask starts at floor(10.25 - 5) = 5.
+        assert_eq!((dab.mask_x, dab.mask_y), (5, 5));
+        assert_eq!((dab.blit_x, dab.blit_y), (dab.mask_x, dab.mask_y), "no jitter: blit is the mask origin");
+        assert!((dab.sub_x - 5.25).abs() < 1e-5 && (dab.sub_y - 5.5).abs() < 1e-5);
+        assert_eq!(dab.texture_strength, 0.0, "no texture configured");
+        assert!((dab.softness - BrushConfig::default().softness).abs() < 1e-6, "no softness dynamics: the config value is logged");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "rust/engine/core",
+    "rust/engine/gpu",
     "rust/engine/playground",
     "rust/engine/lab",
     "rust/app",

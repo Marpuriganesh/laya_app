@@ -61,6 +61,21 @@ pub(super) fn clamp_softness(softness: f32) -> f32 {
     }
 }
 
+/// The per-dab constants of `KritaCircleMask`, as plain values. See `KritaCircleMask::coefficients`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CircleMaskCoefficients {
+    pub empty: bool,
+    pub antialias: bool,
+    /// Supersampling grid per axis (1, 3 or 6).
+    pub supersample: usize,
+    pub x_coef: f32,
+    pub y_coef: f32,
+    pub x_fade_coef: f32,
+    pub y_fade_coef: f32,
+    pub cos_a: f32,
+    pub sin_a: f32,
+}
+
 /// Falloff parameters for one auto-brush dab.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KritaCircleMask {
@@ -107,6 +122,22 @@ impl KritaCircleMask {
             y_fade_coef: fade_coefficient(fade, height),
             cos_a: angle_rad.cos(),
             sin_a: angle_rad.sin(),
+        }
+    }
+
+    /// The constants `alpha_at_pixel` uses, for a GPU shader that evaluates the same falloff per pixel.
+    /// Same formulas as `transparency_at` and `supersampled_alpha`; see those for the reasoning.
+    pub fn coefficients(&self) -> CircleMaskCoefficients {
+        CircleMaskCoefficients {
+            empty: self.empty,
+            antialias: self.antialias,
+            supersample: self.supersample_factor(),
+            x_coef: self.x_coef,
+            y_coef: self.y_coef,
+            x_fade_coef: self.x_fade_coef,
+            y_fade_coef: self.y_fade_coef,
+            cos_a: self.cos_a,
+            sin_a: self.sin_a,
         }
     }
 

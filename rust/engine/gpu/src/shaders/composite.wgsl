@@ -1,0 +1,70 @@
+// Composite pass over the dirty rectangle (scissored). Two outputs:
+//  layer:   wash_pixel(original, color, coverage), the layer after this stroke (composite_pixel, Normal).
+//  display: that layer over opaque paper, using the integer path of composite_pixel_stack.
+
+struct Composite {
+    color: vec4<f32>,
+    paper: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> composite: Composite;
+@group(0) @binding(1) var original: texture_2d<f32>;
+@group(0) @binding(2) var coverage: texture_2d<f32>;
+
+struct FsOut {
+    @location(0) layer: vec4<f32>,
+    @location(1) display: vec4<f32>,
+};
+
+// Covering triangle, clipped to the scissor rectangle.
+@vertex
+fn vs_full(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
+    let x = f32(i32(vertex & 1u) * 4 - 1);
+    let y = f32(i32(vertex >> 1u) * 4 - 1);
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+// composite_pixel, Normal mode, source colour `color` at opacity `coverage`. Values are 0..1 (u8 / 255).
+fn wash_over(dst: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
+    let src_a = color.a * clamp(coverage, 0.0, 1.0);
+    if src_a <= 0.0001 {
+        return dst;
+    }
+    let dst_a = dst.a;
+    let out_a = src_a + dst_a * (1.0 - src_a);
+    if out_a <= 0.0001 {
+        return vec4<f32>(0.0);
+    }
+    if dst_a <= 0.0001 {
+        return vec4<f32>(color.rgb, out_a);
+    }
+    // Normal blend: B(dst, src) = src, so the blend term uses the source colour.
+    let factor_src = src_a * (1.0 - dst_a);
+    let factor_dst = dst_a * (1.0 - src_a);
+    let factor_both = src_a * dst_a;
+    let rgb = (factor_src * color.rgb + factor_dst * dst.rgb + factor_both * color.rgb) / out_a;
+    return vec4<f32>(rgb, out_a);
+}
+
+// Integer over-paper path of composite_pixel_stack: (src * a + paper * (255 - a) + 127) / 255.
+// The layer is rounded to u8 first, as the CPU stores it.
+fn paper_over(layer: vec4<f32>, paper: vec4<f32>) -> vec4<f32> {
+    let a = u32(round(layer.a * 255.0));
+    let src = vec3<u32>(round(layer.rgb * 255.0));
+    let back = vec3<u32>(round(paper.rgb * 255.0));
+    let out_rgb = (src * vec3<u32>(a) + back * vec3<u32>(255u - a) + vec3<u32>(127u)) / vec3<u32>(255u);
+    return vec4<f32>(vec3<f32>(out_rgb) / 255.0, 1.0);
+}
+
+@fragment
+fn fs_composite(@builtin(position) position: vec4<f32>) -> FsOut {
+    let pixel = vec2<i32>(floor(position.xy));
+    let before = textureLoad(original, pixel, 0);
+    let amount = textureLoad(coverage, pixel, 0).r;
+    let layer = wash_over(before, composite.color, amount);
+    let layer_u8 = round(layer * 255.0) / 255.0;
+    var out: FsOut;
+    out.layer = layer_u8;
+    out.display = paper_over(layer_u8, composite.paper);
+    return out;
+}
