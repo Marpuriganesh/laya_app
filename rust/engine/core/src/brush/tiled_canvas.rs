@@ -163,6 +163,23 @@ impl TiledCanvas {
         }
     }
 
+    /// Writes the RGBA8 rect (x, y, w, h) from `pixels`, where each row starts `stride` bytes after the last. Returns false
+    /// and writes nothing when the rect leaves the canvas, is empty, or the buffer is too short. Default pixels never
+    /// allocate a tile, so a transparent region stays unallocated.
+    pub fn write_rgba_rect(&mut self, x: u32, y: u32, w: u32, h: u32, pixels: &[u8], stride: usize) -> bool {
+        let fits = w > 0 && h > 0 && u64::from(x) + u64::from(w) <= u64::from(self.width) && u64::from(y) + u64::from(h) <= u64::from(self.height);
+        let row_bytes = w as usize * 4;
+        if !fits || stride < row_bytes || pixels.len() < stride * (h as usize - 1) + row_bytes {
+            return false;
+        }
+        for row in 0..h {
+            let start = row as usize * stride;
+            let source = &pixels[start..start + row_bytes];
+            self.update_row(x, y + row, w, |index, _| Some([source[index * 4], source[index * 4 + 1], source[index * 4 + 2], source[index * 4 + 3]]));
+        }
+        true
+    }
+
     /// Number of tiles that currently hold pixel memory.
     pub fn allocated_tile_count(&self) -> usize {
         self.tiles.iter().filter(|slot| slot.is_some()).count()
@@ -456,3 +473,57 @@ mod tests {
         assert_eq!(canvas.allocated_tile_count(), 1);
     }
 }
+
+#[cfg(test)]
+mod write_rect_tests {
+    use super::*;
+
+    fn bytes_of(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
+        (0..w * h).flat_map(|_| color).collect()
+    }
+
+    #[test]
+    fn writes_a_rect_that_crosses_tile_edges() {
+        let mut canvas = TiledCanvas::new(150, 130);
+        let rect = bytes_of(70, 70, [9, 8, 7, 200]);
+        assert!(canvas.write_rgba_rect(50, 40, 70, 70, &rect, 70 * 4));
+        assert_eq!(canvas.get_pixel(50, 40), Some([9, 8, 7, 200]));
+        assert_eq!(canvas.get_pixel(119, 109), Some([9, 8, 7, 200]));
+        assert_eq!(canvas.get_pixel(120, 110), Some([0, 0, 0, 0]), "just past the rect is untouched");
+        assert_eq!(canvas.get_pixel(49, 40), Some([0, 0, 0, 0]), "left of the rect is untouched");
+    }
+
+    #[test]
+    fn padded_stride_reads_only_the_rect_bytes() {
+        let mut canvas = TiledCanvas::new(8, 2);
+        let mut buffer = vec![0xEEu8; 64];
+        for row in 0..2usize {
+            for x in 0..2usize {
+                buffer[row * 32 + x * 4..row * 32 + x * 4 + 4].copy_from_slice(&[row as u8 + 1, x as u8, 3, 255]);
+            }
+        }
+        assert!(canvas.write_rgba_rect(0, 0, 2, 2, &buffer, 32));
+        assert_eq!(canvas.get_pixel(1, 1), Some([2, 1, 3, 255]));
+    }
+
+    #[test]
+    fn transparent_rect_allocates_nothing() {
+        let mut canvas = TiledCanvas::new(128, 128);
+        assert!(canvas.write_rgba_rect(0, 0, 128, 128, &bytes_of(128, 128, [0, 0, 0, 0]), 128 * 4));
+        assert_eq!(canvas.allocated_tile_count(), 0);
+    }
+
+    #[test]
+    fn zero_negative_and_out_of_range_rects_write_nothing() {
+        let mut canvas = TiledCanvas::new(10, 10);
+        let pixels = bytes_of(10, 10, [5, 5, 5, 255]);
+        assert!(!canvas.write_rgba_rect(0, 0, 0, 5, &pixels, 40), "zero width");
+        assert!(!canvas.write_rgba_rect(0, 0, 5, 0, &pixels, 40), "zero height");
+        assert!(!canvas.write_rgba_rect(8, 0, 5, 1, &pixels, 40), "past the right edge");
+        assert!(!canvas.write_rgba_rect(0, 10, 1, 1, &pixels, 40), "past the bottom edge");
+        assert!(!canvas.write_rgba_rect(0, 0, 10, 10, &pixels[..399], 40), "buffer too short");
+        assert!(!canvas.write_rgba_rect(0, 0, 10, 10, &pixels, 39), "stride shorter than a row");
+        assert_eq!(canvas.allocated_tile_count(), 0, "failed writes leave the canvas alone");
+    }
+}
+
