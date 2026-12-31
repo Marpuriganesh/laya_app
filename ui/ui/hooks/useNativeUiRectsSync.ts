@@ -21,7 +21,7 @@ export interface QueryableDocument {
  * Max rects the native overlay accepts (`MAX_UI_BLOCKING_RECTS` in native_overlay.m).
  * Rects past this are silently dropped natively, so the web side must stay below it.
  */
-export const NATIVE_UI_RECT_LIMIT = 256;
+export const NATIVE_UI_RECT_LIMIT = 1024;
 
 export const NATIVE_UI_SELECTOR =
   '[data-native-ui], [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"], [role="alertdialog"], [data-state="open"], dialog, .native-ui-block, .floating-panel';

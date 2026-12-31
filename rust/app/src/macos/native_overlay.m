@@ -1,7 +1,9 @@
 #import <Cocoa/Cocoa.h>
+#import <string.h>
 #import "native_overlay.h"
+#import "ui_blocking_rects.h"
 
-#define MAX_UI_BLOCKING_RECTS 256
+#define MAX_UI_BLOCKING_RECTS 1024
 
 static BOOL g_modal_open = NO;
 static BOOL g_pan_active = NO;
@@ -17,7 +19,8 @@ static NSRect g_tail_preview_rect = { { 0, 0 }, { 0, 0 } };
 static BOOL g_tail_redraw_pending = NO;
 
 static NSRect g_artboard_rect = { { 0, 0 }, { 0, 0 } };
-static NSRect g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS];
+// Web-space rects [left, top, width, height] from React. Converted to Cocoa y at hit-test time (see ui_blocking_rects.h).
+static float g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS][4];
 static uint32_t g_ui_blocking_count = 0;
 static BOOL g_is_dark_theme = YES;
 // Brush cursor outline, built in Rust. The path is in canvas px, y up, relative to the dab centre. Rebuilt only when
@@ -37,6 +40,7 @@ static float g_tip_outline_radius = 0.0f;
 - (void)handleMouseDown:(NSEvent *)event;
 - (void)handleMouseDragged:(NSEvent *)event;
 - (void)handleMouseUp:(NSEvent *)event;
+- (void)endStrokeWithLostUp;
 - (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY;
 - (NSRect)cursorRectAtX:(float)x y:(float)y;
 @end
@@ -60,12 +64,7 @@ static BOOL is_point_in_ui(NSPoint loc, float winH) {
     }
 
     // 2. Dynamic UI Rectangles registered by React (popovers, modals, zoom pill):
-    for (uint32_t i = 0; i < g_ui_blocking_count; i++) {
-        if (NSPointInRect(loc, g_ui_blocking_rects[i])) {
-            return YES;
-        }
-    }
-    return NO;
+    return ui_web_rects_contain_point(&g_ui_blocking_rects[0][0], g_ui_blocking_count, (float)loc.x, (float)loc.y, winH);
 }
 
 static void release_owned_canvas_pixels(void *info, const void *data, size_t size) {
@@ -340,6 +339,19 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     [self setNeedsDisplayInRect:NSUnionRect([self cursorRectAtX:oldX y:oldY], newRect)];
 }
 
+// Closes a stroke whose mouse-up never arrived (focus change, up delivered to another window). The stroke keeps
+// what it painted so far, the same as a normal pen-up with no tail.
+- (void)endStrokeWithLostUp {
+    if (!g_is_drawing) return;
+    g_is_drawing = NO;
+    int32_t ex = 0, ey = 0, ew = 0, eh = 0;
+    rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
+    g_tail_preview_rect = NSZeroRect;
+    g_tail_redraw_pending = NO;
+    g_last_pressure = 0.0f;
+    [self setNeedsDisplay:YES];
+}
+
 - (void)handleMouseDown:(NSEvent *)event {
     NSPoint loc = [event locationInWindow];
     float oldCursorX = g_cursor_x;
@@ -551,7 +563,9 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     }
 
     // 4. Draw the live brush cursor under the pen nib: the tip outline when Rust has one, else the circle.
-    if (g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(NSMakePoint(g_cursor_x, g_cursor_y), g_artboard_rect)) {
+    float winHeight = (float)self.window.contentView.bounds.size.height;
+    if (g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(NSMakePoint(g_cursor_x, g_cursor_y), g_artboard_rect)
+        && !is_point_in_ui(NSMakePoint(g_cursor_x, g_cursor_y), winHeight)) {
         float diameter = rust_overlay_get_diameter();
         bool sizeDyn = rust_overlay_get_size_dynamics();
         float scaleX = (bufferWidth > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufferWidth) : 1.0f;
@@ -639,20 +653,9 @@ void set_ui_blocking_rects(const float *rects, uint32_t count) {
     // Retain rect data in NSData so we do not read from a dropped Rust buffer
     NSData *data = [NSData dataWithBytes:rects length:(safeCount * 4 * sizeof(float))];
     void (^applyBlock)(void) = ^{
-        NSWindow *window = [g_active_workspace_view window];
-        if (!window) return;
-        float winH = (float)window.contentView.bounds.size.height;
-
-        const float *r = (const float *)[data bytes];
+        // Stored as web rects. is_point_in_ui converts them with the window height current at each event.
+        memcpy(g_ui_blocking_rects, [data bytes], safeCount * 4 * sizeof(float));
         g_ui_blocking_count = safeCount;
-        for (uint32_t i = 0; i < safeCount; i++) {
-            float rx = r[i * 4 + 0];
-            float ry = r[i * 4 + 1];
-            float rw = r[i * 4 + 2];
-            float rh = r[i * 4 + 3];
-            // Convert Web top-left coords to Cocoa bottom-left coords:
-            g_ui_blocking_rects[i] = NSMakeRect(rx, winH - ry - rh, rw, rh);
-        }
     };
 
     if ([NSThread isMainThread]) {
@@ -752,9 +755,15 @@ void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr) {
                         NSPoint loc = [event locationInWindow];
                         float winH = (float)mainCanvasWin.contentView.bounds.size.height;
 
-                        // Hover tracking for brush reticle
+                        // A new press while a stroke is still open means that stroke's mouse-up was lost. End it before
+                        // routing this press, so a press on a panel cannot keep painting the old stroke.
+                        if ([event type] == NSEventTypeLeftMouseDown && g_is_drawing) {
+                            [g_active_workspace_view endStrokeWithLostUp];
+                        }
+
+                        // Hover tracking for brush reticle. Over a panel the reticle is hidden, not moved under it.
                         if ([event type] == NSEventTypeMouseMoved || (!g_is_drawing && [event type] == NSEventTypeTabletPoint)) {
-                            if (NSPointInRect(loc, g_artboard_rect)) {
+                            if (NSPointInRect(loc, g_artboard_rect) && !is_point_in_ui(loc, winH)) {
                                 float oldCursorX = g_cursor_x;
                                 float oldCursorY = g_cursor_y;
                                 g_cursor_x = (float)loc.x;
