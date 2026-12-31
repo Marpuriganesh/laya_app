@@ -203,48 +203,58 @@ export function useDraggableWindow(options: UseDraggableWindowOptions): UseDragg
     return typeof windowHeight === "function" ? windowHeight() : windowHeight;
   }, [windowHeight, measuredHeight]);
 
-  // Compute live boundaries based on current viewport
-  const getBoundaries = useCallback((): WindowBoundaries => {
+  // Bounds for an explicit panel height, against the current viewport.
+  const buildBoundaries = useCallback((panelHeight: number): WindowBoundaries => {
     const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1920;
     const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 1080;
     return calculateWindowBoundaries(
       viewportWidth,
       viewportHeight,
       windowWidth,
-      getEffectiveHeight(),
+      panelHeight,
       64,
       margin,
       anchorRight
     );
-  }, [windowWidth, getEffectiveHeight, margin, anchorRight]);
+  }, [windowWidth, margin, anchorRight]);
+
+  // Compute live boundaries based on current viewport and effective height
+  const getBoundaries = useCallback(
+    (): WindowBoundaries => buildBoundaries(getEffectiveHeight()),
+    [buildBoundaries, getEffectiveHeight]
+  );
+
+  // Re-fits the stored position to new bounds (flush-bottom stays flush, others clamp).
+  const refitPosition = useCallback((nextBounds: WindowBoundaries) => {
+    const previousBounds = lastBoundsRef.current;
+    lastBoundsRef.current = nextBounds;
+    setPosition((prevPosition) => reclampPosition(prevPosition, previousBounds, nextBounds));
+  }, []);
 
   // Observe the rendered element so bounds track its real height (content, collapse, max-height).
+  // The re-fit runs in the observer callback with the new height: a React effect keyed on bounds
+  // would not see height-only changes, which is what made a growing picker drop below the viewport.
   useEffect(() => {
     if (!windowElement || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setMeasuredHeight(windowElement.offsetHeight));
-    // ResizeObserver fires once on observe(), which supplies the initial measurement.
+    const observer = new ResizeObserver(() => {
+      const renderedHeight = windowElement.offsetHeight;
+      setMeasuredHeight(renderedHeight);
+      refitPosition(buildBoundaries(renderedHeight));
+    });
     observer.observe(windowElement);
     return () => {
       observer.disconnect();
       setMeasuredHeight(null);
     };
-  }, [windowElement]);
+  }, [windowElement, buildBoundaries, refitPosition]);
 
-  // Re-fit position whenever bounds change: viewport resize (multi-monitor) or measured height change.
-  // Flush-bottom windows stay flush to the bottom margin; others are clamped.
+  // Viewport resize (multi-monitor, window size) re-fits the position too.
   useEffect(() => {
     if (typeof window === "undefined") return;
-
-    const reclamp = () => {
-      const nextBounds = getBoundaries();
-      const previousBounds = lastBoundsRef.current;
-      lastBoundsRef.current = nextBounds;
-      setPosition((prevPosition) => reclampPosition(prevPosition, previousBounds, nextBounds));
-    };
-
-    window.addEventListener("resize", reclamp);
-    return () => window.removeEventListener("resize", reclamp);
-  }, [getBoundaries]);
+    const handleViewportResize = () => refitPosition(getBoundaries());
+    window.addEventListener("resize", handleViewportResize);
+    return () => window.removeEventListener("resize", handleViewportResize);
+  }, [getBoundaries, refitPosition]);
 
   const handlePointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
     // Ignore interactive controls inside header (buttons, inputs, selects)

@@ -1122,7 +1122,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
           transition={{ duration: 0.16, ease: "easeOut" }}
           ref={mainPopoverRef}
           style={mainPopoverWindowStyle}
-          className="fixed right-4 top-16 z-50 w-[320px] min-h-[520px] h-auto rounded-xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden select-none backdrop-blur-md transition-colors"
+          className="fixed right-4 top-16 z-50 w-[320px] min-h-[520px] max-h-[calc(100vh-80px)] h-auto rounded-xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden select-none backdrop-blur-md transition-colors"
         >
           {/* Layer 1: Top Bar (h: 46px) - Draggable Handle */}
           <div
@@ -1156,6 +1156,8 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
             </div>
           </div>
 
+          {/* Scrollable body: header stays fixed, body scrolls when the viewport is short */}
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col">
           {/* Layer 2: Mode & Contextual Switcher Bar (h: 49px) */}
           <div className="h-[49px] px-4.5 flex items-center justify-between border-t border-zinc-200 dark:border-white/5 shrink-0">
             {/* Left Shape Selector Group */}
@@ -1727,6 +1729,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
               </motion.div>
             )}
           </AnimatePresence>
+        </div>
         </motion.div>
 
         {/* Floating Draggable Sub-Window 1: Gamut Mask */}
