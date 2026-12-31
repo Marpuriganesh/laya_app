@@ -192,3 +192,16 @@ describe("reclampPosition", () => {
     expect(reclampPosition({ x: 0, y: 400 }, null, { minX: -1000, maxX: 0, minY: 0, maxY: 300 })).toEqual({ x: 0, y: 300 });
   });
 });
+
+describe("ColorPicker bottom re-clamp (320px main, 520 -> 562 when harmony wheel opens)", () => {
+  it("keeps the flush-bottom picker 16px above the viewport bottom after it grows", () => {
+    const vw = 1440;
+    const vh = 900;
+    const before = calculateWindowBoundaries(vw, vh, 320, 520, 64, 16, 16);
+    const after = calculateWindowBoundaries(vw, vh, 320, 562, 64, 16, 16);
+    const flush = reclampPosition({ x: 0, y: before.maxY }, null, before);
+    const regrown = reclampPosition(flush, before, after);
+    expect(regrown.y).toBe(after.maxY);
+    expect(64 + 562 + regrown.y).toBe(vh - 16);
+  });
+});

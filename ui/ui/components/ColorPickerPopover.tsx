@@ -119,6 +119,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
   const {
     headerProps: mainHeaderDragProps,
     windowStyle: mainPopoverWindowStyle,
+    windowRef: mainPopoverRef,
   } = useDraggableWindow({
     initialOffset: { x: 0, y: 0 },
     windowWidth: 320,
@@ -132,6 +133,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
   const {
     headerProps: gamutHeaderDragProps,
     windowStyle: gamutWindowStyle,
+    windowRef: gamutWindowRef,
   } = useDraggableWindow({
     initialOffset: { x: -262, y: 40 },
     windowWidth: 250,
@@ -145,6 +147,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
   const {
     headerProps: gridHeaderDragProps,
     windowStyle: gridWindowStyle,
+    windowRef: gridWindowRef,
   } = useDraggableWindow({
     initialOffset: { x: -262, y: 60 },
     windowWidth: 250,
@@ -1117,6 +1120,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.95 }}
           transition={{ duration: 0.16, ease: "easeOut" }}
+          ref={mainPopoverRef}
           style={mainPopoverWindowStyle}
           className="fixed right-4 top-16 z-50 w-[320px] min-h-[520px] h-auto rounded-xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden select-none backdrop-blur-md transition-colors"
         >
@@ -1736,6 +1740,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             transition={{ duration: 0.16, ease: "easeOut" }}
+            ref={gamutWindowRef}
             style={gamutWindowStyle}
             className="fixed right-4 top-16 z-[55] w-[250px] rounded-xl bg-white/95 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 shadow-2xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5"
           >
@@ -1856,6 +1861,7 @@ export const ColorPickerPopover: FC<ColorPickerPopoverProps> = ({
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             transition={{ duration: 0.16, ease: "easeOut" }}
+            ref={gridWindowRef}
             style={gridWindowStyle}
             className="fixed right-4 top-16 z-[55] w-[250px] rounded-xl bg-white/95 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 shadow-2xl p-3 text-zinc-900 dark:text-zinc-200 select-none flex flex-col gap-2.5"
           >
