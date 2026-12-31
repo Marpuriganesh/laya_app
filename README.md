@@ -122,7 +122,7 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 │       ├── core/           # sketch_core: pure Rust drawing engine (dabs, dynamics, trajectory, composition)
 │       ├── lab/            # brush_lab: CLI brush test tool
 │       └── playground/     # sketch_native: standalone native AppKit POC for brush testing
-├── ui/                     # Frontend: React 19 + Vite + pnpm (run pnpm commands from here)
+├── ui/                     # Frontend: React 19 + Vite (pnpm workspace package; run pnpm commands from the repo root)
 │   ├── package.json        # Node scripts and dependencies (single package, no pnpm workspaces)
 │   ├── pnpm-lock.yaml, vite.config.ts, tsconfig*.json, eslint.config.js, components.json, index.html
 │   ├── public/             # Static assets served by Vite
@@ -162,9 +162,9 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
    cd sketch_app
    ```
 
-2. **Install frontend dependencies** (all `pnpm` commands below run from `ui/`):
+2. **Install dependencies** (all `pnpm` commands below run from the repo root; `pnpm-workspace.yaml` links the `ui/` package):
    ```bash
-   cd ui && pnpm install --frozen-lockfile
+   pnpm install --frozen-lockfile
    ```
 
 3. **Compile the Rust core to WebAssembly**:
@@ -208,7 +208,7 @@ We welcome early contributors, artists, and testers! Whether you want to improve
 
 1. Check existing issues or open a discussion describing your idea.
 2. Read [`AGENTS.md`](./AGENTS.md) for architectural mandates (especially the rule that all drawing math lives in `rust/engine/core`).
-3. Ensure all automated tests pass (`pnpm test` in `ui/` and `cargo test`) before opening a pull request.
+3. Ensure all automated tests pass (`pnpm test` from the repo root and `cargo test`) before opening a pull request.
 
 ---
 

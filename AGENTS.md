@@ -9,12 +9,13 @@ Brush engine that is compatible with Krita's Pixel brush engine, so Krita brush 
 - `rust/engine/core/`: `sketch_core` Rust drawing engine (brush, raster, dynamics). Source of truth for drawing math.
 - `rust/engine/lab/`, `rust/engine/playground/`: brush test CLI and native AppKit POC.
 - `rust/app/`: Tauri v2 host, macOS AppKit overlay, IPC commands (`rust/app/src/brush_commands.rs`), `tauri.conf.json`.
-- `ui/`: React + Vite frontend and the only pnpm project (`package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `tsconfig*.json`, `eslint.config.js`). Source folders live directly under `ui/` (`ui/engine`, `ui/ui`, `ui/input`, `ui/types`, `ui/App.tsx`). Also `ui/public/` and `ui/scripts/`.
+- Root: pnpm workspace (`pnpm-workspace.yaml` lists `ui`; `pnpm-lock.yaml` lives at the root) with a private `package.json` whose scripts forward to `ui/`.
+- `ui/`: React + Vite frontend, the only workspace package (`package.json`, `vite.config.ts`, `tsconfig*.json`, `eslint.config.js`). Source folders live directly under `ui/` (`ui/engine`, `ui/ui`, `ui/input`, `ui/types`, `ui/App.tsx`). Also `ui/public/` and `ui/scripts/`.
 - `resources/`: brushes, patterns, presets bundled into the app. `docs/`: `TRACKING.md`, `known-issues.md`, plans, `spec/`, `designs/` (design source files).
 - Root: `Cargo.toml` (Cargo workspace), `Cargo.lock`, `LICENSE`, `README.md`, `AGENTS.md`.
 - Ignored and local-only: `target/`, `test-brushes/`, `ui/node_modules/`, `ui/dist/`.
 
-**pnpm commands run from `ui/`** (`cd ui && pnpm test`, `pnpm dev`, `pnpm build`, `pnpm lint`, `pnpm tauri dev`). There is no root `package.json`. `pnpm tauri` sets `TAURI_APP_PATH=../rust/app` because the Tauri CLI only searches downward for `tauri.conf.json`.
+**pnpm commands run from the repo root** (`pnpm install --frozen-lockfile`, `pnpm test`, `pnpm dev`, `pnpm build`, `pnpm lint`, `pnpm tauri dev`). The root scripts forward to `ui/` via `pnpm --filter laya`. `ui/` still has its own scripts, and `pnpm tauri` there sets `TAURI_APP_PATH=../rust/app` because the Tauri CLI only searches downward for `tauri.conf.json`.
 
 ## Rust-first rule (mandatory)
 - Drawing, raster, blending, brush dynamics, and texture logic live only in `rust/engine/core`.
