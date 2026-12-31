@@ -3,6 +3,7 @@ use tauri::Manager;
 pub mod brush_commands;
 pub mod brush_record;
 pub mod brush_library;
+pub mod initial_brush;
 pub mod brush_preview;
 pub mod preset_apply;
 pub mod preset_commands;

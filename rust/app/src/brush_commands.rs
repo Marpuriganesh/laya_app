@@ -77,7 +77,7 @@ static NATIVE_EVENT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
-    let config = guard.as_ref().map(|s| s.engine.config.clone()).unwrap_or_else(BrushConfig::native_app_default);
+    let config = guard.as_ref().map(|s| s.engine.config.clone()).unwrap_or_else(crate::initial_brush::startup_brush_config);
     // A new canvas keeps the zoom the artboard last reported, so velocity does not jump back to 1.0.
     let canvas_px_per_point = guard.as_ref().map_or(1.0, |s| s.engine.canvas_px_per_point);
 
