@@ -11,6 +11,8 @@ static float g_last_tilt_y = 0.0f;
 static float g_cursor_x = -100.0f;
 static float g_cursor_y = -100.0f;
 static BOOL g_is_drawing = NO;
+// Artboard-space rect of the release-tail preview last computed, so its old pixels can be invalidated.
+static NSRect g_tail_preview_rect = { { 0, 0 }, { 0, 0 } };
 
 static NSRect g_artboard_rect = { { 0, 0 }, { 0, 0 } };
 static NSRect g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS];
@@ -196,6 +198,37 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     return NSMakeRect(minX - pad, minY - pad, (maxX - minX) + pad * 2.0f, (maxY - minY) + pad * 2.0f);
 }
 
+- (NSRect)artboardRectForCanvasRectX:(int32_t)cx y:(int32_t)cy w:(int32_t)cw h:(int32_t)ch bufferWidth:(int32_t)bufW bufferHeight:(int32_t)bufH {
+    // The view is not flipped, and canvas row 0 is the artboard top edge.
+    float scaleX = g_artboard_rect.size.width / (float)bufW;
+    float scaleY = g_artboard_rect.size.height / (float)bufH;
+    return NSMakeRect(g_artboard_rect.origin.x + cx * scaleX,
+                      g_artboard_rect.origin.y + g_artboard_rect.size.height - (cy + ch) * scaleY,
+                      cw * scaleX,
+                      ch * scaleY);
+}
+
+// Current release-tail preview rect in artboard space, or an empty rect when there is no preview.
+- (NSRect)currentTailPreviewRect {
+    int32_t rectX = 0, rectY = 0, rectW = 0, rectH = 0;
+    int32_t bufW = 0, bufH = 0;
+    if (!rust_overlay_get_tail_preview(&rectX, &rectY, &rectW, &rectH)) return NSZeroRect;
+    rust_overlay_get_pixels(&bufW, &bufH);
+    if (rectW <= 0 || rectH <= 0 || bufW <= 0 || bufH <= 0) return NSZeroRect;
+    return [self artboardRectForCanvasRectX:rectX y:rectY w:rectW h:rectH bufferWidth:bufW bufferHeight:bufH];
+}
+
+// The tail preview is only repainted where drawRect runs, so the old tail must be invalidated when it moves,
+// or its pixels stay on screen until something else repaints that area. Invalidates the old rect, the new rect and the dirty rect.
+- (void)invalidateTailPreviewWithDirtyRect:(NSRect)dirtyRect {
+    NSRect nextRect = [self currentTailPreviewRect];
+    NSRect invalid = dirtyRect;
+    if (!NSIsEmptyRect(g_tail_preview_rect)) invalid = NSUnionRect(invalid, g_tail_preview_rect);
+    if (!NSIsEmptyRect(nextRect)) invalid = NSUnionRect(invalid, nextRect);
+    g_tail_preview_rect = nextRect;
+    [self setNeedsDisplayInRect:invalid];
+}
+
 - (void)handleMouseDown:(NSEvent *)event {
     NSPoint loc = [event locationInWindow];
     g_cursor_x = (float)loc.x;
@@ -223,7 +256,7 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     int32_t dx = 0, dy = 0, dw = 0, dh = 0;
     bool hasDirty = rust_overlay_begin_stroke_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
     if (hasDirty && dw > 0 && dh > 0) {
-        [self setNeedsDisplayInRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
+        [self invalidateTailPreviewWithDirtyRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
         [self setNeedsDisplay:YES];
     }
@@ -255,7 +288,7 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     int32_t dx = 0, dy = 0, dw = 0, dh = 0;
     bool hasDirty = rust_overlay_paint_event_tilt_dirty((float)cp.x, (float)cp.y, pressure, [event timestamp], tiltX, tiltY, &dx, &dy, &dw, &dh);
     if (hasDirty && dw > 0 && dh > 0) {
-        [self setNeedsDisplayInRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
+        [self invalidateTailPreviewWithDirtyRect:[self windowRectFromCanvasRectX:dx y:dy w:dw h:dh]];
     } else {
         [self setNeedsDisplay:YES];
     }
@@ -272,6 +305,9 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
         g_is_drawing = NO;
         int32_t ex = 0, ey = 0, ew = 0, eh = 0;
         rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
+        // Pen up: the tail is committed or dropped, so no preview rect survives and the reticle returns to nominal size.
+        g_tail_preview_rect = NSZeroRect;
+        g_last_pressure = 0.0f;
         [self setNeedsDisplay:YES];
     }
 }
@@ -312,13 +348,7 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
         return;
     }
 
-    // Map the canvas rect to artboard space. The view is not flipped, and canvas row 0 is the artboard top edge.
-    float scaleX = g_artboard_rect.size.width / (float)bufW;
-    float scaleY = g_artboard_rect.size.height / (float)bufH;
-    NSRect tailRect = NSMakeRect(g_artboard_rect.origin.x + rectX * scaleX,
-                                 g_artboard_rect.origin.y + g_artboard_rect.size.height - (rectY + rectH) * scaleY,
-                                 rectW * scaleX,
-                                 rectH * scaleY);
+    NSRect tailRect = [self artboardRectForCanvasRectX:rectX y:rectY w:rectW h:rectH bufferWidth:bufW bufferHeight:bufH];
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, tailPixels, (size_t)rectW * rectH * 4, NULL);
