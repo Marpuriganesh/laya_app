@@ -1,5 +1,6 @@
 use crate::brush::blend::ColorBlendMode;
 use crate::brush::canvas::CanvasView;
+use crate::brush::tiled_canvas::TiledCanvas;
 
 /// Distinguishes the functional behavior and storage backend of a layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,13 +41,13 @@ impl LayerMask {
 
 /// Represents an individual raster or vector layer in the drawing canvas.
 ///
-/// Each layer owns its RGBA8 pixel buffer (`CanvasView`), an opacity factor,
+/// Each layer owns its sparse RGBA8 pixel buffer (`TiledCanvas`, unpainted tiles cost no memory), an opacity factor,
 /// a color blend mode, visibility, lock flags, clipping mask status, and optional layer mask.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     pub id: String,
     pub name: String,
-    pub buffer: CanvasView,
+    pub buffer: TiledCanvas,
     pub opacity: f32,
     pub blend_mode: ColorBlendMode,
     pub visible: bool,
@@ -65,7 +66,7 @@ impl Layer {
         Self {
             id,
             name,
-            buffer: CanvasView::with_color(width, height, [0, 0, 0, 0]),
+            buffer: TiledCanvas::new(width, height),
             opacity: 1.0,
             blend_mode: ColorBlendMode::Normal,
             visible: true,
@@ -84,7 +85,7 @@ impl Layer {
         Self {
             id,
             name,
-            buffer: CanvasView::with_color(width, height, [0, 0, 0, 0]),
+            buffer: TiledCanvas::new(width, height),
             opacity: 1.0,
             blend_mode: ColorBlendMode::Normal,
             visible: true,
@@ -103,7 +104,7 @@ impl Layer {
         Self {
             id,
             name,
-            buffer: CanvasView::with_color(width, height, fill),
+            buffer: TiledCanvas::with_color(width, height, fill),
             opacity: 1.0,
             blend_mode: ColorBlendMode::Normal,
             visible: true,
@@ -137,6 +138,7 @@ impl Layer {
     }
 
     /// Clears the layer's pixel buffer to transparent `[0, 0, 0, 0]` or a specified fill color.
+    /// Clearing to transparent frees the layer's tiles.
     pub fn clear(&mut self, color: [u8; 4]) {
         self.buffer.clear(color);
     }
@@ -235,7 +237,7 @@ mod tests {
         let mut layer = Layer::new("orig".into(), "Original".into(), 10, 10);
         layer.set_opacity(0.75);
         layer.set_blend_mode(ColorBlendMode::Multiply);
-        layer.buffer.as_mut_slice()[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        layer.set_pixel(0, 0, [255, 0, 0, 255]);
 
         let dup = layer.duplicate("dup-1".into(), "Copy".into());
         assert_eq!(dup.id, "dup-1");
@@ -243,6 +245,30 @@ mod tests {
         assert_eq!(dup.opacity, 0.75);
         assert_eq!(dup.blend_mode, ColorBlendMode::Multiply);
         assert_eq!(dup.buffer.get_pixel(0, 0), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn new_layer_allocates_no_tiles_and_clear_frees_them() {
+        let mut layer = Layer::new("layer-1".into(), "Layer 1".into(), 2480, 3508);
+        assert_eq!(layer.buffer.allocated_bytes(), 0, "empty layer holds no pixel memory");
+
+        layer.set_pixel(10, 10, [1, 2, 3, 255]);
+        layer.set_pixel(2000, 3000, [4, 5, 6, 255]);
+        assert_eq!(layer.buffer.allocated_tile_count(), 2);
+
+        layer.clear([0, 0, 0, 0]);
+        assert_eq!(layer.buffer.allocated_bytes(), 0);
+        assert_eq!(layer.buffer.get_pixel(10, 10), Some([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn layer_with_color_matches_flat_fill_and_zero_size_is_empty() {
+        let layer = Layer::with_color("c".into(), "Color".into(), 70, 3, [7, 8, 9, 255]);
+        assert_eq!(layer.buffer.to_flat(), CanvasView::with_color(70, 3, [7, 8, 9, 255]));
+
+        let empty = Layer::new("z".into(), "Zero".into(), 0, 0);
+        assert_eq!(empty.buffer.get_pixel(0, 0), None);
+        assert_eq!(empty.buffer.allocated_bytes(), 0);
     }
 
     #[test]

@@ -187,6 +187,17 @@ impl PixelSurface for CanvasView {
         let idx = (y as usize * self.stride) + (x as usize * 4);
         self.buffer[idx..idx + 4].copy_from_slice(&color);
     }
+
+    #[inline]
+    fn update_row(&mut self, x: u32, y: u32, count: u32, mut update: impl FnMut(usize, [u8; 4]) -> Option<[u8; 4]>) {
+        for index in 0..count as usize {
+            let column = x + index as u32;
+            let current = self.read_pixel(column, y);
+            if let Some(color) = update(index, current) {
+                self.write_pixel(column, y, color);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

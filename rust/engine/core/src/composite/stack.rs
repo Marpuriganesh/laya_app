@@ -1,5 +1,6 @@
 use crate::brush::blend::{composite_pixel, ColorBlendMode};
 use crate::brush::canvas::CanvasView;
+use crate::brush::tiled_canvas::{TileRun, TILE_SIZE};
 use crate::brush::rect::Rect;
 use crate::composite::layer::{EditTarget, Layer};
 
@@ -465,23 +466,35 @@ impl CompositeStack {
             return;
         }
 
-        let bg = if self.background_visible {
-            self.background_color
-        } else {
-            [0, 0, 0, 0]
-        };
-
+        let bg = self.paper_color();
         let stride = self.display_framebuffer.stride;
+        let layers: Vec<&Layer> = self.layers.iter().collect();
+        let mut runs = Vec::with_capacity(layers.len());
 
         for y in y_start..y_end {
             let row_offset = (y as usize) * stride;
+            for_each_tile_segment(x_start, x_end, |x, count| {
+                read_layer_runs(&layers, x, y, count, &mut runs);
+                let first = row_offset + (x as usize * 4);
+                let span = &mut self.display_framebuffer.buffer[first..first + count as usize * 4];
+                if runs.iter().all(|run| matches!(run, TileRun::Transparent)) {
+                    fill_paper(span, bg);
+                    return;
+                }
+                for (j, pixel) in span.chunks_exact_mut(4).enumerate() {
+                    let pixel_offset = first + j * 4;
+                    pixel.copy_from_slice(&composite_pixel_stack(&layers, &runs, bg, j, pixel_offset));
+                }
+            });
+        }
+    }
 
-            for x in x_start..x_end {
-                let pixel_offset = row_offset + (x as usize * 4);
-                let color = composite_pixel_stack(self.layers.iter(), bg, pixel_offset);
-                self.display_framebuffer.buffer[pixel_offset..pixel_offset + 4]
-                    .copy_from_slice(&color);
-            }
+    /// Color behind every layer: the paper when visible, otherwise transparent.
+    fn paper_color(&self) -> [u8; 4] {
+        if self.background_visible {
+            self.background_color
+        } else {
+            [0, 0, 0, 0]
         }
     }
 
@@ -495,19 +508,30 @@ impl CompositeStack {
         if x_start >= x_end || y_start >= y_end {
             return Vec::new();
         }
-        let bg = if self.background_visible { self.background_color } else { [0, 0, 0, 0] };
+        let bg = self.paper_color();
         let stride = self.display_framebuffer.stride;
         let layers = self.layers.iter().enumerate().map(|(index, layer)| {
             if index == layer_index { replacement } else { layer }
         });
         let layers: Vec<&Layer> = layers.collect();
+        let mut runs = Vec::with_capacity(layers.len());
         let mut out = Vec::with_capacity(((x_end - x_start) * (y_end - y_start) * 4) as usize);
         for y in y_start..y_end {
             let row_offset = (y as usize) * stride;
-            for x in x_start..x_end {
-                let pixel_offset = row_offset + (x as usize * 4);
-                out.extend_from_slice(&composite_pixel_stack(layers.iter().copied(), bg, pixel_offset));
-            }
+            for_each_tile_segment(x_start, x_end, |x, count| {
+                read_layer_runs(&layers, x, y, count, &mut runs);
+                let first = row_offset + (x as usize * 4);
+                if runs.iter().all(|run| matches!(run, TileRun::Transparent)) {
+                    for _ in 0..count {
+                        out.extend_from_slice(&bg);
+                    }
+                    return;
+                }
+                for j in 0..count as usize {
+                    let pixel_offset = first + j * 4;
+                    out.extend_from_slice(&composite_pixel_stack(&layers, &runs, bg, j, pixel_offset));
+                }
+            });
         }
         out
     }
@@ -527,12 +551,41 @@ impl CompositeStack {
     }
 }
 
-/// Composites every visible layer, bottom to top, over `bg` at one pixel. Shared by the display
+/// Calls `visit(x, count)` for consecutive spans covering columns `x_start..x_end`, each lying in
+/// one tile column, so every layer contributes one borrowed tile run per span.
+fn for_each_tile_segment(x_start: u32, x_end: u32, mut visit: impl FnMut(u32, u32)) {
+    let mut x = x_start;
+    while x < x_end {
+        let count = (TILE_SIZE - x % TILE_SIZE).min(x_end - x);
+        visit(x, count);
+        x += count;
+    }
+}
+
+/// Sets every RGBA8 pixel of `span` to `bg`. Used for spans where no layer has pixels, which
+/// composite to the paper color exactly, so the per-layer blend can be skipped.
+fn fill_paper(span: &mut [u8], bg: [u8; 4]) {
+    for pixel in span.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&bg);
+    }
+}
+
+/// Fills `runs` with each layer's pixels for the `count` columns from `x` on row `y`, in `layers` order.
+/// The spans are in bounds by construction, so an impossible span reads as transparent.
+fn read_layer_runs<'a>(layers: &[&'a Layer], x: u32, y: u32, count: u32, runs: &mut Vec<TileRun<'a>>) {
+    runs.clear();
+    runs.extend(layers.iter().map(|layer| layer.buffer.run_in_tile(x, y, count).unwrap_or(TileRun::Transparent)));
+}
+
+/// Composites every visible layer, bottom to top, over `bg` at span index `j` of the current run.
+/// `runs` holds each layer's pixels for that span, in `layers` order. Shared by the display
 /// composite and the release-tail preview so both produce identical pixels.
-fn composite_pixel_stack<'a>(layers: impl Iterator<Item = &'a Layer>, bg: [u8; 4], pixel_offset: usize) -> [u8; 4] {
+/// Masks and the display stay flat and are read at `pixel_offset`.
+#[inline(always)]
+fn composite_pixel_stack(layers: &[&Layer], runs: &[TileRun], bg: [u8; 4], j: usize, pixel_offset: usize) -> [u8; 4] {
     let mut current_color = bg;
     let mut current_base_alpha: u8 = 0;
-    for layer in layers {
+    for (layer, run) in layers.iter().zip(runs) {
         if !layer.visible || layer.opacity <= 0.0001 {
             if !layer.is_clipped {
                 current_base_alpha = 0;
@@ -540,8 +593,8 @@ fn composite_pixel_stack<'a>(layers: impl Iterator<Item = &'a Layer>, bg: [u8; 4
             continue;
         }
 
-        let l_buf = &layer.buffer.buffer;
-        let mut src_a = l_buf[pixel_offset + 3];
+        let layer_pixel = run.pixel(j);
+        let mut src_a = layer_pixel[3];
 
         // Modulate by layer mask channel if present and active
         if let Some(ref mask) = layer.mask {
@@ -570,12 +623,7 @@ fn composite_pixel_stack<'a>(layers: impl Iterator<Item = &'a Layer>, bg: [u8; 4
             continue;
         }
 
-        let src = [
-            l_buf[pixel_offset],
-            l_buf[pixel_offset + 1],
-            l_buf[pixel_offset + 2],
-            src_a,
-        ];
+        let src = [layer_pixel[0], layer_pixel[1], layer_pixel[2], src_a];
 
         // Ultra-fast integer path for standard Normal layer composited over solid paper
         if layer.blend_mode == ColorBlendMode::Normal && layer.opacity >= 0.999 && current_color[3] == 255 {
@@ -614,6 +662,54 @@ mod tests {
             stack.display_framebuffer.get_pixel(0, 0),
             Some([255, 255, 255, 255])
         );
+    }
+
+    /// Display the stack should show, built one pixel at a time from `get_pixel` (no tile spans).
+    fn per_pixel_reference(stack: &CompositeStack) -> Vec<u8> {
+        let bg = if stack.background_visible { stack.background_color } else { [0, 0, 0, 0] };
+        let layers: Vec<&Layer> = stack.layers.iter().collect();
+        let mut out = Vec::new();
+        for y in 0..stack.height {
+            for x in 0..stack.width {
+                let bytes: Vec<Vec<u8>> = layers.iter().map(|layer| layer.buffer.get_pixel(x, y).unwrap().to_vec()).collect();
+                let runs: Vec<TileRun> = bytes.iter().map(|b| TileRun::Bytes(b)).collect();
+                let pixel_offset = ((y * stack.width + x) * 4) as usize;
+                out.extend_from_slice(&composite_pixel_stack(&layers, &runs, bg, 0, pixel_offset));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn composite_matches_per_pixel_reference_across_tile_edges_and_clipping() {
+        let mut stack = CompositeStack::with_background(130, 70, [200, 210, 220, 255], true);
+        stack.get_layer_mut("layer-1").unwrap().set_pixel(63, 3, [10, 20, 30, 128]);
+        stack.get_layer_mut("layer-1").unwrap().set_pixel(64, 3, [40, 50, 60, 255]);
+        stack.add_layer("layer-2".into(), "Multiply".into()).unwrap();
+        stack.set_layer_blend_mode("layer-2", ColorBlendMode::Multiply);
+        for x in 58..70 {
+            stack.get_layer_mut("layer-2").unwrap().set_pixel(x, 3, [90, 90, 90, 200]);
+        }
+        stack.add_layer("layer-3".into(), "Clipped".into()).unwrap();
+        stack.set_layer_clipped("layer-3", true);
+        stack.get_layer_mut("layer-3").unwrap().set_pixel(64, 3, [255, 0, 0, 255]);
+        stack.get_layer_mut("layer-3").unwrap().set_pixel(100, 60, [0, 0, 255, 255]);
+
+        stack.composite_all();
+
+        assert_eq!(stack.display_framebuffer.buffer, per_pixel_reference(&stack));
+    }
+
+    #[test]
+    fn composite_rect_outside_canvas_or_empty_changes_nothing() {
+        let mut stack = CompositeStack::new(70, 70);
+        stack.get_layer_mut("layer-1").unwrap().set_pixel(1, 1, [9, 9, 9, 255]);
+        let before = stack.display_framebuffer.clone();
+        stack.composite_rect(&Rect::new(0, 0, 0, 10));
+        stack.composite_rect(&Rect::new(-50, -50, 10, 10));
+        stack.composite_rect(&Rect::new(70, 0, 5, 5));
+        assert_eq!(stack.display_framebuffer, before);
+        assert!(stack.composite_rect_with_layer(&Rect::new(70, 0, 5, 5), 0, &stack.layers[0]).is_empty());
     }
 
     #[test]
@@ -669,7 +765,7 @@ mod tests {
         // Paint red pixel on active layer
         {
             let active = stack.active_layer_mut().unwrap();
-            active.buffer.as_mut_slice()[0..4].copy_from_slice(&[255, 0, 0, 255]);
+            active.buffer.set_pixel(0, 0, [255, 0, 0, 255]);
         }
 
         // Composite dirty rect of (0, 0, 1, 1)
@@ -698,7 +794,7 @@ mod tests {
         // Paint 50% gray (128, 128, 128, 255) on Layer 2
         {
             let active = stack.active_layer_mut().unwrap();
-            active.buffer.as_mut_slice()[0..4].copy_from_slice(&[128, 128, 128, 255]);
+            active.buffer.set_pixel(0, 0, [128, 128, 128, 255]);
         }
 
         stack.composite_rect(&Rect::new(0, 0, 1, 1));
@@ -718,7 +814,7 @@ mod tests {
         // Layer 1 has color [100, 100, 100, 255]
         {
             let l1 = stack.active_layer_mut().unwrap();
-            l1.buffer.as_mut_slice()[0..4].copy_from_slice(&[100, 100, 100, 255]);
+            l1.buffer.set_pixel(0, 0, [100, 100, 100, 255]);
         }
 
         // Add Layer 2 with Parallel blend mode and color [200, 200, 200, 255]
@@ -726,7 +822,7 @@ mod tests {
         stack.set_layer_blend_mode("layer-2", ColorBlendMode::Parallel);
         {
             let l2 = stack.active_layer_mut().unwrap();
-            l2.buffer.as_mut_slice()[0..4].copy_from_slice(&[200, 200, 200, 255]);
+            l2.buffer.set_pixel(0, 0, [200, 200, 200, 255]);
         }
 
         stack.composite_all();
@@ -746,7 +842,7 @@ mod tests {
         // Paint black on Layer 1
         {
             let l1 = stack.active_layer_mut().unwrap();
-            l1.buffer.as_mut_slice()[0..4].copy_from_slice(&[0, 0, 0, 255]);
+            l1.buffer.set_pixel(0, 0, [0, 0, 0, 255]);
         }
 
         // At 100% opacity, output is black
@@ -775,10 +871,8 @@ mod tests {
         stack.add_layer("layer-2".into(), "Layer 2".into()).unwrap();
 
         // Paint red on layer 1, blue on layer 2
-        stack.get_layer_mut("layer-1").unwrap().buffer.as_mut_slice()[0..4]
-            .copy_from_slice(&[255, 0, 0, 255]);
-        stack.get_layer_mut("layer-2").unwrap().buffer.as_mut_slice()[0..4]
-            .copy_from_slice(&[0, 0, 255, 255]);
+        stack.get_layer_mut("layer-1").unwrap().buffer.set_pixel(0, 0, [255, 0, 0, 255]);
+        stack.get_layer_mut("layer-2").unwrap().buffer.set_pixel(0, 0, [0, 0, 255, 255]);
 
         // Default: layer-2 is on top -> blue
         stack.composite_all();

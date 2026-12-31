@@ -57,7 +57,7 @@ fn clip_to_canvas(rect: &Rect, width: u32, height: u32) -> Option<Rect> {
 mod tests {
     use super::*;
     use crate::brush::config::BrushConfig;
-    use crate::brush::canvas::CanvasView;
+    use crate::brush::tiled_canvas::TiledCanvas;
     use crate::stroke::event::StrokeEvent;
 
     fn ink_config(is_erase: bool) -> BrushConfig {
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(preview.pixels.len(), (rect.w * rect.h * 4) as usize);
     }
 
-    fn inked_pixels_in(buffer: &CanvasView, rect: &Rect) -> usize {
+    fn inked_pixels_in(buffer: &TiledCanvas, rect: &Rect) -> usize {
         let mut count = 0;
         for y in rect.y..rect.y + rect.h {
             for x in rect.x..rect.x + rect.w {

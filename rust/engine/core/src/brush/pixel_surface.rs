@@ -13,6 +13,11 @@ pub trait PixelSurface {
     fn read_pixel(&self, x: u32, y: u32) -> [u8; 4];
     /// Writes RGBA at (x, y). Caller guarantees the coordinate is in bounds.
     fn write_pixel(&mut self, x: u32, y: u32, color: [u8; 4]);
+    /// Updates `count` pixels of row `y` starting at column `x`. For each pixel, `update(index, current)`
+    /// gets the pixel's position in the span (0-based) and its current RGBA, and returns the RGBA to
+    /// store, or None to leave it. Caller guarantees the span is in bounds.
+    /// Same result as read/write per pixel; a tiled surface can look up each tile once per run.
+    fn update_row(&mut self, x: u32, y: u32, count: u32, update: impl FnMut(usize, [u8; 4]) -> Option<[u8; 4]>);
 }
 
 #[cfg(test)]
@@ -64,6 +69,59 @@ mod tests {
 
     fn base_config() -> BrushConfig {
         BrushConfig { diameter: 24.0, spacing: 0.15, softness: 0.4, antialias: true, color: [200, 30, 60, 255], ..BrushConfig::default() }
+    }
+
+    /// Applies the same row updates to a flat and a tiled canvas and asserts they match pixel for pixel.
+    fn assert_update_row_matches(tiled: &mut TiledCanvas, flat: &mut CanvasView, x: u32, y: u32, count: u32) {
+        let update = |index: usize, current: [u8; 4]| {
+            // Changes every other pixel; writes the default on some pixels to exercise unallocated tiles.
+            (index % 2 == 0).then(|| if index % 5 == 0 { [0, 0, 0, 0] } else { [index as u8, current[1], 9, 255] })
+        };
+        tiled.update_row(x, y, count, update);
+        flat.update_row(x, y, count, update);
+    }
+
+    #[test]
+    fn update_row_matches_flat_across_tile_edges() {
+        let (w, h) = (200u32, 130u32);
+        let mut tiled = TiledCanvas::new(w, h);
+        let mut flat = CanvasView::with_color(w, h, [0, 0, 0, 0]);
+        for &(x, y, count) in &[(0u32, 0u32, 200u32), (60, 64, 10), (63, 65, 2), (120, 128, 80), (5, 5, 1)] {
+            assert_update_row_matches(&mut tiled, &mut flat, x, y, count);
+        }
+        assert_eq!(tiled.to_flat(), flat);
+    }
+
+    #[test]
+    fn update_row_default_writes_do_not_allocate_tiles() {
+        let mut tiled = TiledCanvas::new(200, 200);
+        tiled.update_row(0, 0, 200, |_, _| Some([0, 0, 0, 0]));
+        assert_eq!(tiled.allocated_tile_count(), 0);
+        tiled.update_row(0, 0, 200, |_, _| None);
+        assert_eq!(tiled.allocated_tile_count(), 0, "unchanged pixels allocate nothing");
+    }
+
+    #[test]
+    fn update_row_zero_count_and_edge_span_are_handled() {
+        let (w, h) = (100u32, 70u32);
+        let mut tiled = TiledCanvas::new(w, h);
+        let mut flat = CanvasView::with_color(w, h, [0, 0, 0, 0]);
+        assert_update_row_matches(&mut tiled, &mut flat, 0, 0, 0);
+        assert_eq!(tiled.allocated_tile_count(), 0, "zero-length span changes nothing");
+        assert_update_row_matches(&mut tiled, &mut flat, w - 3, h - 1, 3);
+        assert_eq!(tiled.to_flat(), flat);
+    }
+
+    #[test]
+    fn update_row_callback_gets_span_index_and_current_color() {
+        let mut tiled = TiledCanvas::new(130, 10);
+        tiled.set_pixel(65, 2, [7, 7, 7, 7]);
+        let mut seen = Vec::new();
+        tiled.update_row(63, 2, 4, |index, current| {
+            seen.push((index, current));
+            None
+        });
+        assert_eq!(seen, vec![(0, [0, 0, 0, 0]), (1, [0, 0, 0, 0]), (2, [7, 7, 7, 7]), (3, [0, 0, 0, 0])]);
     }
 
     #[test]

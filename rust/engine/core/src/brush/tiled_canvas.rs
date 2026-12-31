@@ -21,13 +21,51 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// Creates a tile filled with the default (transparent) color.
-    fn new_default() -> Self {
+    /// RGBA8 at (x, y) for coordinates inside this tile's slot. One bounds check per pixel.
+    #[inline(always)]
+    fn pixel_at(&self, x: u32, y: u32) -> [u8; 4] {
+        let idx = tile_byte_offset(x, y);
+        let bytes: [u8; 4] = self.pixels[idx..idx + 4].try_into().expect("4-byte pixel slice");
+        bytes
+    }
+
+    /// Writes RGBA8 at (x, y) for coordinates inside this tile's slot.
+    #[inline(always)]
+    fn set_pixel_at(&mut self, x: u32, y: u32, color: [u8; 4]) {
+        let idx = tile_byte_offset(x, y);
+        self.pixels[idx..idx + 4].copy_from_slice(&color);
+    }
+
+    /// Creates a tile with every pixel set to `color`.
+    fn filled(color: [u8; 4]) -> Self {
+        if color == DEFAULT_PIXEL {
+            // Zeroed allocation: the default color is all zero bytes, so no fill loop is needed.
+            return Self { pixels: vec![0u8; TILE_BYTES] };
+        }
         let mut pixels = vec![0u8; TILE_BYTES];
         for pixel in pixels.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&DEFAULT_PIXEL);
+            pixel.copy_from_slice(&color);
         }
         Self { pixels }
+    }
+}
+
+/// Pixels of one tile row, borrowed from the canvas by `TiledCanvas::run_in_tile`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TileRun<'a> {
+    /// The tile is unallocated: every pixel is the transparent default.
+    Transparent,
+    /// RGBA8 bytes of consecutive pixels in one tile row (`count * 4` bytes).
+    Bytes(&'a [u8]),
+}
+
+impl TileRun<'_> {
+    /// RGBA8 of the `index`-th pixel of the run. Caller keeps `index` below the run's pixel count.
+    pub fn pixel(&self, index: usize) -> [u8; 4] {
+        match self {
+            TileRun::Transparent => DEFAULT_PIXEL,
+            TileRun::Bytes(bytes) => bytes[index * 4..index * 4 + 4].try_into().expect("4-byte pixel slice"),
+        }
     }
 }
 
@@ -56,6 +94,24 @@ impl TiledCanvas {
         }
     }
 
+    /// Creates a canvas filled with `fill`. The transparent default allocates no tiles;
+    /// any other color allocates every tile.
+    pub fn with_color(width: u32, height: u32, fill: [u8; 4]) -> Self {
+        let mut canvas = Self::new(width, height);
+        canvas.clear(fill);
+        canvas
+    }
+
+    /// Fills the whole canvas with `color`. Clearing to the default frees every tile,
+    /// so an empty layer returns to zero pixel memory.
+    pub fn clear(&mut self, color: [u8; 4]) {
+        if color == DEFAULT_PIXEL {
+            self.tiles.iter_mut().for_each(|slot| *slot = None);
+        } else {
+            self.tiles.iter_mut().for_each(|slot| *slot = Some(Tile::filled(color)));
+        }
+    }
+
     /// Returns the RGBA color at (x, y), or None if out of bounds.
     /// Unallocated tiles read as transparent.
     pub fn get_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -80,12 +136,31 @@ impl TiledCanvas {
             if color == DEFAULT_PIXEL {
                 return true;
             }
-            self.tiles[slot] = Some(Tile::new_default());
+            self.tiles[slot] = Some(Tile::filled(DEFAULT_PIXEL));
         }
         if let Some(tile) = self.tiles[slot].as_mut() {
             write_tile_pixel(tile, x, y, color);
         }
         true
+    }
+
+    /// Borrows `count` pixels of row `y` starting at column `x`, when they all lie in one tile.
+    /// Returns None for an empty span, a span that leaves the canvas, or one that crosses a tile edge.
+    /// An unallocated tile yields `TileRun::Transparent`, so no bytes are copied either way.
+    pub fn run_in_tile(&self, x: u32, y: u32, count: u32) -> Option<TileRun<'_>> {
+        if count == 0 || x >= self.width || y >= self.height || u64::from(x) + u64::from(count) > u64::from(self.width) {
+            return None;
+        }
+        if x % TILE_SIZE + count > TILE_SIZE {
+            return None;
+        }
+        match &self.tiles[self.slot_index(x, y)] {
+            None => Some(TileRun::Transparent),
+            Some(tile) => {
+                let start = tile_byte_offset(x, y);
+                Some(TileRun::Bytes(&tile.pixels[start..start + count as usize * 4]))
+            }
+        }
     }
 
     /// Number of tiles that currently hold pixel memory.
@@ -113,6 +188,7 @@ impl TiledCanvas {
     }
 
     /// Index into `tiles` for the tile containing pixel (x, y). Caller checks bounds.
+    #[inline(always)]
     fn slot_index(&self, x: u32, y: u32) -> usize {
         let tile_x = x / TILE_SIZE;
         let tile_y = y / TILE_SIZE;
@@ -129,16 +205,71 @@ impl PixelSurface for TiledCanvas {
         self.height
     }
 
+    #[inline(always)]
     fn read_pixel(&self, x: u32, y: u32) -> [u8; 4] {
-        self.get_pixel(x, y).unwrap_or(DEFAULT_PIXEL)
+        match &self.tiles[self.slot_index(x, y)] {
+            None => DEFAULT_PIXEL,
+            Some(tile) => tile.pixel_at(x, y),
+        }
     }
 
+    #[inline(always)]
+    fn update_row(&mut self, x: u32, y: u32, count: u32, mut update: impl FnMut(usize, [u8; 4]) -> Option<[u8; 4]>) {
+        let mut index = 0usize;
+        let mut column = x;
+        while index < count as usize {
+            // One run never crosses a tile edge, so its tile is looked up once.
+            let run = (TILE_SIZE - column % TILE_SIZE).min(count - index as u32) as usize;
+            let slot = self.slot_index(column, y);
+            match self.tiles[slot].as_mut() {
+                Some(tile) => {
+                    // The run is contiguous bytes in one tile row: walk them without per-pixel index math.
+                    let start = tile_byte_offset(column, y);
+                    let bytes = &mut tile.pixels[start..start + run * 4];
+                    for (k, pixel) in bytes.chunks_exact_mut(4).enumerate() {
+                        let current: [u8; 4] = [pixel[0], pixel[1], pixel[2], pixel[3]];
+                        if let Some(color) = update(index + k, current) {
+                            pixel.copy_from_slice(&color);
+                        }
+                    }
+                }
+                None => {
+                    // Build the tile locally and attach it only if a non-default pixel is written.
+                    let mut fresh: Option<Tile> = None;
+                    for k in 0..run {
+                        let px = column + k as u32;
+                        let current = fresh.as_ref().map_or(DEFAULT_PIXEL, |tile| tile.pixel_at(px, y));
+                        if let Some(color) = update(index + k, current) {
+                            if color != DEFAULT_PIXEL || fresh.is_some() {
+                                fresh.get_or_insert_with(|| Tile::filled(DEFAULT_PIXEL)).set_pixel_at(px, y, color);
+                            }
+                        }
+                    }
+                    self.tiles[slot] = fresh;
+                }
+            }
+            index += run;
+            column += run as u32;
+        }
+    }
+
+    #[inline(always)]
     fn write_pixel(&mut self, x: u32, y: u32, color: [u8; 4]) {
-        self.set_pixel(x, y, color);
+        let slot = self.slot_index(x, y);
+        if self.tiles[slot].is_none() {
+            if color == DEFAULT_PIXEL {
+                return;
+            }
+            self.tiles[slot] = Some(Tile::filled(DEFAULT_PIXEL));
+        }
+        if let Some(tile) = self.tiles[slot].as_mut() {
+            tile.set_pixel_at(x, y, color);
+        }
     }
 }
 
 /// Byte offset of pixel (x, y) inside its tile. Uses the local position within the tile.
+#[inline(always)]
 fn tile_byte_offset(x: u32, y: u32) -> usize {
     let local_x = (x % TILE_SIZE) as usize;
     let local_y = (y % TILE_SIZE) as usize;
@@ -247,6 +378,73 @@ mod tests {
                 assert_eq!(tiled.get_pixel(x, y), flat.get_pixel(x, y));
             }
         }
+    }
+
+    #[test]
+    fn run_in_tile_matches_per_pixel_reads_inside_one_tile() {
+        let mut canvas = TiledCanvas::new(200, 130);
+        for x in 0..200u32 {
+            canvas.set_pixel(x, 70, [x as u8, 1, 2, 255]);
+        }
+        for &(x, count) in &[(0u32, 64u32), (60, 4), (63, 1), (64, 64), (128, 64), (136, 3)] {
+            let run = canvas.run_in_tile(x, 70, count).expect("span inside one tile");
+            for index in 0..count as usize {
+                assert_eq!(run.pixel(index), canvas.get_pixel(x + index as u32, 70).unwrap(), "span {x}+{count}, index {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn run_in_tile_unallocated_tile_is_transparent_without_allocating() {
+        let canvas = TiledCanvas::new(200, 200);
+        assert_eq!(canvas.run_in_tile(64, 64, 64), Some(TileRun::Transparent));
+        assert_eq!(canvas.allocated_tile_count(), 0);
+    }
+
+    #[test]
+    fn run_in_tile_rejects_empty_out_of_range_and_tile_crossing_spans() {
+        let canvas = TiledCanvas::new(100, 50);
+        assert_eq!(canvas.run_in_tile(0, 0, 0), None, "empty span");
+        assert_eq!(canvas.run_in_tile(0, 50, 1), None, "row past the bottom");
+        assert_eq!(canvas.run_in_tile(100, 0, 1), None, "column past the right edge");
+        assert_eq!(canvas.run_in_tile(96, 0, 8), None, "span past the right edge");
+        assert_eq!(canvas.run_in_tile(u32::MAX, 0, 1), None, "start far outside");
+        assert_eq!(canvas.run_in_tile(60, 0, 8), None, "span crosses the tile edge at 64");
+        assert!(canvas.run_in_tile(56, 0, 8).is_some(), "span ends exactly on the tile edge");
+    }
+
+    #[test]
+    fn clear_to_default_frees_every_tile() {
+        let mut canvas = TiledCanvas::new(130, 70);
+        canvas.set_pixel(0, 0, [1, 2, 3, 4]);
+        canvas.set_pixel(129, 69, [5, 6, 7, 8]);
+        assert_eq!(canvas.allocated_tile_count(), 2);
+        canvas.clear([0, 0, 0, 0]);
+        assert_eq!(canvas.allocated_tile_count(), 0);
+        assert_eq!(canvas.get_pixel(0, 0), Some([0, 0, 0, 0]));
+        assert_eq!(canvas.get_pixel(129, 69), Some([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn clear_to_color_fills_all_tiles_including_partial_edges() {
+        let mut canvas = TiledCanvas::new(70, 65);
+        canvas.clear([9, 8, 7, 255]);
+        assert_eq!(canvas.allocated_tile_count(), 4);
+        assert_eq!(canvas.to_flat(), CanvasView::with_color(70, 65, [9, 8, 7, 255]));
+    }
+
+    #[test]
+    fn with_color_default_allocates_nothing_and_other_colors_match_flat() {
+        assert_eq!(TiledCanvas::with_color(500, 500, [0, 0, 0, 0]).allocated_tile_count(), 0);
+        let tiled = TiledCanvas::with_color(97, 65, [10, 20, 30, 40]);
+        assert_eq!(tiled.to_flat(), CanvasView::with_color(97, 65, [10, 20, 30, 40]));
+    }
+
+    #[test]
+    fn with_color_zero_size_has_no_tiles_or_pixels() {
+        let canvas = TiledCanvas::with_color(0, 0, [1, 1, 1, 255]);
+        assert_eq!(canvas.allocated_tile_count(), 0);
+        assert_eq!(canvas.get_pixel(0, 0), None);
     }
 
     #[test]

@@ -126,20 +126,17 @@ impl CanvasBlitter {
             alpha_locked,
         };
 
+        let first_dab_col = (x_start - dest_x) as usize;
         for y in y_start..y_end {
-            let dab_row = ((y - dest_y) as usize) * dab_w;
+            let dab_row = ((y - dest_y) as usize) * dab_w + first_dab_col;
 
-            for x in x_start..x_end {
-                let dab_col = (x - dest_x) as usize;
-                let dab_alpha = dab_mask[dab_row + dab_col];
+            canvas.update_row(x_start as u32, y as u32, (x_end - x_start) as u32, |index, dst| {
+                let dab_alpha = dab_mask[dab_row + index];
                 if dab_alpha == 0 {
-                    continue;
+                    return None;
                 }
-                let dst = canvas.read_pixel(x as u32, y as u32);
-                if let Some(out) = dab_pixel_out(dst, dab_alpha, &paint) {
-                    canvas.write_pixel(x as u32, y as u32, out);
-                }
-            }
+                dab_pixel_out(dst, dab_alpha, &paint)
+            });
         }
 
         Some(Rect::new(
