@@ -126,7 +126,7 @@ function MainWindow() {
         typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
           ? "bg-transparent"
           : "bg-background"
-      } text-foreground font-sans select-none transition-colors duration-150 rounded-xl border border-border/80`}
+      } text-foreground font-sans select-none transition-colors duration-150 rounded-xl`}
     >
       {/* Procreate-Style Top Navigation Bar */}
       <TopNavBar
