@@ -117,6 +117,15 @@ fn upload_display_locked(session: &BrushSession, rect: Option<[i32; 4]>) -> bool
     crate::gpu_canvas::upload_display(stack.get_display_pixels(), stack.display_framebuffer.stride, stack.width as u32, stack.height as u32, rect)
 }
 
+/// Lands any GPU readback in flight before a CPU pixel read or write, so the CPU layer is whole. Flag off: no-op.
+/// Blocks on the GPU when a readback is pending, so only the flows that read or change CPU pixels call it.
+fn settle_cpu_pixels(session: &mut BrushSession) {
+    #[cfg(target_os = "macos")]
+    crate::gpu_stroke::settle_session(session);
+    #[cfg(not(target_os = "macos"))]
+    let _ = session;
+}
+
 /// Writes a dirty rect into the caller's out-parameters, if they are set. Returns true (the stroke painted something).
 fn write_dirty_out(rect: [i32; 4], out_x: *mut i32, out_y: *mut i32, out_w: *mut i32, out_h: *mut i32) -> bool {
     if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
@@ -354,8 +363,9 @@ pub extern "C" fn rust_overlay_end_stroke_dirty(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_get_pixels(out_width: *mut i32, out_height: *mut i32) -> *const u8 {
-    let guard = GLOBAL_SESSION.lock().unwrap();
-    if let Some(session) = guard.as_ref() {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    if let Some(session) = guard.as_mut() {
+        settle_cpu_pixels(session);
         if !out_width.is_null() {
             unsafe { *out_width = session.stack.width as i32 };
         }
@@ -1361,6 +1371,10 @@ pub async fn rust_brush_clear(
 ) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
+        // A GPU stroke ends and its readback lands before the clear, so the clear is the last write to the CPU layer.
+        #[cfg(target_os = "macos")]
+        let _ = crate::gpu_stroke::end_stroke(session);
+        settle_cpu_pixels(session);
         session.stack.clear_active_layer();
         session.engine.end_stroke();
     }
@@ -1763,10 +1777,11 @@ pub extern "C" fn rust_overlay_copy_display_rect(x: i32, y: i32, w: i32, h: i32,
     if dst.is_null() {
         return false;
     }
-    let guard = GLOBAL_SESSION.lock().unwrap();
-    let Some(session) = guard.as_ref() else {
+    let mut guard = GLOBAL_SESSION.lock().unwrap();
+    let Some(session) = guard.as_mut() else {
         return false;
     };
+    settle_cpu_pixels(session);
     let stack = &session.stack;
     // SAFETY: the caller passes a buffer of `dst_len` bytes it owns for the duration of this call.
     let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };

@@ -192,14 +192,15 @@ Not verified:
 - Live app on Ganesh's Mac: no screen compare, no signpost, no 240 fps check, no stroke-start/end flash check.
 - Replay of a real recording (`test-brushes/_recordings/...`): the test uses a synthetic stroke. The lab replay parses
   recordings in a separate crate.
-- Stroke start cost: every GPU stroke copies the full CPU layer to the GPU (`to_flat` + 34.8 MB upload) on the main
-  thread. Unmeasured; likely a hitch. A dirty-tracked "GPU layer in sync" flag would remove it, but needs every CPU write
-  path to clear it.
-- Export: no export path was found in `rust/app/src/brush_commands.rs`, so it does not settle yet. Find it and add
-  `settle_session`.
+- Stroke start: fixed. `TiledCanvas` marks dirty tiles on every write (core), and `gpu_stroke::sync_layer` uploads only
+  those rects; a whole-layer upload happens once per canvas or layer switch. Bench (2048 px, `bench_stroke_start_end`,
+  release, M-series dev box): start 3.5-4.7 ms before, 0.12-0.18 ms after (first stroke on a canvas still 3.9 ms).
+  Stroke end (`end`): 0.3-0.6 ms before, 0.07-0.3 ms after. Live-app numbers still unmeasured.
+- Readback: only the stroke's dirty rect is read back (`start_layer_readback_rect`), not the full layer.
+- CPU pixel readers and writers settle first: clear (`rust_layer_clear_active`, `rust_brush_clear`), `rust_overlay_get_pixels`,
+  `rust_overlay_copy_display_rect`. No canvas export or thumbnail reader exists in the Rust app.
 - Tail preview, cursor, smoothing and pan/zoom during a GPU stroke: the engine state is unchanged, but not checked live.
 - Brush or preset change mid-stroke: the dab conversion uses the config captured at stroke start. Not tested.
 - Device lost: only simulated (a fallback call in a test). Real loss is not tested.
-- Full-canvas readback (34.8 MB) per stroke, not the dirty rect. Measured only in the engine bench (3.5 ms).
 - Flag off: code paths are gated by `requested()` or by an empty GPU slot. Not measured with signposts.
 

@@ -70,6 +70,9 @@ impl TileRun<'_> {
 }
 
 /// Sparse RGBA8 canvas of `width` x `height` pixels split into 64x64 tiles.
+///
+/// Every write marks the tiles it touches as dirty, inside this type. A mirror (the GPU layer) takes the dirty
+/// rects with `take_dirty_rects` and copies only those, so a write path cannot forget to report itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TiledCanvas {
     pub width: u32,
@@ -77,6 +80,8 @@ pub struct TiledCanvas {
     tiles_x: u32,
     tiles_y: u32,
     tiles: Vec<Option<Tile>>,
+    /// One flag per tile slot: written since the last `take_dirty_rects` or `clear_dirty`.
+    dirty: Vec<bool>,
 }
 
 impl TiledCanvas {
@@ -91,6 +96,7 @@ impl TiledCanvas {
             tiles_x,
             tiles_y,
             tiles: vec![None; tile_count],
+            dirty: vec![false; tile_count],
         }
     }
 
@@ -110,6 +116,67 @@ impl TiledCanvas {
         } else {
             self.tiles.iter_mut().for_each(|slot| *slot = Some(Tile::filled(color)));
         }
+        self.dirty.iter_mut().for_each(|flag| *flag = true);
+    }
+
+    /// Dirty rects since the last call, as `[x, y, w, h]` in canvas pixels, and clears the dirty flags. Each rect is a
+    /// run of dirty tiles in one tile row, clipped to the canvas. Empty when nothing was written.
+    pub fn take_dirty_rects(&mut self) -> Vec<[u32; 4]> {
+        let mut rects = Vec::new();
+        for tile_y in 0..self.tiles_y {
+            let mut run_start: Option<u32> = None;
+            // One extra column past the edge closes a run that reaches the right side.
+            for tile_x in 0..=self.tiles_x {
+                let dirty = tile_x < self.tiles_x && self.dirty[(tile_y * self.tiles_x + tile_x) as usize];
+                match (dirty, run_start) {
+                    (true, None) => run_start = Some(tile_x),
+                    (false, Some(first)) => {
+                        rects.push(self.tile_span_rect(first, tile_x, tile_y));
+                        run_start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.clear_dirty();
+        rects
+    }
+
+    /// Forgets every dirty flag without reporting it. Only for a writer whose result the mirror already holds, such as
+    /// a GPU readback that was just written into this canvas.
+    pub fn clear_dirty(&mut self) {
+        self.dirty.iter_mut().for_each(|flag| *flag = false);
+    }
+
+    /// Canvas rect of tile columns `first_x..end_x` in tile row `tile_y`, clipped to the canvas edges.
+    fn tile_span_rect(&self, first_x: u32, end_x: u32, tile_y: u32) -> [u32; 4] {
+        let x0 = first_x * TILE_SIZE;
+        let y0 = tile_y * TILE_SIZE;
+        let x1 = (end_x * TILE_SIZE).min(self.width);
+        let y1 = ((tile_y + 1) * TILE_SIZE).min(self.height);
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
+    /// Copies the RGBA8 rect (x, y, w, h) into a new tightly packed buffer (`w * 4` bytes per row). `None` when the rect
+    /// is empty or leaves the canvas. Unallocated tiles copy as transparent.
+    pub fn copy_rgba_rect(&self, x: u32, y: u32, w: u32, h: u32) -> Option<Vec<u8>> {
+        if w == 0 || h == 0 || u64::from(x) + u64::from(w) > u64::from(self.width) || u64::from(y) + u64::from(h) > u64::from(self.height) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        for row in y..y + h {
+            let mut column = x;
+            while column < x + w {
+                // A span stops at the next tile edge, so `run_in_tile` accepts it.
+                let count = (TILE_SIZE - column % TILE_SIZE).min(x + w - column);
+                match self.run_in_tile(column, row, count)? {
+                    TileRun::Transparent => out.resize(out.len() + count as usize * 4, 0),
+                    TileRun::Bytes(bytes) => out.extend_from_slice(bytes),
+                }
+                column += count;
+            }
+        }
+        Some(out)
     }
 
     /// Returns the RGBA color at (x, y), or None if out of bounds.
@@ -141,6 +208,7 @@ impl TiledCanvas {
         if let Some(tile) = self.tiles[slot].as_mut() {
             write_tile_pixel(tile, x, y, color);
         }
+        self.dirty[slot] = true;
         true
     }
 
@@ -238,6 +306,7 @@ impl PixelSurface for TiledCanvas {
             // One run never crosses a tile edge, so its tile is looked up once.
             let run = (TILE_SIZE - column % TILE_SIZE).min(count - index as u32) as usize;
             let slot = self.slot_index(column, y);
+            self.dirty[slot] = true;
             match self.tiles[slot].as_mut() {
                 Some(tile) => {
                     // The run is contiguous bytes in one tile row: walk them without per-pixel index math.
@@ -282,6 +351,7 @@ impl PixelSurface for TiledCanvas {
         if let Some(tile) = self.tiles[slot].as_mut() {
             tile.set_pixel_at(x, y, color);
         }
+        self.dirty[slot] = true;
     }
 }
 
@@ -527,3 +597,91 @@ mod write_rect_tests {
     }
 }
 
+
+#[cfg(test)]
+mod dirty_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_canvas_has_nothing_dirty() {
+        let mut canvas = TiledCanvas::new(200, 200);
+        assert!(canvas.take_dirty_rects().is_empty());
+    }
+
+    #[test]
+    fn a_write_marks_only_its_tile_and_take_clears_it() {
+        let mut canvas = TiledCanvas::new(200, 200);
+        canvas.set_pixel(70, 5, [1, 2, 3, 4]);
+        assert_eq!(canvas.take_dirty_rects(), vec![[64, 0, 64, 64]]);
+        assert!(canvas.take_dirty_rects().is_empty(), "take clears the flags");
+    }
+
+    #[test]
+    fn default_writes_to_unallocated_tiles_are_not_dirty() {
+        let mut canvas = TiledCanvas::new(128, 128);
+        canvas.set_pixel(3, 3, [0, 0, 0, 0]);
+        canvas.write_pixel(100, 100, [0, 0, 0, 0]);
+        assert!(canvas.take_dirty_rects().is_empty());
+    }
+
+    #[test]
+    fn every_write_path_marks_dirty() {
+        let mut canvas = TiledCanvas::new(64, 64);
+        canvas.write_pixel(1, 1, [9, 9, 9, 9]);
+        canvas.take_dirty_rects();
+        canvas.update_row(0, 2, 4, |_, _| Some([5, 5, 5, 5]));
+        assert_eq!(canvas.take_dirty_rects(), vec![[0, 0, 64, 64]]);
+        let rect = vec![7u8; 4 * 4 * 4];
+        assert!(canvas.write_rgba_rect(0, 0, 4, 4, &rect, 16));
+        assert_eq!(canvas.take_dirty_rects(), vec![[0, 0, 64, 64]], "a rect write marks its tile");
+    }
+
+    #[test]
+    fn clear_marks_the_whole_canvas() {
+        let mut canvas = TiledCanvas::new(130, 70);
+        canvas.clear([0, 0, 0, 0]);
+        assert_eq!(canvas.take_dirty_rects(), vec![[0, 0, 130, 64], [0, 64, 130, 6]], "edge tiles are clipped to the canvas");
+        canvas.clear([1, 1, 1, 255]);
+        assert_eq!(canvas.take_dirty_rects(), vec![[0, 0, 130, 64], [0, 64, 130, 6]]);
+    }
+
+    #[test]
+    fn adjacent_dirty_tiles_in_a_row_merge_into_one_rect() {
+        let mut canvas = TiledCanvas::new(256, 256);
+        canvas.set_pixel(0, 0, [1, 1, 1, 1]);
+        canvas.set_pixel(64, 0, [1, 1, 1, 1]);
+        canvas.set_pixel(192, 0, [1, 1, 1, 1]);
+        canvas.set_pixel(10, 130, [1, 1, 1, 1]);
+        assert_eq!(canvas.take_dirty_rects(), vec![[0, 0, 128, 64], [192, 0, 64, 64], [0, 128, 64, 64]]);
+    }
+
+    #[test]
+    fn clear_dirty_forgets_without_reporting() {
+        let mut canvas = TiledCanvas::new(64, 64);
+        canvas.set_pixel(1, 1, [1, 1, 1, 1]);
+        canvas.clear_dirty();
+        assert!(canvas.take_dirty_rects().is_empty());
+    }
+
+    #[test]
+    fn copy_rect_round_trips_across_tile_edges_and_reads_transparent_tiles() {
+        let mut source = TiledCanvas::new(150, 130);
+        let pixels: Vec<u8> = (0..70 * 70).flat_map(|i| [i as u8, 3, 7, 255]).collect();
+        assert!(source.write_rgba_rect(50, 40, 70, 70, &pixels, 70 * 4));
+        let copied = source.copy_rgba_rect(50, 40, 70, 70).expect("rect in bounds");
+        assert_eq!(copied, pixels);
+        let empty = source.copy_rgba_rect(128, 0, 20, 20).expect("unallocated tile is still a valid rect");
+        assert_eq!(empty, vec![0u8; 20 * 20 * 4]);
+        assert_eq!(source.allocated_tile_count(), 4, "copying allocates nothing");
+    }
+
+    #[test]
+    fn copy_rect_rejects_empty_and_out_of_range_rects() {
+        let canvas = TiledCanvas::new(100, 50);
+        assert_eq!(canvas.copy_rgba_rect(0, 0, 0, 5), None, "zero width");
+        assert_eq!(canvas.copy_rgba_rect(0, 0, 5, 0), None, "zero height");
+        assert_eq!(canvas.copy_rgba_rect(96, 0, 8, 1), None, "past the right edge");
+        assert_eq!(canvas.copy_rgba_rect(0, 50, 1, 1), None, "past the bottom edge");
+        assert_eq!(canvas.copy_rgba_rect(u32::MAX, 0, 2, 1), None, "overflowing start");
+    }
+}

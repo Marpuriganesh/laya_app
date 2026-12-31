@@ -26,6 +26,8 @@ static GPU_PAINT: Mutex<Option<GpuPaint>> = Mutex::new(None);
 /// Renderer plus the bookkeeping that outlives one stroke. `disabled` is set after a failure; the session then stays on CPU.
 pub struct GpuPaint {
     renderer: GpuBrushRenderer,
+    /// Layer whose pixels the GPU layer holds. Only the CPU rects written since its last sync are sent before a stroke.
+    synced_layer: Option<String>,
     stroke: Option<ActiveStroke>,
     /// Readbacks in flight, oldest first. Each one is a full copy of the layer at its stroke's end, so applying them in
     /// order gives the final layer. Two quick strokes queue two readbacks; the second never replaces the first.
@@ -51,7 +53,7 @@ struct PendingStrokeReadback {
 
 impl GpuPaint {
     pub fn new(renderer: GpuBrushRenderer) -> Self {
-        Self { renderer, stroke: None, readbacks: VecDeque::new(), frame_dirty: None, disabled: false }
+        Self { renderer, synced_layer: None, stroke: None, readbacks: VecDeque::new(), frame_dirty: None, disabled: false }
     }
 
     pub fn is_stroke_active(&self) -> bool {
@@ -153,16 +155,56 @@ fn stroke_settings_for(config: &BrushConfig, seed: u64) -> (f32, [u8; 4], Option
     (config.opacity, config.color, texture)
 }
 
+/// Mutable access to a layer's pixels by id.
+fn layer_mut<'a>(session: &'a mut BrushSession, layer_id: &str) -> Result<&'a mut sketch_core::Layer, String> {
+    session.stack.layers.iter_mut().find(|layer| layer.id == layer_id).ok_or_else(|| format!("layer {layer_id} is gone"))
+}
+
+/// Sends the whole layer to the GPU. Used when the GPU holds a different layer (or none yet).
+fn upload_whole_layer(session: &mut BrushSession, paint: &mut GpuPaint, layer_id: &str) -> Result<(), String> {
+    let layer = layer_mut(session, layer_id)?;
+    let (width, height) = (layer.buffer.width, layer.buffer.height);
+    let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
+    // The whole layer is in the upload, so earlier CPU writes need no second send.
+    layer.buffer.clear_dirty();
+    paint.renderer.upload_rect(&pixels, DirtyRect { x: 0, y: 0, w: width, h: height })?;
+    paint.synced_layer = Some(layer_id.to_string());
+    Ok(())
+}
+
+/// Sends only the rects the CPU wrote since the GPU last synced this layer. Cost follows the edit, not the canvas size.
+fn upload_dirty_rects(session: &mut BrushSession, paint: &mut GpuPaint, layer_id: &str) -> Result<(), String> {
+    let layer = layer_mut(session, layer_id)?;
+    for [x, y, w, h] in layer.buffer.take_dirty_rects() {
+        let rect = DirtyRect { x, y, w, h };
+        let pixels = layer.buffer.copy_rgba_rect(x, y, w, h).ok_or_else(|| format!("dirty rect {rect:?} has no pixels"))?;
+        paint.renderer.upload_rect(&pixels, rect)?;
+    }
+    Ok(())
+}
+
+/// Brings the GPU layer up to date with the CPU layer before a stroke. A different layer gets the whole layer. The same
+/// layer gets its dirty rects. While a readback is pending the GPU layer is the truth, so nothing is sent.
+fn sync_layer(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), String> {
+    let layer_id = session.stack.active_layer_id.clone();
+    if paint.synced_layer.as_deref() != Some(layer_id.as_str()) {
+        if !paint.readbacks.is_empty() {
+            // The pending readbacks belong to the layer the GPU holds. Land them on CPU before switching.
+            settle(session, paint)?;
+        }
+        return upload_whole_layer(session, paint, &layer_id);
+    }
+    if !paint.readbacks.is_empty() {
+        return Ok(());
+    }
+    upload_dirty_rects(session, paint, &layer_id)
+}
+
 /// Starts a GPU stroke on the active layer. The caller has checked `refusal` and that the GPU is running. Returns the
 /// canvas rect of the first dabs, or an error (the caller then runs the stroke on CPU).
 pub fn begin(session: &mut BrushSession, paint: &mut GpuPaint, event: StrokeEvent, seed: u64) -> Result<Option<DirtyRect>, String> {
     let config = session.engine.config.clone();
-    if paint.readbacks.is_empty() {
-        // The CPU layer is the truth only when no readback is pending. Otherwise the GPU layer already holds it.
-        let layer = session.stack.active_layer().ok_or("no active layer")?;
-        let flat = layer.buffer.to_flat();
-        paint.renderer.upload_layer(&flat.buffer, flat.stride)?;
-    }
+    sync_layer(session, paint)?;
     let (opacity, color, texture) = stroke_settings_for(&config, seed);
     paint.renderer.begin_stroke(&StrokeSettings { opacity, color, texture });
     session.engine.set_stroke_seed(seed);
@@ -207,21 +249,27 @@ pub fn end(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<Option<Di
     let dirty = union_rect(union_rect(stroke.dirty, tail), flushed);
     if let Some(rect) = dirty {
         let layer_id = session.stack.active_layer_id.clone();
-        let pending = paint.renderer.start_layer_readback();
+        let pending = paint.renderer.start_layer_readback_rect(rect);
         paint.readbacks.push_back(PendingStrokeReadback { layer_id, rect, pending });
     }
     Ok(dirty)
 }
 
-/// Writes a finished readback into the CPU layer and composites its rect into the CPU display.
+/// Writes a finished readback (the rect only, `rect.w * 4` bytes per row) into the CPU layer and composites its rect
+/// into the CPU display. A layer deleted while its readback was in flight has nothing to land on, so the readback is
+/// dropped.
 fn apply_readback(session: &mut BrushSession, readback: PendingStrokeReadback, bytes: &[u8]) -> Result<(), String> {
-    let stride = session.stack.width as usize * 4;
     let rect = readback.rect;
-    let offset = rect.y as usize * stride + rect.x as usize * 4;
-    let layer = session.stack.layers.iter_mut().find(|layer| layer.id == readback.layer_id).ok_or("readback layer is gone")?;
-    if !layer.buffer.write_rgba_rect(rect.x, rect.y, rect.w, rect.h, &bytes[offset..], stride) {
+    let Ok(layer) = layer_mut(session, &readback.layer_id) else {
+        return Ok(());
+    };
+    if !layer.buffer.write_rgba_rect(rect.x, rect.y, rect.w, rect.h, bytes, rect.w as usize * 4) {
         return Err(format!("readback rect {rect:?} does not fit the layer"));
     }
+    // The GPU layer already holds these pixels. The write above marked them dirty, and the next stroke must not send
+    // them back, so this is the one place that forgets dirty flags. Nothing else is unsynced here: every CPU write
+    // settles pending readbacks first, so no CPU-only edit can be lost.
+    layer.buffer.clear_dirty();
     session.stack.composite_rect(&Rect { x: rect.x as i32, y: rect.y as i32, w: rect.w as i32, h: rect.h as i32 });
     Ok(())
 }
@@ -239,7 +287,8 @@ fn poll_readback(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(),
     Ok(())
 }
 
-/// Blocks until every pending readback is applied. Only for the rare flows that read or change the CPU layer.
+/// Blocks until every pending readback is applied. For the flows that read or change the CPU layer: clear, the CPU pixel
+/// readers, and a CPU stroke after a GPU one. Stroke start and frame paths never call it.
 pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), String> {
     let device = paint.renderer.device().clone();
     while let Some(readback) = paint.readbacks.front_mut() {
@@ -591,6 +640,34 @@ mod tests {
     }
 
     #[test]
+    fn cpu_stroke_between_gpu_strokes_is_uploaded_before_the_next_gpu_stroke() {
+        let Some((mut paint, mut presenter)) = gpu_paint() else { return };
+        let (first, middle, last) = (stroke(-120.0), stroke(0.0), stroke(110.0));
+        let mut cpu = session_with(sk2_06(100.0));
+        for events in [&first, &middle, &last] {
+            cpu_stroke(&mut cpu, events);
+        }
+        let mut gpu = session_with(sk2_06(100.0));
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        // A CPU stroke starts only from a finished layer, as `begin_stroke` does before it paints on CPU.
+        settle(&mut gpu, &mut paint).expect("settle before the CPU stroke");
+        cpu_stroke(&mut gpu, &middle);
+        // The next GPU stroke must see the CPU stroke's pixels, so its dirty tiles go to the GPU first.
+        gpu_stroke_run(&mut gpu, &mut paint, &last);
+        frame(&mut gpu, &mut paint, &mut presenter).expect("frame");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let diff = max_diff(gpu.stack.get_display_pixels(), cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display after a CPU stroke differs by {diff}/255");
+        assert!(active_dirty_rects(&mut gpu).is_empty(), "every dirty tile was synced or landed by the readback");
+    }
+
+    /// Takes the dirty rects of the active layer, which clears them.
+    fn active_dirty_rects(session: &mut BrushSession) -> Vec<[u32; 4]> {
+        let active_id = session.stack.active_layer_id.clone();
+        session.stack.layers.iter_mut().find(|layer| layer.id == active_id).expect("active layer").buffer.take_dirty_rects()
+    }
+
+    #[test]
     fn a_failure_mid_stroke_replays_every_event_on_cpu() {
         let Some((mut paint, _presenter)) = gpu_paint() else { return };
         let events = stroke(0.0);
@@ -633,5 +710,35 @@ mod tests {
         assert_eq!(union_rect(a, b), Some(DirtyRect { x: 10, y: 0, w: 12, h: 15 }));
         assert_eq!(union_rect(None, a), a);
         assert_eq!(union_rect(None, None), None);
+    }
+
+    /// Main-thread cost of stroke start (`begin`) and stroke end (`end`) on a 2048 px canvas that already holds strokes.
+    /// Timing only, so it is ignored by default. Run: `cargo test --release --manifest-path rust/app/Cargo.toml --lib
+    /// bench_stroke_start_end -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_stroke_start_end_main_thread_ms() {
+        use std::time::Instant;
+        const BIG: u32 = 2048;
+        let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
+        let (device, queue) = presenter.shared_device();
+        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device, queue, BIG, BIG));
+        let mut session = session_with(sk2_06(100.0));
+        session.stack = CompositeStack::with_background(BIG, BIG, [255, 255, 255, 255], true);
+        for (run, offset) in [-300.0f32, -150.0, 0.0, 150.0, 300.0].into_iter().enumerate() {
+            let events = stroke(offset);
+            let started = Instant::now();
+            begin(&mut session, &mut paint, events[0], SEED).expect("begin");
+            let start_ms = started.elapsed().as_secs_f64() * 1e3;
+            for event in &events[1..] {
+                super::paint(&mut session, &mut paint, *event).expect("paint");
+            }
+            let ended = Instant::now();
+            end(&mut session, &mut paint).expect("end");
+            let end_ms = ended.elapsed().as_secs_f64() * 1e3;
+            // Stands in for the frames between two strokes, so the readback has landed before the next start.
+            settle(&mut session, &mut paint).expect("settle");
+            eprintln!("[bench] stroke {run}: start {start_ms:.3} ms, end {end_ms:.3} ms");
+        }
     }
 }

@@ -257,6 +257,28 @@ impl GpuBrushRenderer {
         self.composite_full();
     }
 
+    /// Writes CPU layer bytes for one canvas rect into the GPU layer (tightly packed, `rect.w * 4` bytes per row). The
+    /// rest of the layer is untouched. Queued, not waited for. The next `begin_stroke` copies the whole layer to
+    /// `original` on the GPU, so this rect is all the CPU has to send for a stroke.
+    pub fn upload_rect(&mut self, pixels: &[u8], rect: DirtyRect) -> Result<(), String> {
+        let inside = rect.w > 0 && rect.h > 0 && rect.x + rect.w <= self.width && rect.y + rect.h <= self.height;
+        if !inside {
+            return Err(format!("upload rect {rect:?} is empty or leaves the {}x{} layer", self.width, self.height));
+        }
+        let row_bytes = rect.w as usize * 4;
+        let needed = row_bytes * rect.h as usize;
+        if pixels.len() != needed {
+            return Err(format!("rect upload needs {needed} bytes, got {}", pixels.len()));
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.layer, mip_level: 0, origin: wgpu::Origin3d { x: rect.x, y: rect.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes as u32), rows_per_image: Some(rect.h) },
+            wgpu::Extent3d { width: rect.w, height: rect.h, depth_or_array_layers: 1 },
+        );
+        Ok(())
+    }
+
     /// Replaces the GPU layer with CPU layer bytes (straight RGBA8, `stride` bytes per row) and rebuilds the display over
     /// paper for the whole canvas. Call before a stroke when the GPU layer is out of date. Queued, not waited for.
     pub fn upload_layer(&mut self, pixels: &[u8], stride: usize) -> Result<(), String> {
@@ -329,15 +351,20 @@ impl GpuBrushRenderer {
         dirty
     }
 
-    /// Starts copying the layer (straight RGBA8, the CPU layer's bytes) into a mappable buffer. Returns at once.
+    /// Starts copying the whole layer (straight RGBA8, the CPU layer's bytes) into a mappable buffer. Returns at once.
     /// Finish it with `PendingReadback::try_take` on a later frame, so the main thread never waits on the GPU.
     pub fn start_layer_readback(&self) -> PendingReadback {
-        self.start_readback(&self.layer)
+        self.start_readback(&self.layer, DirtyRect { x: 0, y: 0, w: self.width, h: self.height })
+    }
+
+    /// Like `start_layer_readback`, for one rect only. The result is tightly packed (`rect.w * 4` bytes per row).
+    pub fn start_layer_readback_rect(&self, rect: DirtyRect) -> PendingReadback {
+        self.start_readback(&self.layer, rect)
     }
 
     /// Reads the display back as RGBA8, row-major, full canvas. Waits for the GPU; not part of the per-event path.
     pub fn read_display(&self) -> Vec<u8> {
-        let mut pending = self.start_readback(&self.display);
+        let mut pending = self.start_readback(&self.display, DirtyRect { x: 0, y: 0, w: self.width, h: self.height });
         loop {
             if let Some(result) = pending.try_take(&self.device) {
                 return result.expect("display readback");
@@ -345,22 +372,23 @@ impl GpuBrushRenderer {
         }
     }
 
-    fn start_readback(&self, texture: &wgpu::Texture) -> PendingReadback {
-        let row_bytes = self.width * 4;
+    /// Copies `rect` of `texture` into a new mappable buffer. The rect must lie inside the canvas; callers pass canvas rects.
+    fn start_readback(&self, texture: &wgpu::Texture, rect: DirtyRect) -> PendingReadback {
+        let row_bytes = rect.w * 4;
         let padded = row_bytes.div_ceil(256) * 256;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: (padded * self.height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: (padded * rect.h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback copy") });
         encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.height) } },
-            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: rect.x, y: rect.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(rect.h) } },
+            wgpu::Extent3d { width: rect.w, height: rect.h, depth_or_array_layers: 1 },
         );
         self.queue.submit([encoder.finish()]);
         let (sender, receiver) = mpsc::channel();
         buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        PendingReadback { buffer, receiver, width: self.width, height: self.height, padded_row: padded }
+        PendingReadback { buffer, receiver, width: rect.w, height: rect.h, padded_row: padded }
     }
 
     fn wait(&self) {
