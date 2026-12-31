@@ -103,3 +103,33 @@ Undo is out of scope here. It will use the CPU truth copy, which this plan keeps
 - Cursor and tail move to a new overlay view. Visual compare needed.
 - Binary size: prototype adds ~5 MB (lab/prototype, not app). Whether the app size grows is **unverified**.
 - Metal on Intel Macs and older GPUs: unknown. Fallback covers it, but it has not been run.
+
+## 8. Screen consistency, merge gate, stroke edges (added after code read)
+Code facts: canvas is `CGImageCreate` RGBA8 straight alpha (`kCGImageAlphaLast`) in `DeviceRGB` (`native_overlay.m:192`),
+drawn with `kCGInterpolationHigh` (`:209`). Paper is white over a calibrated-RGB theme fill (`:501-507`, `:521-541`).
+`isFlipped` is NO (`:215`), no rotation or mirror in the view transform (`:296-302`). Backing scale is read only for
+pen logging (`:359`). The Metal layer must match all of this.
+- **Colour and alpha.** CG writes the 8-bit values as-is into DeviceRGB, straight alpha, over white paper. The Metal
+  surface must be BGRA8Unorm (not `_sRGB`), no colour conversion, straight-alpha blend over white paper. Theme colours
+  come from the same calibrated values. **Stage 1 exit:** screenshots of the live app, GPU on vs off, light and dark
+  theme, a stroke with soft edges and a semi-transparent layer. Max diff ≤4/255, no halo at the paper edge.
+- **Downscale and upscale filter.** CG high is an area-averaging downscale and a smooth upscale. GPU sampling without
+  mips aliases when zoomed out. Plan: box-average downscale (or mips with trilinear) and linear upscale. **Stage 1
+  exit:** GPU on vs off screenshots at 10%, 25%, 50%, 100%, 400% zoom, with a fine hatch test pattern. Max diff ≤4/255
+  at 100%, and at other zooms no visible moiré in the compare image.
+- **Retina scale.** CG renders at the window backing scale. The Metal layer needs `contentsScale` set from
+  `backingScaleFactor` and drawable size = bounds × scale, and it must follow display changes. **Stage 1 exit:**
+  screenshot compare on a 1x and a 2x display (or the 1x/2x mode switch), GPU on vs off, same zoom, max diff ≤4/255.
+- **Rotation and flip.** None today: unflipped view, row 0 is the artboard top. The Metal path must flip only once in
+  the vertex/UV step. **Stage 1 exit:** an asymmetric test recording (letter or arrow in a corner) compared GPU on vs
+  off, both at 100% and after a pan. No mirror or upside-down image.
+- **Merge gate (before any merge).** Release benchmark, CPU painting unchanged. Method: `rust/engine/core/examples/dab_bench.rs`,
+  built with `cargo build --release --example dab_bench`, baseline `0a473e9` (= `65c792b~1` = main) vs `3e955e3`
+  (contains `6dba83d`). Three runs each, Apple M4.
+  - Baseline: r4 34.3 / 34.7 ms (first cold run 64.0), r20 23.8 / 23.3, r100 24.7 / 24.4.
+  - After 6dba83d: r4 34.3 / 34.4 ms (first cold run 64.7), r20 23.7 / 25.5, r100 24.0 / 24.5.
+  - Result: no measurable slowdown. Limit: this exercises brush tip rendering only, not the full
+    `paint_to_stack` + recomposite path. The full path needs a bench before merge (open item).
+- **Stroke start and end (Stage 2 exit).** No hitch or flash at stroke start (first dab) or at stroke end (readback
+  and tile flush). Check: 240 fps screen capture or signpost trace over 20 strokes, GPU on, with no frame over 16.7 ms
+  and no frame where the stroke disappears or changes colour (compare the frame before and after the pen-up).
