@@ -36,6 +36,8 @@ static float g_tip_outline_radius = 0.0f;
 #define CURSOR_STYLE_CROSSHAIR_DOT 2
 // Cursor reach that is always invalidated, so the crosshair arms are not left behind on small brushes.
 #define CURSOR_MIN_REACH_PX 8.0f
+// Points the paper's drop shadow reaches past the artboard (14pt blur, 4pt downward offset). Repaints add this margin.
+#define PAPER_SHADOW_MARGIN_PX 24.0f
 
 
 @interface NativeBackgroundWorkspaceView : NSView
@@ -46,6 +48,7 @@ static float g_tip_outline_radius = 0.0f;
 - (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY;
 - (NSRect)cursorRectAtX:(float)x y:(float)y;
 - (void)setNeedsOverlayDisplayInRect:(NSRect)rect;
+- (void)setNeedsRedrawAroundArtboardFrom:(NSRect)oldArtboardRect;
 - (void)setNeedsFullRedraw;
 - (void)drawTailInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
 - (void)drawCursorInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
@@ -527,12 +530,21 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 
 // Cursor is drawn by the overlay when the GPU spike is on, so its invalidation goes there. With the spike off there is
 // no overlay and this is the workspace's own setNeedsDisplayInRect, as before.
+// The overlay is transparent and does not clear what it drew, so the old ring stays on screen unless the workspace
+// repaints the same rect beneath it. Without that, a fast move leaves a second, offset ring behind (SKETCH_GPU=1).
 - (void)setNeedsOverlayDisplayInRect:(NSRect)rect {
-    if (g_cursor_overlay_view) {
-        [g_cursor_overlay_view setNeedsDisplayInRect:rect];
-    } else {
-        [self setNeedsDisplayInRect:rect];
-    }
+    [self setNeedsDisplayInRect:rect];
+    [g_cursor_overlay_view setNeedsDisplayInRect:rect];
+}
+
+// Repaints only where the artboard was and where it is now, plus the shadow margin. A pan or zoom frame then
+// repaints the paper area instead of the whole window.
+- (void)setNeedsRedrawAroundArtboardFrom:(NSRect)oldArtboardRect {
+    NSRect changedArea = NSUnionRect(oldArtboardRect, g_artboard_rect);
+    if (NSIsEmptyRect(changedArea)) return;
+    NSRect dirtyRect = NSInsetRect(changedArea, -PAPER_SHADOW_MARGIN_PX, -PAPER_SHADOW_MARGIN_PX);
+    [self setNeedsDisplayInRect:dirtyRect];
+    [g_cursor_overlay_view setNeedsDisplayInRect:dirtyRect];
 }
 
 // Full repaint of the canvas and, when present, the cursor overlay.
@@ -842,9 +854,12 @@ void update_canvas_artboard_rect(float x, float y, float width, float height) {
         if (!window) return;
         float winH = (float)window.contentView.bounds.size.height;
         // Invert Y for Cocoa window coordinates (0 is bottom-left):
-        g_artboard_rect = NSMakeRect(x, winH - y - height, width, height);
+        NSRect newArtboardRect = NSMakeRect(x, winH - y - height, width, height);
+        if (NSEqualRects(newArtboardRect, g_artboard_rect)) return;
+        NSRect oldArtboardRect = g_artboard_rect;
+        g_artboard_rect = newArtboardRect;
         sync_gpu_canvas_frame();
-        [g_active_workspace_view setNeedsFullRedraw];
+        [g_active_workspace_view setNeedsRedrawAroundArtboardFrom:oldArtboardRect];
     };
 
     if ([NSThread isMainThread]) {

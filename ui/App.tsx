@@ -39,7 +39,6 @@ const selectMainWindowState = (state: DocumentState) => ({
   activeColor: state.activeColor,
   brushSize: state.brushSize,
   brushOpacity: state.brushOpacity,
-  transform: state.transform,
   activePopover: state.activePopover,
   isBrushStudioOpen: state.isBrushStudioOpen,
   isDebugPanelOpen: state.isDebugPanelOpen,
@@ -68,7 +67,6 @@ function MainWindow() {
     activeColor,
     brushSize,
     brushOpacity,
-    transform,
     activePopover,
     isBrushStudioOpen,
     isDebugPanelOpen,
@@ -86,6 +84,9 @@ function MainWindow() {
     togglePopover,
     setSoftProofMode,
   } = useDocumentStore(useShallow(selectMainWindowState));
+
+  // Only the zoom scale: pan and per-frame transform publishes must not re-render the whole window.
+  const zoomScale = useDocumentStore((state) => state.transform.scale);
 
   useWindowKeyShortcuts({ enableMinimize: true, onToggleDebug: toggleDebugPanel });
   useSpringLoadedToolShortcuts();
@@ -132,7 +133,7 @@ function MainWindow() {
         document={document}
         activeTool={activeTool}
         activeColor={activeColor}
-        zoomScale={transform.scale}
+        zoomScale={zoomScale}
         activePopover={activePopover}
         softProofMode={softProofMode}
         onSelectTool={setActiveTool}
@@ -158,7 +159,6 @@ function MainWindow() {
           activeColor={activeColor}
           brushSize={brushSize}
           brushOpacity={brushOpacity}
-          transform={transform}
           softProofMode={softProofMode}
           onTransformChange={setTransform}
         />

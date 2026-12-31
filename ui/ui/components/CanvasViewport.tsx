@@ -34,7 +34,6 @@ interface CanvasViewportProps {
   activeColor: string;
   brushSize: number;
   brushOpacity: number;
-  transform: CanvasTransform;
   softProofMode: SoftProofMode;
   onTransformChange: (transform: CanvasTransform) => void;
   stylusOnlyMode?: boolean;
@@ -46,7 +45,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   activeColor,
   brushSize,
   brushOpacity,
-  transform,
   softProofMode,
   onTransformChange,
   stylusOnlyMode: initialStylusOnlyMode,
@@ -74,7 +72,11 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     );
   }, [isMacNativeOverlay]);
 
-  const { palmRejection } = useDocumentStore();
+  // Narrow selectors: a whole-store subscription would re-render this viewport on every transform publish.
+  const palmRejection = useDocumentStore((state) => state.palmRejection);
+  const zoomScale = useDocumentStore((state) => state.transform.scale);
+  // Read once: the transform lives in the DOM and refs after mount, so this initial style never changes.
+  const [initialTransform] = useState<CanvasTransform>(() => useDocumentStore.getState().transform);
   const stylusOnlyMode = initialStylusOnlyMode ?? palmRejection;
   const stylusOnlyModeRef = useRef<boolean>(stylusOnlyMode);
 
@@ -97,7 +99,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   } | null>(null);
 
   // Refs for high-frequency tracking without stale closures
-  const transformRef = useRef<CanvasTransform>(transform);
+  const transformRef = useRef<CanvasTransform>(initialTransform);
   const lastFitRef = useRef<{ transform: CanvasTransform; paddingRatio: number } | null>(null);
   const isPanningRef = useRef(false);
   const isSpaceDownRef = useRef(false);
@@ -112,49 +114,59 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   >(new Map());
   const gestureStateRef = useRef<TwoFingerGestureState | null>(null);
 
-  // Direct DOM rAF transform tracking to eliminate 120Hz React re-render storms on iPad
+  // Direct DOM rAF transform tracking to eliminate 120Hz React re-render storms on iPad.
+  // Pointer and wheel handlers only move transformRef; one rAF per frame writes the DOM and publishes to the store.
   const rafIdRef = useRef<number | null>(null);
   const pendingDomTransformRef = useRef<CanvasTransform | null>(null);
+  // The last transform this viewport published, so the store subscription can skip its own echo.
+  const lastPublishedTransformRef = useRef<CanvasTransform | null>(null);
+
+  const writeTransformToDom = useCallback((newTransform: CanvasTransform) => {
+    if (!wrapperRef.current) return;
+    const { panX, panY, scale } = newTransform;
+    wrapperRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`;
+    syncNativeArtboard();
+  }, [syncNativeArtboard]);
+
+  const publishTransform = useCallback((newTransform: CanvasTransform) => {
+    lastPublishedTransformRef.current = newTransform;
+    onTransformChange(newTransform);
+  }, [onTransformChange]);
 
   const applyTransformToDom = useCallback((newTransform: CanvasTransform) => {
     pendingDomTransformRef.current = newTransform;
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        if (pendingDomTransformRef.current && wrapperRef.current) {
-          const { panX, panY, scale } = pendingDomTransformRef.current;
-          wrapperRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`;
-          syncNativeArtboard();
-        }
+        const pending = pendingDomTransformRef.current;
+        if (!pending) return;
+        writeTransformToDom(pending);
+        publishTransform(pending);
       });
     }
-  }, [syncNativeArtboard]);
+  }, [writeTransformToDom, publishTransform]);
 
   const commitDomTransform = useCallback(() => {
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
-    if (wrapperRef.current) {
-      const { panX, panY, scale } = transformRef.current;
-      wrapperRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`;
-      syncNativeArtboard();
-    }
-    onTransformChange(transformRef.current);
-  }, [onTransformChange, syncNativeArtboard]);
+    writeTransformToDom(transformRef.current);
+    publishTransform(transformRef.current);
+  }, [writeTransformToDom, publishTransform]);
 
+  // Store -> viewport for changes this viewport did not publish (e.g. the top bar's reset zoom).
   useEffect(() => {
-    transformRef.current = transform;
-    if (
-      wrapperRef.current &&
-      !isPanningRef.current &&
-      !gestureStateRef.current
-    ) {
-      const { panX, panY, scale } = transform;
-      wrapperRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`;
-      syncNativeArtboard();
-    }
-  }, [transform, syncNativeArtboard]);
+    return useDocumentStore.subscribe((state, previous) => {
+      const next = state.transform;
+      if (next === previous.transform || next === lastPublishedTransformRef.current) return;
+      transformRef.current = next;
+      if (!isPanningRef.current && !gestureStateRef.current) {
+        pendingDomTransformRef.current = next;
+        writeTransformToDom(next);
+      }
+    });
+  }, [writeTransformToDom]);
 
   useEffect(() => {
     isPanningRef.current = isPanning;
@@ -180,9 +192,8 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       transformRef.current = fitTransform;
       lastFitRef.current = { transform: fitTransform, paddingRatio };
       applyTransformToDom(fitTransform);
-      onTransformChange(fitTransform);
     },
-    [doc.width, doc.height, applyTransformToDom, onTransformChange]
+    [doc.width, doc.height, applyTransformToDom]
   );
 
   // Zoom to 100% (1:1 pixel scale) centered
@@ -196,8 +207,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     const targetTransform = { scale: targetScale, panX, panY, rotation: 0 };
     transformRef.current = targetTransform;
     applyTransformToDom(targetTransform);
-    onTransformChange(targetTransform);
-  }, [doc.width, doc.height, applyTransformToDom, onTransformChange]);
+  }, [doc.width, doc.height, applyTransformToDom]);
 
   // Zoom by a multiplicative factor relative to container center
   const zoomByFactor = useCallback(
@@ -216,9 +226,8 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       );
       transformRef.current = nextTransform;
       applyTransformToDom(nextTransform);
-      onTransformChange(nextTransform);
     },
-    [applyTransformToDom, onTransformChange]
+    [applyTransformToDom]
   );
 
   // Mount Canvas to Drawing Engine & initialize background on document size or color change
@@ -393,7 +402,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         );
         transformRef.current = nextTransform;
         applyTransformToDom(nextTransform);
-        onTransformChange(nextTransform);
       } else {
         const nextTransform: CanvasTransform = {
           scale: transformRef.current.scale,
@@ -403,7 +411,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         };
         transformRef.current = nextTransform;
         applyTransformToDom(nextTransform);
-        onTransformChange(nextTransform);
       }
     };
 
@@ -411,7 +418,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     return () => {
       container.removeEventListener("wheel", handleNativeWheel);
     };
-  }, [applyTransformToDom, onTransformChange]);
+  }, [applyTransformToDom]);
 
   // Computes screen-to-canvas coordinate unprojection accounting for container offset and zoom
   const getEffectiveTransform = useCallback((): CanvasTransform => {
@@ -829,7 +836,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         ref={wrapperRef}
         className="absolute origin-top-left will-change-transform"
         style={{
-          transform: `translate3d(${transform.panX}px, ${transform.panY}px, 0) scale(${transform.scale})`,
+          transform: `translate3d(${initialTransform.panX}px, ${initialTransform.panY}px, 0) scale(${initialTransform.scale})`,
         }}
       >
         {/* Document Artboard Paper Surface */}
@@ -903,7 +910,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         onPointerUp={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         className="absolute top-3 left-3 z-20 flex items-center h-7.75 w-28.5 rounded-full bg-white/90 dark:bg-zinc-800/90 backdrop-blur-md border border-zinc-200 dark:border-white/5 shadow-md select-none overflow-hidden transition-colors"
-        title={`Zoom: ${Math.round(transform.scale * 100)}%`}
+        title={`Zoom: ${Math.round(zoomScale * 100)}%`}
       >
         <button
           type="button"

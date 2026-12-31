@@ -87,6 +87,7 @@ export class RustBrushBridge {
   private isTauriCached: boolean | null = null;
   private isAvailable = false;
   private invokeFn: ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null = null;
+  private lastArtboardRect: { x: number; y: number; width: number; height: number } | null = null;
 
   private isMuted = false;
 
@@ -301,6 +302,10 @@ export class RustBrushBridge {
   }
 
   public async updateArtboardRect(x: number, y: number, width: number, height: number): Promise<void> {
+    // Skip the IPC when the artboard has not moved since the last one sent (sub-pixel rounding, idle resize observers).
+    const last = this.lastArtboardRect;
+    if (last && last.x === x && last.y === y && last.width === width && last.height === height) return;
+    this.lastArtboardRect = { x, y, width, height };
     if (!(await this.checkAvailability()) || !this.invokeFn) return;
     try {
       await this.invokeFn("rust_update_artboard_rect", { x, y, width, height });
