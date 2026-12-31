@@ -26,6 +26,10 @@ static PRESENT_SLOT: Mutex<Option<Arc<PresentSlot>>> = Mutex::new(None);
 /// How long the render thread waits before retrying after a skipped drawable (occluded window, swapchain reconfigured).
 const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(4);
 
+/// Shortest gap between two frames in Immediate mode. Fifo is paced by the display; Immediate is not, so without this
+/// the render thread could present once per input event. 8 ms is about 120 Hz, the same rate as the stroke timer.
+const IMMEDIATE_MIN_INTERVAL: Duration = Duration::from_millis(8);
+
 /// One frame's state from the main thread. The render thread draws the newest one only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PresentRequest {
@@ -121,6 +125,25 @@ pub fn requested() -> bool {
     std::env::var("SKETCH_GPU").is_ok_and(|value| value == "1")
 }
 
+/// Present mode from `SKETCH_PRESENT`: `immediate` turns display sync off, anything else (unset, `fifo`, or an unknown
+/// value, which is logged) is Fifo, the default.
+pub fn present_mode_from_env(value: Option<&str>) -> wgpu::PresentMode {
+    match value {
+        Some("immediate") => wgpu::PresentMode::Immediate,
+        None | Some("fifo") => wgpu::PresentMode::Fifo,
+        Some(other) => {
+            eprintln!("[GPU canvas] SKETCH_PRESENT={other:?} is not immediate or fifo; using fifo");
+            wgpu::PresentMode::Fifo
+        }
+    }
+}
+
+/// How long the render thread sleeps before its next frame in Immediate mode, given the time since the last frame ended.
+/// Zero once `IMMEDIATE_MIN_INTERVAL` has passed. It only runs when a request is pending, so it never busy-waits.
+pub fn immediate_pace_wait(since_last_frame: Duration) -> Duration {
+    IMMEDIATE_MIN_INTERVAL.saturating_sub(since_last_frame)
+}
+
 /// Creates the presenter on `ns_view` (a view whose layer is a CAMetalLayer), sized `width_pt` x `height_pt` points at
 /// `scale`. Returns false and logs when the GPU path cannot start, so the caller can drop its view.
 ///
@@ -138,18 +161,20 @@ pub unsafe extern "C" fn rust_gpu_canvas_start(ns_view: *mut c_void, width_pt: f
     };
     let width = surface_pixels(width_pt, scale);
     let height = surface_pixels(height_pt, scale);
-    match unsafe { CanvasPresenter::new_for_surface(target, width, height) } {
+    let wanted = present_mode_from_env(std::env::var("SKETCH_PRESENT").ok().as_deref());
+    match unsafe { CanvasPresenter::new_for_surface(target, width, height, wanted) } {
         Ok(mut presenter) => {
             let adapter_name = presenter.adapter_name.clone();
             let Some(swapchain) = presenter.take_swapchain() else {
                 eprintln!("[GPU canvas] disabled, staying on CPU: no swapchain");
                 return false;
             };
+            let present_mode = swapchain.present_mode();
             if !spawn_render_thread(swapchain) {
                 eprintln!("[GPU canvas] disabled, staying on CPU: render thread did not start");
                 return false;
             }
-            eprintln!("[GPU canvas] stage 1 present on {adapter_name} at {width}x{height}px");
+            eprintln!("[GPU canvas] stage 1 present on {adapter_name} at {width}x{height}px, {present_mode:?}");
             if let Ok(mut guard) = GPU_CANVAS.lock() {
                 *guard = Some(presenter);
             }
@@ -179,16 +204,25 @@ fn spawn_render_thread(swapchain: Swapchain) -> bool {
 /// The render thread: waits for a request, acquires a drawable (may block for a refresh), then draws and presents the
 /// newest request. Exits on shutdown or on a surface failure, which it reports through the slot. Owns the swapchain.
 fn render_loop(slot: Arc<PresentSlot>, mut swapchain: Swapchain) {
+    let immediate = matches!(swapchain.present_mode(), wgpu::PresentMode::Immediate);
+    let mut last_frame_end: Option<Instant> = None;
     while slot.wait_for_request() {
+        if let (true, Some(end)) = (immediate, last_frame_end) {
+            std::thread::sleep(immediate_pace_wait(end.elapsed()));
+        }
         if let Err(error) = render_once(&slot, &mut swapchain) {
             eprintln!("[GPU canvas] render thread stopped: {error}");
             slot.fail(error);
             return;
         }
+        last_frame_end = Some(Instant::now());
     }
 }
 
-/// One frame: acquire, take the newest request, draw under the presenter lock, present outside it.
+/// One frame. The order is the freshness rule: acquire first (this may wait for a refresh, and the main thread can queue
+/// newer requests meanwhile), then take the newest request. Its view is the newest handed off at that moment. Uploads the
+/// main thread queued before that handoff are on the same queue, so the draw submitted below reads them. The frame shows
+/// the state as it is at submit, never an older hand-off.
 fn render_once(slot: &PresentSlot, swapchain: &mut Swapchain) -> Result<(), String> {
     let acquire_start = Instant::now();
     let Some(frame) = swapchain.acquire()? else {
@@ -212,6 +246,10 @@ fn render_once(slot: &PresentSlot, swapchain: &mut Swapchain) -> Result<(), Stri
 /// way, so the frame is dropped.
 fn draw_and_present(swapchain: &Swapchain, frame: AcquiredFrame, request: &PresentRequest) -> Result<(), String> {
     let submit_start = Instant::now();
+    // Age of the newest input this frame includes, at the moment its draw is submitted.
+    if let Some(input_at) = request.input_at {
+        frame_timing::record(Kind::FrameInputAge, input_at.elapsed().as_secs_f64() * 1000.0);
+    }
     let drawn = with_presenter(|presenter| presenter.draw_frame(&frame, &request.view));
     match drawn {
         None => return Ok(()),
@@ -361,6 +399,23 @@ mod tests {
     fn disable_without_a_presenter_does_nothing() {
         rust_gpu_canvas_disable();
         assert!(!rust_gpu_canvas_present_view(10.0, 10.0, 1.0, 0.0, 0.0, 10.0, 10.0, 0.0, -1.0));
+    }
+
+    #[test]
+    fn present_mode_defaults_to_fifo_and_immediate_is_opt_in() {
+        assert_eq!(present_mode_from_env(None), wgpu::PresentMode::Fifo);
+        assert_eq!(present_mode_from_env(Some("fifo")), wgpu::PresentMode::Fifo);
+        assert_eq!(present_mode_from_env(Some("immediate")), wgpu::PresentMode::Immediate);
+        assert_eq!(present_mode_from_env(Some("Immediate")), wgpu::PresentMode::Fifo);
+        assert_eq!(present_mode_from_env(Some("")), wgpu::PresentMode::Fifo);
+    }
+
+    #[test]
+    fn immediate_pacing_waits_only_the_rest_of_the_interval() {
+        assert_eq!(immediate_pace_wait(Duration::ZERO), IMMEDIATE_MIN_INTERVAL);
+        assert_eq!(immediate_pace_wait(Duration::from_millis(3)), Duration::from_millis(5));
+        assert_eq!(immediate_pace_wait(IMMEDIATE_MIN_INTERVAL), Duration::ZERO);
+        assert_eq!(immediate_pace_wait(Duration::from_secs(1)), Duration::ZERO);
     }
 
     fn request_at(x: f32, input_at: Option<Instant>) -> PresentRequest {

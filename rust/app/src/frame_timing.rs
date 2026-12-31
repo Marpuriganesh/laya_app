@@ -23,15 +23,18 @@ pub enum Kind {
     /// A present-or-tick frame that ran from the 8 ms idle timer. Counted only, value unused.
     IdleTick = 4,
     /// Time from the last input event's timestamp to the present that shows it, ms. GPU: the render thread's present
-    /// call. CPU: the end of the workspace drawRect that shows it.
+    /// call. CPU: completion of the CoreAnimation transaction that commits the workspace drawRect. Neither is scanout.
     InputToPresent = 5,
     /// GPU render thread: wait for a free drawable, ms. Separates display-paced waiting from work.
     Acquire = 6,
     /// GPU render thread: canvas draw encode, submit and present queueing, ms.
     Submit = 7,
+    /// Age of the newest input event that the presented frame includes, taken when its draw is submitted (GPU) or when
+    /// the workspace drawRect starts (CPU), ms. Compare with input_to_present to see how much of the lag is before draw.
+    FrameInputAge = 8,
 }
 
-const KINDS: [(Kind, &str); 8] = [
+const KINDS: [(Kind, &str); 9] = [
     (Kind::WorkspaceDraw, "draw_ws"),
     (Kind::OverlayDraw, "draw_ov"),
     (Kind::Handler, "handler"),
@@ -40,6 +43,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::InputToPresent, "input_to_present"),
     (Kind::Acquire, "acquire"),
     (Kind::Submit, "submit"),
+    (Kind::FrameInputAge, "frame_input_age"),
 ];
 
 #[derive(Default)]
@@ -162,6 +166,7 @@ pub extern "C" fn rust_timing_record(kind: u8, value_ms: f64) {
         5 => Kind::InputToPresent,
         6 => Kind::Acquire,
         7 => Kind::Submit,
+        8 => Kind::FrameInputAge,
         _ => return,
     };
     record(kind, value_ms);
@@ -200,6 +205,7 @@ mod tests {
     #[test]
     fn unknown_native_kind_is_ignored() {
         rust_timing_record(99, 1.0);
+        rust_timing_record(9, 1.0);
         rust_timing_record(0, -0.5);
     }
 }

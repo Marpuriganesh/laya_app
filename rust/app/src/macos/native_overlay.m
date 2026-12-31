@@ -631,11 +631,18 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [self drawCursorInDirtyRect:dirtyRect context:ctx];
     }
     rust_timing_record(0, (timing_now() - drawT0) * 1000.0);
-    // CPU path input_to_present: the newest input this paint shows. Consumed once, so a repaint with no new input records
-    // nothing. With the GPU canvas on, the render thread records it instead.
+    // CPU path timing for the newest input this paint shows. Consumed once, so a repaint with no new input records nothing.
+    // With the GPU canvas on, the render thread records these instead.
+    //   frame_input_age (8): input age when drawRect starts.
+    //   input_to_present (5): recorded when the CoreAnimation transaction that commits this paint completes. That is the
+    //   same point the GPU path reaches (after the present is queued), not the end of drawRect, which is before commit.
     if (!g_gpu_canvas_view && g_last_input_time > 0.0) {
-        rust_timing_record(5, (timing_now() - g_last_input_time) * 1000.0);
+        double inputAt = g_last_input_time;
         g_last_input_time = 0.0;
+        rust_timing_record(8, (drawT0 - inputAt) * 1000.0);
+        [CATransaction setCompletionBlock:^{
+            rust_timing_record(5, (timing_now() - inputAt) * 1000.0);
+        }];
     }
 }
 

@@ -220,3 +220,16 @@ Not verified:
   inside the first stroke's handler. Now `gpu_stroke::warm_up` builds it when the document size or canvas is set.
 Not verified: the live app on Ganesh's Mac. Run with `SKETCH_GPU=1 SKETCH_TIMING=1` and compare `acquire`,
 `submit`, `input_to_present` and `handler max` with the CPU path.
+
+### 10c Present mode and timing comparability (SKETCH_GPU=1): landed, live check outstanding
+- `SKETCH_PRESENT=fifo|immediate` picks the swapchain present mode. Default `fifo` (display-synced). `immediate` sets
+  Metal `displaySyncEnabled` = NO and may tear. Unknown values log and use fifo. A surface that lacks the mode falls back to fifo.
+- Immediate is paced by the render thread: at least 8 ms between frames, and it sleeps only while a request is pending.
+- Freshness: the render thread acquires first, then takes the newest request. Canvas uploads are queued on the same queue
+  before the draw submit, so the frame reads the state as of submit.
+- `frame_input_age` (new) is the age of the newest input in each frame when its draw is submitted (GPU) or when drawRect
+  starts (CPU). `input_to_present` on CPU is now the completion of the CATransaction that commits the paint, not the end of
+  drawRect. Both paths still stop before scanout; neither is a photon-to-glass number.
+- Cursor and tail overlay vs the Metal canvas: the Metal layer presents on its own drawable and is not in the CA transaction
+  (`presentsWithTransaction` is not set). The overlay commits with the main thread's transaction. They can differ by up to
+  one refresh. Not verified on screen.

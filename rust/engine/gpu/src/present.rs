@@ -216,6 +216,11 @@ impl Swapchain {
         (self.config.width, self.config.height)
     }
 
+    /// The present mode in use (after any fallback to Fifo).
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
+    }
+
     /// Reconfigures to `width` x `height` pixels (clamped to the device limit). Same size is a no-op. Must not be called
     /// while a frame from `acquire` is alive.
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -386,11 +391,12 @@ impl CanvasPresenter {
         Ok(Self::build(device, queue, adapter.get_info().name, wgpu::TextureFormat::Bgra8Unorm))
     }
 
-    /// Presenter with a swapchain on `target`, sized `width` x `height` pixels.
+    /// Presenter with a swapchain on `target`, sized `width` x `height` pixels. `present_mode` is used when the surface
+    /// supports it, else Fifo (see `surface::pick_present_mode`).
     ///
     /// # Safety
     /// The native view behind `target` must stay alive for as long as the presenter exists.
-    pub unsafe fn new_for_surface(target: wgpu::SurfaceTargetUnsafe, width: u32, height: u32) -> Result<Self, String> {
+    pub unsafe fn new_for_surface(target: wgpu::SurfaceTargetUnsafe, width: u32, height: u32, present_mode: wgpu::PresentMode) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = unsafe { instance.create_surface_unsafe(target) }.map_err(|error| format!("surface: {error}"))?;
         let adapter = request_adapter(&instance, Some(&surface))?;
@@ -399,13 +405,14 @@ impl CanvasPresenter {
         let (device, queue) = request_device(&adapter)?;
         let max_dimension = device.limits().max_texture_dimension_2d;
         // Fifo is display-synced: one drawable per refresh. Latency 1 gives two drawables (Metal maximumDrawableCount =
-        // latency + 1), so the newest frame waits at most one refresh for a free drawable instead of two.
+        // latency + 1), so the newest frame waits at most one refresh for a free drawable instead of two. Immediate keeps
+        // the same drawable count but does not wait for the refresh.
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: crate::surface::clamp_extent(width, max_dimension),
             height: crate::surface::clamp_extent(height, max_dimension),
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: crate::surface::pick_present_mode(present_mode, &capabilities.present_modes),
             desired_maximum_frame_latency: 1,
             alpha_mode: crate::surface::pick_alpha_mode(&capabilities.alpha_modes),
             view_formats: vec![],

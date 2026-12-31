@@ -35,9 +35,25 @@ pub fn pick_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureForma
     formats.first().copied()
 }
 
+/// The present mode to configure: `wanted` when the surface lists it, else Fifo, which every surface supports. Immediate
+/// maps to CAMetalLayer's displaySyncEnabled = NO (wgpu-hal): a frame shows as soon as it is queued and may tear. Fifo
+/// waits for the refresh.
+pub fn pick_present_mode(wanted: wgpu::PresentMode, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if supported.contains(&wanted) { wanted } else { wgpu::PresentMode::Fifo }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_present_mode_keeps_a_supported_mode_and_falls_back_to_fifo() {
+        use wgpu::PresentMode as P;
+        assert_eq!(pick_present_mode(P::Immediate, &[P::Fifo, P::Immediate]), P::Immediate);
+        assert_eq!(pick_present_mode(P::Fifo, &[P::Fifo]), P::Fifo);
+        assert_eq!(pick_present_mode(P::Immediate, &[P::Fifo]), P::Fifo);
+        assert_eq!(pick_present_mode(P::Immediate, &[]), P::Fifo);
+    }
 
     #[test]
     fn surface_pixels_scales_by_retina_factor() {
