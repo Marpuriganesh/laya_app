@@ -105,6 +105,7 @@ pub extern "C" fn rust_overlay_init(width: u32, height: u32) {
     #[cfg(target_os = "macos")]
     if crate::gpu_canvas::requested() {
         crate::gpu_stroke::reset_for_new_canvas();
+        crate::gpu_stroke::warm_up();
         let _ = rust_overlay_gpu_upload(0, 0, 0, 0);
     }
 }
@@ -583,6 +584,9 @@ pub async fn rust_brush_set_pan_active(is_panning: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn rust_set_document_size(width: u32, height: u32) -> Result<(), String> {
     rust_overlay_init(width, height);
+    // The renderer is sized to the canvas, so rebuild it now, before the next stroke. Flag off: no-op.
+    #[cfg(target_os = "macos")]
+    crate::gpu_stroke::warm_up();
     #[cfg(target_os = "macos")]
     unsafe {
         trigger_native_overlay_repaint();

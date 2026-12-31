@@ -10,5 +10,5 @@ pub mod renderer;
 pub mod surface;
 
 pub use dab::{check_supported, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, GpuDab};
-pub use present::{CanvasPresenter, ViewUniform};
+pub use present::{AcquiredFrame, CanvasPresenter, Swapchain, ViewUniform};
 pub use renderer::{request_device, DirtyRect, GpuBrushRenderer, PendingReadback, StrokeSettings, StrokeTexture};

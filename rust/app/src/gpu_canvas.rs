@@ -3,15 +3,118 @@
 //! Off by default. `requested()` is true only when the env var `SKETCH_GPU=1`; with it off, nothing here runs and no
 //! wgpu instance is created. The CPU keeps painting `display_framebuffer`. This module mirrors its dirty rects into a
 //! texture and draws the visible artboard. ObjC calls the `rust_gpu_canvas_*` functions on the main thread.
+//!
+//! The main thread never waits for the GPU. Acquiring a drawable can block until one is free, so a render thread owns
+//! the swapchain and does every acquire and present. The main thread only uploads (queued writes) and leaves the newest
+//! view in `PresentSlot`; the render thread takes that state after it has a drawable, so the frame it draws is current.
+//! Lock order: `GLOBAL_SESSION`, `gpu_stroke::GPU_PAINT`, `GPU_CANVAS`. The render thread takes `GPU_CANVAS` only for the
+//! draw encode and submit, never while it waits for a drawable, and never while it holds the slot lock.
 
+use crate::frame_timing::{self, Kind};
 use sketch_gpu::surface::surface_pixels;
 use sketch_gpu::present::clamp_rect;
-use sketch_gpu::{CanvasPresenter, ViewUniform};
+use sketch_gpu::{AcquiredFrame, CanvasPresenter, Swapchain, ViewUniform};
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 static GPU_CANVAS: Mutex<Option<CanvasPresenter>> = Mutex::new(None);
+/// Hand-off to the render thread while the GPU canvas runs. `None` when it is off.
+static PRESENT_SLOT: Mutex<Option<Arc<PresentSlot>>> = Mutex::new(None);
+
+/// How long the render thread waits before retrying after a skipped drawable (occluded window, swapchain reconfigured).
+const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(4);
+
+/// One frame's state from the main thread. The render thread draws the newest one only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentRequest {
+    pub view: ViewUniform,
+    /// Swapchain size in pixels the view was laid out for.
+    pub surface_px: [u32; 2],
+    /// When the newest input event that this frame shows arrived. `None` for repaints that carry no input.
+    pub input_at: Option<Instant>,
+    pub handed_off: Instant,
+}
+
+#[derive(Default)]
+struct SlotState {
+    pending: Option<PresentRequest>,
+    shutdown: bool,
+    failed: Option<String>,
+}
+
+/// Mutex and condvar between the main thread (writer) and the render thread (reader). Holds no GPU objects.
+#[derive(Default)]
+pub struct PresentSlot {
+    state: Mutex<SlotState>,
+    wake: Condvar,
+}
+
+/// Merges two optional input times, keeping the newer one (the input that is actually on screen after this frame).
+fn newer_input(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+impl PresentSlot {
+    /// Replaces any unpresented request with `request`, keeping the newer input time. Never blocks on the GPU.
+    pub fn submit(&self, request: PresentRequest) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "present slot poisoned".to_string())?;
+        if let Some(error) = &state.failed {
+            return Err(error.clone());
+        }
+        let input_at = newer_input(state.pending.and_then(|older| older.input_at), request.input_at);
+        state.pending = Some(PresentRequest { input_at, ..request });
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// Blocks until a request is pending. False once shutdown has been requested.
+    fn wait_for_request(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        while state.pending.is_none() && !state.shutdown {
+            state = match self.wake.wait(state) {
+                Ok(guard) => guard,
+                Err(_) => return false,
+            };
+        }
+        !state.shutdown
+    }
+
+    /// Takes the newest pending request, if any.
+    fn take_request(&self) -> Option<PresentRequest> {
+        self.state.lock().ok()?.pending.take()
+    }
+
+    /// Puts a request back that could not be drawn yet (the swapchain had to be resized first). A newer one wins.
+    fn requeue(&self, request: PresentRequest) {
+        if let Ok(mut state) = self.state.lock() {
+            let newer = state.pending.take();
+            let input_at = newer_input(request.input_at, newer.and_then(|r| r.input_at));
+            state.pending = Some(PresentRequest { input_at, ..newer.unwrap_or(request) });
+            self.wake.notify_one();
+        }
+    }
+
+    fn fail(&self, error: String) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = Some(error);
+        }
+    }
+
+    fn request_shutdown(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.shutdown = true;
+        }
+        self.wake.notify_all();
+    }
+
+}
 
 /// True when the user asked for the GPU canvas with `SKETCH_GPU=1`.
 pub fn requested() -> bool {
@@ -36,8 +139,17 @@ pub unsafe extern "C" fn rust_gpu_canvas_start(ns_view: *mut c_void, width_pt: f
     let width = surface_pixels(width_pt, scale);
     let height = surface_pixels(height_pt, scale);
     match unsafe { CanvasPresenter::new_for_surface(target, width, height) } {
-        Ok(presenter) => {
-            eprintln!("[GPU canvas] stage 1 present on {} at {width}x{height}px", presenter.adapter_name);
+        Ok(mut presenter) => {
+            let adapter_name = presenter.adapter_name.clone();
+            let Some(swapchain) = presenter.take_swapchain() else {
+                eprintln!("[GPU canvas] disabled, staying on CPU: no swapchain");
+                return false;
+            };
+            if !spawn_render_thread(swapchain) {
+                eprintln!("[GPU canvas] disabled, staying on CPU: render thread did not start");
+                return false;
+            }
+            eprintln!("[GPU canvas] stage 1 present on {adapter_name} at {width}x{height}px");
             if let Ok(mut guard) = GPU_CANVAS.lock() {
                 *guard = Some(presenter);
             }
@@ -50,9 +162,75 @@ pub unsafe extern "C" fn rust_gpu_canvas_start(ns_view: *mut c_void, width_pt: f
     }
 }
 
-/// Places the artboard in the visible view and presents. The origin and size are in device px, with the origin at the
-/// artboard's top-left relative to the view (y down). The swapchain is resized only when the view's pixel size changes.
-/// Returns false when the GPU path failed and must be dropped.
+/// Starts the render thread that owns `swapchain`. Returns false when the thread cannot start.
+fn spawn_render_thread(swapchain: Swapchain) -> bool {
+    let slot = Arc::new(PresentSlot::default());
+    let thread_slot = Arc::clone(&slot);
+    let spawned = std::thread::Builder::new().name("gpu-present".into()).spawn(move || render_loop(thread_slot, swapchain));
+    if spawned.is_err() {
+        return false;
+    }
+    if let Ok(mut guard) = PRESENT_SLOT.lock() {
+        *guard = Some(slot);
+    }
+    true
+}
+
+/// The render thread: waits for a request, acquires a drawable (may block for a refresh), then draws and presents the
+/// newest request. Exits on shutdown or on a surface failure, which it reports through the slot. Owns the swapchain.
+fn render_loop(slot: Arc<PresentSlot>, mut swapchain: Swapchain) {
+    while slot.wait_for_request() {
+        if let Err(error) = render_once(&slot, &mut swapchain) {
+            eprintln!("[GPU canvas] render thread stopped: {error}");
+            slot.fail(error);
+            return;
+        }
+    }
+}
+
+/// One frame: acquire, take the newest request, draw under the presenter lock, present outside it.
+fn render_once(slot: &PresentSlot, swapchain: &mut Swapchain) -> Result<(), String> {
+    let acquire_start = Instant::now();
+    let Some(frame) = swapchain.acquire()? else {
+        std::thread::sleep(SKIPPED_FRAME_RETRY);
+        return Ok(());
+    };
+    frame_timing::record(Kind::Acquire, acquire_start.elapsed().as_secs_f64() * 1000.0);
+    let Some(request) = slot.take_request() else {
+        return Ok(());
+    };
+    if request.surface_px != [swapchain.size().0, swapchain.size().1] {
+        drop(frame);
+        swapchain.resize(request.surface_px[0], request.surface_px[1]);
+        slot.requeue(request);
+        return Ok(());
+    }
+    draw_and_present(swapchain, frame, &request)
+}
+
+/// Encodes and submits the canvas draw under `GPU_CANVAS`, then presents. A missing presenter means shutdown is under
+/// way, so the frame is dropped.
+fn draw_and_present(swapchain: &Swapchain, frame: AcquiredFrame, request: &PresentRequest) -> Result<(), String> {
+    let submit_start = Instant::now();
+    let drawn = with_presenter(|presenter| presenter.draw_frame(&frame, &request.view));
+    match drawn {
+        None => return Ok(()),
+        Some(Err(error)) => return Err(error),
+        Some(Ok(())) => {}
+    }
+    swapchain.present(frame);
+    frame_timing::record(Kind::Submit, submit_start.elapsed().as_secs_f64() * 1000.0);
+    if let Some(input_at) = request.input_at {
+        frame_timing::record(Kind::InputToPresent, input_at.elapsed().as_secs_f64() * 1000.0);
+    }
+    Ok(())
+}
+
+/// Places the artboard in the visible view and queues a present on the render thread, then returns without waiting for
+/// the GPU. The origin and size are in device px, with the origin at the artboard's top-left relative to the view (y
+/// down). `input_age_ms` is how old the newest input event is at this call (`< 0` when this call carries no input).
+/// The swapchain is resized on the render thread when the view's pixel size changes. Returns false when the GPU path
+/// failed and must be dropped.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_gpu_canvas_present_view(
     width_pt: f32,
@@ -63,16 +241,23 @@ pub extern "C" fn rust_gpu_canvas_present_view(
     size_w_px: f32,
     size_h_px: f32,
     radius_px: f32,
+    input_age_ms: f64,
 ) -> bool {
-    let Ok(mut guard) = GPU_CANVAS.lock() else {
+    let Some(slot) = PRESENT_SLOT.lock().ok().and_then(|guard| guard.clone()) else {
         return false;
     };
-    let Some(presenter) = guard.as_mut() else {
-        return false;
+    let handed_off = Instant::now();
+    let input_at = (input_age_ms >= 0.0)
+        .then(|| Duration::try_from_secs_f64(input_age_ms / 1000.0).ok())
+        .flatten()
+        .and_then(|age| handed_off.checked_sub(age));
+    let request = PresentRequest {
+        view: ViewUniform::new([origin_x_px, origin_y_px], [size_w_px, size_h_px], radius_px),
+        surface_px: [surface_pixels(width_pt, scale), surface_pixels(height_pt, scale)],
+        input_at,
+        handed_off,
     };
-    presenter.resize_surface(surface_pixels(width_pt, scale), surface_pixels(height_pt, scale));
-    let view = ViewUniform::new([origin_x_px, origin_y_px], [size_w_px, size_h_px], radius_px);
-    match presenter.present(&view) {
+    match slot.submit(request) {
         Ok(()) => true,
         Err(error) => {
             eprintln!("[GPU canvas] present failed: {error}");
@@ -118,9 +303,15 @@ pub extern "C" fn rust_gpu_stroke_abandon() {
     crate::gpu_stroke::abandon();
 }
 
-/// Drops the presenter and its surface. Called when the GPU path falls back to CPU paint.
+/// Stops the render thread and drops the presenter. Called when the GPU path falls back to CPU paint. Does not wait
+/// for the render thread: if it is inside a drawable wait, it drops its swapchain when that returns.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_gpu_canvas_disable() {
+    if let Ok(mut guard) = PRESENT_SLOT.lock() {
+        if let Some(slot) = guard.take() {
+            slot.request_shutdown();
+        }
+    }
     if let Ok(mut guard) = GPU_CANVAS.lock() {
         guard.take();
     }
@@ -169,6 +360,56 @@ mod tests {
     #[test]
     fn disable_without_a_presenter_does_nothing() {
         rust_gpu_canvas_disable();
-        assert!(!rust_gpu_canvas_present_view(10.0, 10.0, 1.0, 0.0, 0.0, 10.0, 10.0, 0.0));
+        assert!(!rust_gpu_canvas_present_view(10.0, 10.0, 1.0, 0.0, 0.0, 10.0, 10.0, 0.0, -1.0));
+    }
+
+    fn request_at(x: f32, input_at: Option<Instant>) -> PresentRequest {
+        PresentRequest {
+            view: ViewUniform::new([x, 0.0], [10.0, 10.0], 0.0),
+            surface_px: [10, 10],
+            input_at,
+            handed_off: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn newest_request_replaces_an_unpresented_one_and_keeps_the_newer_input() {
+        let slot = PresentSlot::default();
+        let older_input = Instant::now().checked_sub(Duration::from_millis(20));
+        slot.submit(request_at(1.0, older_input)).unwrap();
+        slot.submit(request_at(2.0, None)).unwrap();
+        let taken = slot.take_request().expect("one request pending");
+        assert_eq!(taken.view.origin_px, [2.0, 0.0]);
+        assert_eq!(taken.input_at, older_input, "a repaint without input keeps the earlier input time");
+        assert!(slot.take_request().is_none());
+    }
+
+    #[test]
+    fn newer_input_wins_when_both_requests_carry_input() {
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_millis(5);
+        assert_eq!(newer_input(Some(earlier), Some(later)), Some(later));
+        assert_eq!(newer_input(Some(later), Some(earlier)), Some(later));
+        assert_eq!(newer_input(None, Some(later)), Some(later));
+        assert_eq!(newer_input(None, None), None);
+    }
+
+    #[test]
+    fn requeue_keeps_a_newer_request_that_arrived_meanwhile() {
+        let slot = PresentSlot::default();
+        slot.submit(request_at(3.0, None)).unwrap();
+        let taken = slot.take_request().unwrap();
+        slot.submit(request_at(4.0, None)).unwrap();
+        slot.requeue(taken);
+        assert_eq!(slot.take_request().unwrap().view.origin_px, [4.0, 0.0]);
+    }
+
+    #[test]
+    fn a_failed_slot_refuses_new_requests_and_shutdown_ends_the_wait() {
+        let slot = PresentSlot::default();
+        slot.fail("device lost".into());
+        assert_eq!(slot.submit(request_at(0.0, None)).unwrap_err(), "device lost");
+        slot.request_shutdown();
+        assert!(!slot.wait_for_request(), "shutdown returns without blocking");
     }
 }

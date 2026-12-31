@@ -494,6 +494,33 @@ mod glue {
             *guard = None;
         }
     }
+
+    /// Builds the GPU brush renderer for the session's canvas size now, so its pipelines are compiled when the canvas is
+    /// set or replaced, not inside the first stroke's handler. Replaces a renderer of another size. Skipped while a
+    /// stroke or readback is in flight, since that renderer still holds the stroke. Lock order: session, then GPU paint.
+    pub fn warm_up() {
+        if !gpu_canvas::requested() {
+            return;
+        }
+        let Ok(session_guard) = GLOBAL_SESSION.lock() else {
+            return;
+        };
+        let Some(session) = session_guard.as_ref() else {
+            return;
+        };
+        let Ok(mut guard) = GPU_PAINT.lock() else {
+            return;
+        };
+        if guard.as_ref().is_some_and(GpuPaint::cpu_layer_is_stale) {
+            return;
+        }
+        let Some((device, queue)) = gpu_canvas::shared_device() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        *guard = Some(GpuPaint::new(GpuBrushRenderer::new(device, queue, session.stack.width, session.stack.height)));
+        eprintln!("[GPU stroke] renderer ready for {}x{} in {:.1} ms", session.stack.width, session.stack.height, started.elapsed().as_secs_f64() * 1000.0);
+    }
 }
 
 #[cfg(target_os = "macos")]

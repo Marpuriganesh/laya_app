@@ -36,7 +36,7 @@ void rust_overlay_get_brush_color(uint8_t* out_rgba);
 
 // Exported by Rust, GPU canvas stage 1. Only called when SKETCH_GPU=1.
 bool rust_gpu_canvas_start(void *ns_view, float width_pt, float height_pt, float scale);
-bool rust_gpu_canvas_present_view(float width_pt, float height_pt, float scale, float origin_x_px, float origin_y_px, float size_w_px, float size_h_px, float radius_px);
+bool rust_gpu_canvas_present_view(float width_pt, float height_pt, float scale, float origin_x_px, float origin_y_px, float size_w_px, float size_h_px, float radius_px, double input_age_ms);
 void rust_timing_record(uint8_t kind, double value_ms);
 void rust_gpu_canvas_disable(void);
 bool rust_gpu_stroke_frame(void);

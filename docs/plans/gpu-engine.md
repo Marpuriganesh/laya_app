@@ -204,3 +204,19 @@ Not verified:
 - Device lost: only simulated (a fallback call in a test). Real loss is not tested.
 - Flag off: code paths are gated by `requested()` or by an empty GPU slot. Not measured with signposts.
 
+
+### 10b Present off the main thread (SKETCH_GPU=1): landed, live check outstanding
+- Measured by Ganesh before this change: GPU present on main median 12.5 ms, p95 17 ms (drawable wait inside
+  `get_current_texture`); input_to_present median 30 ms, p95 53, max 111; handler max 47 ms on the first stroke.
+- Metal (wgpu-hal 31.0.1): `nextDrawable` blocks with no timeout here (`allowsNextDrawableTimeout` false). Fifo is
+  `displaySyncEnabled` = true. Only Fifo and Immediate are offered on macOS (no Mailbox). `desired_maximum_frame_latency`
+  L gives `maximumDrawableCount` = L + 1. Now L = 1 (two drawables).
+- Design: a render thread (`gpu-present`) owns the `Swapchain`. It acquires, takes the newest request, draws under
+  `GPU_CANVAS`, and presents outside that lock. The main thread's present call only stores the newest request in
+  `PresentSlot` (no wait). Uploads stay queued writes on the main thread.
+- Timing kinds: `present` is the main-thread handoff; `acquire` and `submit` are the render thread's wait and work;
+  `input_to_present` is the render thread's present call (GPU) or the end of the workspace drawRect (CPU).
+- First-stroke handler cost (hypothesis, unproven): `GpuBrushRenderer::new` compiles the dab and composite pipelines
+  inside the first stroke's handler. Now `gpu_stroke::warm_up` builds it when the document size or canvas is set.
+Not verified: the live app on Ganesh's Mac. Run with `SKETCH_GPU=1 SKETCH_TIMING=1` and compare `acquire`,
+`submit`, `input_to_present` and `handler max` with the CPU path.

@@ -171,9 +171,67 @@ pub enum PresentError {
     Failed,
 }
 
-struct SurfaceTarget {
+/// The swapchain of a window. It is not part of `CanvasPresenter`'s lock domain: `acquire` can block until a drawable is
+/// free (Metal's `nextDrawable` has no timeout here), so the app moves it onto a render thread that holds no lock while
+/// it waits. The device and queue are clones of the presenter's.
+pub struct Swapchain {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    max_dimension: u32,
+}
+
+/// One drawable from `Swapchain::acquire`, with its view. Dropping it unpresented discards the frame.
+pub struct AcquiredFrame {
+    texture: wgpu::SurfaceTexture,
+    view: wgpu::TextureView,
+}
+
+impl AcquiredFrame {
+    pub fn size(&self) -> (u32, u32) {
+        (self.texture.texture.width(), self.texture.texture.height())
+    }
+}
+
+impl Swapchain {
+    /// Waits for the next drawable. `Ok(None)` means skip this frame: the window is occluded or the swapchain was
+    /// outdated and has just been reconfigured. `Err` means the surface is broken and the caller must drop it.
+    pub fn acquire(&mut self) -> Result<Option<AcquiredFrame>, String> {
+        let texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(None);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => return Err("surface validation error".to_string()),
+        };
+        let view = texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Ok(Some(AcquiredFrame { texture, view }))
+    }
+
+    /// Current swapchain size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    /// Reconfigures to `width` x `height` pixels (clamped to the device limit). Same size is a no-op. Must not be called
+    /// while a frame from `acquire` is alive.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let (width, height) = (crate::surface::clamp_extent(width, self.max_dimension), crate::surface::clamp_extent(height, self.max_dimension));
+        if self.config.width == width && self.config.height == height {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Queues the frame for display at the next refresh. Non-blocking.
+    pub fn present(&self, frame: AcquiredFrame) {
+        self.queue.present(frame.texture);
+    }
 }
 
 /// The canvas mirror. `level_views[i]` is mip i alone, used as a render target. `downsample_binds[i]` reads mip i and is
@@ -192,7 +250,6 @@ pub struct CanvasPresenter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pub adapter_name: String,
-    max_dimension: u32,
     format: wgpu::TextureFormat,
     failed: Arc<AtomicBool>,
     present_layout: wgpu::BindGroupLayout,
@@ -202,7 +259,7 @@ pub struct CanvasPresenter {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     canvas: Option<CanvasTexture>,
-    target: Option<SurfaceTarget>,
+    target: Option<Swapchain>,
 }
 
 fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
@@ -284,7 +341,6 @@ impl CanvasPresenter {
             eprintln!("[GPU canvas] device lost ({reason:?}): {message}");
             lost_flag.store(true, Ordering::SeqCst);
         });
-        let max_dimension = device.limits().max_texture_dimension_2d;
         let present_layout = present_layout(&device);
         let downsample_layout = downsample_layout(&device);
         let present_pipeline = full_screen_pipeline(&device, "canvas_present", &present_layout, PRESENT_SHADER, format);
@@ -309,7 +365,6 @@ impl CanvasPresenter {
             device,
             queue,
             adapter_name,
-            max_dimension,
             format,
             failed,
             present_layout,
@@ -343,20 +398,23 @@ impl CanvasPresenter {
         let format = crate::surface::pick_format(&capabilities.formats).ok_or("surface has no formats")?;
         let (device, queue) = request_device(&adapter)?;
         let max_dimension = device.limits().max_texture_dimension_2d;
+        // Fifo is display-synced: one drawable per refresh. Latency 1 gives two drawables (Metal maximumDrawableCount =
+        // latency + 1), so the newest frame waits at most one refresh for a free drawable instead of two.
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: crate::surface::clamp_extent(width, max_dimension),
             height: crate::surface::clamp_extent(height, max_dimension),
             present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             alpha_mode: crate::surface::pick_alpha_mode(&capabilities.alpha_modes),
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
+        let swapchain = Swapchain { device: device.clone(), queue: queue.clone(), surface, config, max_dimension };
         let mut presenter = Self::build(device, queue, adapter.get_info().name, format);
-        presenter.target = Some(SurfaceTarget { surface, config });
+        presenter.target = Some(swapchain);
         Ok(presenter)
     }
 
@@ -535,43 +593,19 @@ impl CanvasPresenter {
         self.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.uniform_for(view)));
     }
 
-    /// Resizes the swapchain to `width` x `height` pixels. Same size is a no-op. Only called when the view size changes.
-    pub fn resize_surface(&mut self, width: u32, height: u32) {
-        let max_dimension = self.max_dimension;
-        let Some(target) = self.target.as_mut() else {
-            return;
-        };
-        let (width, height) = (crate::surface::clamp_extent(width, max_dimension), crate::surface::clamp_extent(height, max_dimension));
-        if target.config.width == width && target.config.height == height {
-            return;
-        }
-        target.config.width = width;
-        target.config.height = height;
-        target.surface.configure(&self.device, &target.config);
+    /// Moves the swapchain out, for the render thread. `None` after the first call, or for offscreen presenters.
+    pub fn take_swapchain(&mut self) -> Option<Swapchain> {
+        self.target.take()
     }
 
-    /// Draws the canvas with `view` into the surface and presents. Timeouts and occlusion skip the frame. A lost or
-    /// outdated swapchain is reconfigured and the frame skipped, so the next call draws.
-    pub fn present(&mut self, view: &ViewUniform) -> Result<(), String> {
+    /// Records the canvas draw with `view` into `frame` and submits it. Only the submit and the uniform write touch
+    /// this presenter; the caller presents the frame afterwards, outside any lock.
+    pub fn draw_frame(&self, frame: &AcquiredFrame, view: &ViewUniform) -> Result<(), String> {
         self.check_healthy()?;
         self.write_uniform(view);
-        let Some(target) = self.target.as_ref() else {
-            return Err("no surface to present to".to_string());
-        };
-        let frame = match target.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                target.surface.configure(&self.device, &target.config);
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Validation => return Err("surface validation error".to_string()),
-        };
-        let view_texture = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas_present") });
-        self.draw_canvas(&mut encoder, &view_texture);
+        self.draw_canvas(&mut encoder, &frame.view);
         self.queue.submit(Some(encoder.finish()));
-        self.queue.present(frame);
         Ok(())
     }
 
@@ -653,10 +687,6 @@ impl CanvasPresenter {
         })
     }
 
-    /// Bytes of one swapchain drawable at the current surface size, or 0 for offscreen presenters.
-    pub fn surface_bytes_per_drawable(&self) -> u64 {
-        self.target.as_ref().map_or(0, |target| u64::from(target.config.width) * u64::from(target.config.height) * 4)
-    }
 }
 
 #[cfg(test)]

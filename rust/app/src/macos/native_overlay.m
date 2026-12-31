@@ -631,6 +631,12 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [self drawCursorInDirtyRect:dirtyRect context:ctx];
     }
     rust_timing_record(0, (timing_now() - drawT0) * 1000.0);
+    // CPU path input_to_present: the newest input this paint shows. Consumed once, so a repaint with no new input records
+    // nothing. With the GPU canvas on, the render thread records it instead.
+    if (!g_gpu_canvas_view && g_last_input_time > 0.0) {
+        rust_timing_record(5, (timing_now() - g_last_input_time) * 1000.0);
+        g_last_input_time = 0.0;
+    }
 }
 
 // Draws the release tail. With the GPU canvas off the workspace draws it over the canvas pixels. With it on, the overlay
@@ -783,16 +789,17 @@ static void sync_gpu_canvas_frame(void) {
     float originX = (float)((NSMinX(g_artboard_rect) - NSMinX(visible)) * scale);
     float originY = (float)((NSMaxY(visible) - NSMaxY(g_artboard_rect)) * scale);
     // Corner radius is 2 pt, the same as the CG paper path.
+    // The call only queues the frame for the render thread, which never waits on the main thread. The newest input's age
+    // goes with it, and the render thread records input_to_present once that frame is presented.
     double presentT0 = timing_now();
+    double inputAgeMs = g_last_input_time > 0.0 ? (presentT0 - g_last_input_time) * 1000.0 : -1.0;
     BOOL presented = rust_gpu_canvas_present_view((float)visible.size.width, (float)visible.size.height, (float)scale,
                                                   originX, originY,
                                                   (float)(g_artboard_rect.size.width * scale),
                                                   (float)(g_artboard_rect.size.height * scale),
-                                                  (float)(2.0 * scale));
+                                                  (float)(2.0 * scale), inputAgeMs);
     rust_timing_record(3, (timing_now() - presentT0) * 1000.0);
-    if (presented && g_last_input_time > 0.0) {
-        rust_timing_record(5, (timing_now() - g_last_input_time) * 1000.0);
-    }
+    g_last_input_time = 0.0;
     if (!presented) {
         gpu_canvas_fallback("present failed");
         return;
