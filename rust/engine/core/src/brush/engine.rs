@@ -11,6 +11,13 @@ use crate::brush::speed_smoother::KritaSpeedSmoother;
 /// Krita `checkSizeTooSmall` (kis_paintop_utils.h): dabs under 0.01 px are not painted. Sizes are
 /// not floored at 1 px, so sub-pixel dabs keep their size.
 const MIN_DAB_DIAMETER_PX: f32 = 0.01;
+
+/// Krita drawing-angle state between dabs: the last painted dab position and the angle it was given.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct DabDirection {
+    last_position: Option<(f32, f32)>,
+    last_angle: f32,
+}
 use crate::brush::PaintingMode;
 use crate::composite::{CompositeStack, EditTarget};
 use crate::stroke::event::StrokeEvent;
@@ -93,6 +100,8 @@ pub struct PixelBrushEngine {
     dab_counter: Cell<u64>,
     /// Dynamic part of the last dab's rotation (radians), so the brush cursor can follow it. Zero without angle dynamics.
     live_dab_angle_delta: Cell<f32>,
+    /// Krita drawing-angle state: last painted dab position and its angle (KisDistanceInformation lastPosition / lastAngle).
+    dab_direction: Cell<DabDirection>,
 }
 
 impl PixelBrushEngine {
@@ -123,6 +132,7 @@ impl PixelBrushEngine {
             stroke_seed: 0,
             dab_counter: Cell::new(0),
             live_dab_angle_delta: Cell::new(0.0),
+            dab_direction: Cell::new(DabDirection::default()),
         }
     }
 
@@ -183,9 +193,11 @@ impl PixelBrushEngine {
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
         let live_angle_delta = &self.live_dab_angle_delta;
+        let dab_direction = &self.dab_direction;
         let stroke_seed = self.stroke_seed;
         let dab_counter = &self.dab_counter;
         dab_counter.set(0);
+        self.dab_direction.set(DabDirection::default());
 
         self.current_velocity = 0.0;
         self.speed_smoother.clear();
@@ -203,7 +215,7 @@ impl PixelBrushEngine {
         self.prev_stabilized_event = Some(seed_event);
 
         self.trajectory.begin_stroke(seed_event, |dab| {
-            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta);
+            dirty = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, 0.0, 0.0, 0.0, 0.0, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction);
         });
 
         dirty
@@ -245,6 +257,7 @@ impl PixelBrushEngine {
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
         let live_angle_delta = &self.live_dab_angle_delta;
+        let dab_direction = &self.dab_direction;
         let stroke_seed = self.stroke_seed;
         let dab_counter = &self.dab_counter;
 
@@ -252,7 +265,7 @@ impl PixelBrushEngine {
             stabilized_event,
             |dab| Self::compute_step_distance_impl(dab, config, current_velocity, current_distance, current_direction, initial_direction, Self::peek_fuzzy(stroke_seed, dab_counter)),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, current_velocity, current_distance, current_direction, initial_direction, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -262,6 +275,20 @@ impl PixelBrushEngine {
         );
 
         dirty_rect
+    }
+
+    /// Krita `KisAlgebra2D::directionBetweenPoints` on dabs: the angle from the last dab to `(x, y)`, then records the dab.
+    /// The first dab has no previous dab, so it takes the stroke heading. Coincident dabs (under 0.01 px apart)
+    /// keep the last angle, since their heading is undefined.
+    fn track_drawing_angle(dab_direction: &Cell<DabDirection>, x: f32, y: f32, first_dab_angle_rad: f32) -> f32 {
+        let track = dab_direction.get();
+        let angle = match track.last_position {
+            Some((last_x, last_y)) if (x - last_x).hypot(y - last_y) > 0.01 => (y - last_y).atan2(x - last_x),
+            Some(_) => track.last_angle,
+            None => first_dab_angle_rad,
+        };
+        dab_direction.set(DabDirection { last_position: Some((x, y)), last_angle: angle });
+        angle
     }
 
     /// Updates the drawing angle from the segment between the previous and the new trajectory event.
@@ -315,6 +342,7 @@ impl PixelBrushEngine {
         let alpha_locked = self.alpha_locked;
         let dab_log = &mut self.dab_log;
         let live_angle_delta = &self.live_dab_angle_delta;
+        let dab_direction = &self.dab_direction;
         let stroke_seed = self.stroke_seed;
         let dab_counter = &self.dab_counter;
 
@@ -332,7 +360,7 @@ impl PixelBrushEngine {
                     stabilized_event,
                     |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                     |dab| {
-                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta) {
+                        if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
                             dirty_rect = match dirty_rect {
                                 None => Some(r),
                                 Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -348,7 +376,7 @@ impl PixelBrushEngine {
                 final_event,
                 |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
                 |dab| {
-                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta) {
+                    if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
                         dirty_rect = match dirty_rect {
                             None => Some(r),
                             Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -364,7 +392,7 @@ impl PixelBrushEngine {
         self.trajectory.finish_stroke(
             |dab| Self::compute_step_distance_impl(dab, config, vel, dist, current_dir, initial_dir, Self::peek_fuzzy(stroke_seed, dab_counter)),
             |dab| {
-                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta) {
+                if let Some(r) = Self::paint_dab_impl(dab, config, tip_rasterizer, blitter, scratch, wash, canvas, vel, dist, current_dir, initial_dir, alpha_locked, Self::take_fuzzy(stroke_seed, dab_counter), dab_log, live_angle_delta, dab_direction) {
                     dirty_rect = match dirty_rect {
                         None => Some(r),
                         Some(d) => Some(d.expand_to_include(Some(&r))),
@@ -610,6 +638,7 @@ impl PixelBrushEngine {
             fuzzy,
             &mut self.dab_log,
             &self.live_dab_angle_delta,
+            &self.dab_direction,
         )
     }
 
@@ -630,7 +659,11 @@ impl PixelBrushEngine {
         fuzzy: FuzzyDab,
         dab_log: &mut Option<Vec<DabRecord>>,
         live_angle_delta: &Cell<f32>,
+        dab_direction: &Cell<DabDirection>,
     ) -> Option<Rect> {
+        // Krita drawing angle is per dab: the heading from the last painted dab to this one (KisPaintInformation::drawingAngle).
+        // Measured on the dab path, which is a smooth Bezier, not on raw input segments, so input noise cannot wobble the tip.
+        let drawing_angle_rad = Self::track_drawing_angle(dab_direction, event.x, event.y, stroke_direction_rad);
         let diameter = Self::compute_diameter_impl(&event, config, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy);
         // Krita Scatter moves the dab centre before anything reads its position (KisBrushOp::paintAt).
         // Spacing is decided earlier from the stroke path, so it is not changed here.
@@ -651,7 +684,7 @@ impl PixelBrushEngine {
 
         let mut dynamic_angle_delta = 0.0_f32;
         if config.dynamics.angle.is_active() {
-            let dyn_angle = config.dynamics.angle.evaluate_rotation_turns(&event, velocity_px_sec, distance_px, stroke_direction_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Rotation);
+            let dyn_angle = config.dynamics.angle.evaluate_rotation_turns(&event, velocity_px_sec, distance_px, drawing_angle_rad, initial_stroke_direction_rad, fuzzy, FuzzyStream::Rotation);
             dynamic_angle_delta = dyn_angle * std::f32::consts::TAU;
             angle_radians += dynamic_angle_delta;
         }
@@ -1354,12 +1387,14 @@ mod tests {
         events
     }
 
-    /// Per-dab drawing-angle error against the dab path tangent, in degrees, wrapped to (-90, 90].
+    /// Per-dab drawing-angle error against the dab path, in degrees, wrapped to (-90, 90].
+    /// Krita's angle is the chord from the previous dab to this one, so the reference is that same chord.
+    /// A centred tangent would add one dab of lag on curves, which Krita also has.
     /// The flat tip is symmetric, so the angle is compared modulo pi. The mask convention is `angle = -tangent`.
     fn rotation_errors_deg(dabs: &[DabRecord]) -> Vec<f32> {
         let mut errors = Vec::new();
-        for i in 1..dabs.len().saturating_sub(1) {
-            let (dx, dy) = (dabs[i + 1].x - dabs[i - 1].x, dabs[i + 1].y - dabs[i - 1].y);
+        for i in 1..dabs.len() {
+            let (dx, dy) = (dabs[i].x - dabs[i - 1].x, dabs[i].y - dabs[i - 1].y);
             if (dx * dx + dy * dy).sqrt() < 1.0 {
                 continue;
             }
@@ -1388,6 +1423,59 @@ mod tests {
         }
         engine.finish_stroke(&mut canvas);
         engine.take_dab_log()
+    }
+
+    #[test]
+    fn first_dab_takes_the_stroke_heading() {
+        let track = Cell::new(DabDirection::default());
+        let angle = PixelBrushEngine::track_drawing_angle(&track, 10.0, 10.0, 0.7);
+        assert_eq!(angle, 0.7);
+        assert_eq!(track.get().last_position, Some((10.0, 10.0)));
+    }
+
+    #[test]
+    fn drawing_angle_is_the_heading_from_the_last_dab() {
+        let track = Cell::new(DabDirection::default());
+        PixelBrushEngine::track_drawing_angle(&track, 0.0, 0.0, 0.0);
+        let angle = PixelBrushEngine::track_drawing_angle(&track, 0.0, 2.0, 0.0);
+        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-6, "down the screen is +90 deg, got {angle}");
+        let angle = PixelBrushEngine::track_drawing_angle(&track, -3.0, 2.0, 0.0);
+        assert!((angle - std::f32::consts::PI).abs() < 1e-6, "left is 180 deg, got {angle}");
+    }
+
+    #[test]
+    fn coincident_dab_keeps_the_last_angle() {
+        let track = Cell::new(DabDirection::default());
+        PixelBrushEngine::track_drawing_angle(&track, 0.0, 0.0, 0.0);
+        let angle = PixelBrushEngine::track_drawing_angle(&track, 0.0, 2.0, 0.0);
+        // Zero and sub-0.01 px steps have no heading, so the previous angle stays.
+        assert_eq!(PixelBrushEngine::track_drawing_angle(&track, 0.0, 2.0, 1.5), angle);
+        assert_eq!(PixelBrushEngine::track_drawing_angle(&track, 0.005, 2.0, 1.5), angle);
+    }
+
+    #[test]
+    fn drawing_angle_is_the_dab_chord_heading_on_noisy_input() {
+        // Integer screen points scaled by 3.7 jitter by up to 1.85 px. Each dab's angle must be the heading of the
+        // chord from the previous dab, so the rotation moves with the dab path and not with each raw input step.
+        let mut engine = PixelBrushEngine::new(flat_tip_config(auto_flat_tip(), true));
+        let mut canvas = CanvasView::new(400, 400);
+        engine.enable_dab_log();
+        engine.begin_stroke(StrokeEvent::new(20.0, 200.0, 1.0, 0.0), &mut canvas);
+        for i in 1..=60 {
+            let x = (20.0_f32 + 3.7 * i as f32 * 2.0).round();
+            let y = (200.0_f32 + 3.7 * if i % 2 == 0 { 1.0 } else { -1.0 }).round();
+            engine.paint_to(StrokeEvent::new(x, y, 1.0, i as f32 * 0.008), &mut canvas);
+        }
+        let dabs = engine.take_dab_log();
+        // The tip angle is -heading (mask convention), so angle + heading is the same constant for every dab.
+        let offsets: Vec<f32> = dabs
+            .windows(2)
+            .filter(|pair| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y) > 0.01)
+            .map(|pair| (pair[1].angle_radians + (pair[1].y - pair[0].y).atan2(pair[1].x - pair[0].x) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI)
+            .collect();
+        assert!(offsets.len() > 50, "dabs {}", dabs.len());
+        let spread = offsets.iter().fold((f32::MAX, f32::MIN), |(lo, hi), a| (lo.min(*a), hi.max(*a)));
+        assert!(spread.1 - spread.0 < 1e-3, "offset spread {:.3} deg: angle does not follow the dab chord", (spread.1 - spread.0).to_degrees());
     }
 
     #[test]
