@@ -88,6 +88,8 @@ pub struct GpuBrushRenderer {
     dab_capacity: u64,
     dab_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    /// Dabs queued since the last `flush_frame`. They are painted in one pass, so one submit covers a frame.
+    pending: Vec<GpuDab>,
     dab_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::BindGroupLayout,
     dab_bind: wgpu::BindGroup,
@@ -204,6 +206,7 @@ impl GpuBrushRenderer {
             dab_capacity,
             dab_pipeline,
             composite_pipeline,
+            pending: Vec::new(),
             dab_layout,
             composite_layout,
             dab_bind,
@@ -250,48 +253,72 @@ impl GpuBrushRenderer {
         self.wait();
     }
 
-    /// Paints one event's dabs, then recomposites the dirty rectangle. Submits and waits for the GPU.
-    /// Returns the dirty rectangle, or `None` when no dab touches the canvas.
-    pub fn paint_dabs(&mut self, dabs: &[GpuDab]) -> Option<DirtyRect> {
-        let dirty = self.dirty_rect(dabs)?;
+    /// The device this renderer draws on. Readbacks are polled on it.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Queues one event's dabs for the next `flush_frame`. No GPU work happens here, so it is cheap on the main thread.
+    pub fn queue_dabs(&mut self, dabs: &[GpuDab]) {
+        self.pending.extend_from_slice(dabs);
+    }
+
+    /// Paints every queued dab in one pass, then recomposites the union dirty rectangle, and submits without waiting.
+    /// Returns that rectangle, or `None` when nothing queued touches the canvas. Painting a frame's events together
+    /// gives the same pixels as painting them one by one, because the composite reads only the final coverage.
+    pub fn flush_frame(&mut self) -> Option<DirtyRect> {
+        let dabs = std::mem::take(&mut self.pending);
+        let dirty = self.dirty_rect(&dabs)?;
         self.ensure_dab_capacity(dabs.len());
-        self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(dabs));
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("paint dabs") });
+        self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(&dabs));
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush frame") });
         self.dab_pass(&mut encoder, dabs.len() as u32);
         self.composite_pass(&mut encoder, dirty);
         self.queue.submit([encoder.finish()]);
-        self.wait();
         Some(dirty)
     }
 
-    /// Reads the display back as RGBA8, row-major, full canvas. Not part of the per-event path.
+    /// Queues one event's dabs and flushes them now, waiting for the GPU. Used by tests and benches that need the
+    /// pixels right away. The app path uses `queue_dabs` and `flush_frame` instead.
+    pub fn paint_dabs(&mut self, dabs: &[GpuDab]) -> Option<DirtyRect> {
+        self.queue_dabs(dabs);
+        let dirty = self.flush_frame();
+        self.wait();
+        dirty
+    }
+
+    /// Starts copying the layer (straight RGBA8, the CPU layer's bytes) into a mappable buffer. Returns at once.
+    /// Finish it with `PendingReadback::try_take` on a later frame, so the main thread never waits on the GPU.
+    pub fn start_layer_readback(&self) -> PendingReadback {
+        self.start_readback(&self.layer)
+    }
+
+    /// Reads the display back as RGBA8, row-major, full canvas. Waits for the GPU; not part of the per-event path.
     pub fn read_display(&self) -> Vec<u8> {
+        let mut pending = self.start_readback(&self.display);
+        loop {
+            if let Some(result) = pending.try_take(&self.device) {
+                return result.expect("display readback");
+            }
+        }
+    }
+
+    fn start_readback(&self, texture: &wgpu::Texture) -> PendingReadback {
         let row_bytes = self.width * 4;
         let padded = row_bytes.div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: (padded * self.height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback copy") });
         encoder.copy_texture_to_buffer(
-            self.display.as_image_copy(),
+            texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.height) } },
             wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
         );
         self.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
         let (sender, receiver) = mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        self.wait();
-        receiver.recv().expect("map callback").expect("map readback");
-        let data = slice.get_mapped_range().expect("mapped range");
-        let mut out = Vec::with_capacity((row_bytes * self.height) as usize);
-        for row in 0..self.height as usize {
-            let start = row * padded as usize;
-            out.extend_from_slice(&data[start..start + row_bytes as usize]);
-        }
-        drop(data);
-        buffer.unmap();
-        out
+        PendingReadback { buffer, receiver, width: self.width, height: self.height, padded_row: padded }
     }
 
     fn wait(&self) {
@@ -387,6 +414,43 @@ struct Bindings<'a> {
 }
 
 /// Builds the dab and composite bind groups. Returns `(dab, composite)`.
+/// A texture copy in flight. `try_take` polls the device without blocking and returns the unpadded RGBA8 rows once
+/// the copy is mapped. `Some(Err)` means the map failed (for example a lost device) and the caller must fall back.
+pub struct PendingReadback {
+    buffer: wgpu::Buffer,
+    receiver: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    width: u32,
+    height: u32,
+    padded_row: u32,
+}
+
+impl PendingReadback {
+    pub fn try_take(&mut self, device: &wgpu::Device) -> Option<Result<Vec<u8>, String>> {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let mapped = match self.receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => return Some(Err("readback callback dropped".into())),
+        };
+        if let Err(error) = mapped {
+            return Some(Err(format!("readback map failed: {error}")));
+        }
+        let row_bytes = (self.width * 4) as usize;
+        let padded = self.padded_row as usize;
+        let data = match self.buffer.slice(..).get_mapped_range() {
+            Ok(data) => data,
+            Err(error) => return Some(Err(format!("readback range failed: {error}"))),
+        };
+        let mut out = Vec::with_capacity(row_bytes * self.height as usize);
+        for row in 0..self.height as usize {
+            out.extend_from_slice(&data[row * padded..row * padded + row_bytes]);
+        }
+        drop(data);
+        self.buffer.unmap();
+        Some(Ok(out))
+    }
+}
+
 fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, composite_layout: &wgpu::BindGroupLayout, bindings: &Bindings) -> (wgpu::BindGroup, wgpu::BindGroup) {
     let pattern_view = bindings.pattern.create_view(&Default::default());
     let dab = device.create_bind_group(&wgpu::BindGroupDescriptor {

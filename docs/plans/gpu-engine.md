@@ -148,3 +148,23 @@ stderr and falls back to CPU paint.
 - **Not verified yet** (needs a live run on Ganesh's machine): GPU-on vs CG screenshots at 10-400%, light and dark,
   1x and 2x, asymmetric recording, `test-brushes/_recordings/1798709587073` replay, stroke start/end flash, device-lost
   fallback in the app, and the WKWebView transparency check.
+
+## 10. Stage 2 progress (GPU paint, SK2-04 and SK2-06): engine side only
+Done (`rust/engine/gpu`):
+- Renderer is frame-batched: `queue_dabs` (no GPU work), `flush_frame` (one dab pass and one composite over the union
+  dirty rect, submit, no wait). `paint_dabs` keeps the synchronous form for tests. Frame batches match per-event
+  painting exactly (0/255 on both presets at 500 px).
+- Async readback: `start_layer_readback` copies the layer (straight RGBA8, the CPU layer's bytes) and returns a
+  `PendingReadback`. `try_take` polls without blocking and returns `Err` on a failed map (device lost, dropped callback).
+- Parity (`tests/preset_parity.rs`, real loaded SK2-04 and SK2-06 with the Graphite grain, dab list from the core):
+  max diff 1-3/255 at 100, 500 and 1000 px (bound 4). GPU layer readback vs CPU layer: 2/255 at 500 px.
+- Bench (`examples/stroke_bench.rs`, release, Apple M4, 2480x2480 square canvas, 500 px, 240 events): CPU
+  `paint_to_stack` median 1.5 ms (SK2-04) / 2.4 ms (SK2-06). GPU queue on main thread 0.7 / 1.2 ms, flush 0.03 ms,
+  flush+wait 0.4 / 0.6 ms, full layer readback take 3.5 / 2.8 ms. Most of the remaining GPU-path cost is core dab
+  generation and dab conversion, not the GPU.
+Not done:
+- App wiring: no per-stroke capability/log path in `rust/app`, no live GPU stroke, no CPU fallback switch, no
+  stroke-start/end handling, no device-lost handling in the app, no tail/smoothing integration. Live verification on the
+  app is outstanding.
+- Plan unknown: the old 10.79 ms SK2-04 figure in `test-brushes/_sweep/perf.md` is not reproduced by this release
+  bench (1.5 ms per event). Whether the app's lag comes from the engine, the composite, or the display path is unproven.
