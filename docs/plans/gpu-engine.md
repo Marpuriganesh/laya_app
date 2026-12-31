@@ -194,7 +194,7 @@ Not verified:
   recordings in a separate crate.
 - Stroke start: fixed. `TiledCanvas` marks dirty tiles on every write (core), and `gpu_stroke::sync_layer` uploads only
   those rects; a whole-layer upload happens once per canvas or layer switch. Bench (2048 px, `bench_stroke_start_end`,
-  release, M-series dev box): start 3.5-4.7 ms before, 0.12-0.18 ms after (first stroke on a canvas still 3.9 ms).
+  release build): start 3.5-4.7 ms before, 0.12-0.18 ms after (first stroke on a canvas still 3.9 ms).
   Stroke end (`end`): 0.3-0.6 ms before, 0.07-0.3 ms after. Live-app numbers still unmeasured.
 - Readback: only the stroke's dirty rect is read back (`start_layer_readback_rect`), not the full layer.
 - CPU pixel readers and writers settle first: clear (`rust_layer_clear_active`, `rust_brush_clear`), `rust_overlay_get_pixels`,
