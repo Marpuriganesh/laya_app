@@ -13084,7 +13084,7 @@
     },
     "export_settings": {
       "counterStart": 1,
-      "folder": "/Users/ganeshmarpuri/development/sketch_app/src-tauri/icons",
+      "folder": "/Users/ganeshmarpuri/development/sketch_app/rust/app/icons",
       "folders": "none",
       "formats": [
         {

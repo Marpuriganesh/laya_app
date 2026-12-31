@@ -10,7 +10,7 @@ Brush engine that is compatible with Krita's Pixel brush engine, so Krita brush 
 - `rust/engine/lab/`, `rust/engine/playground/`: brush test CLI and native AppKit POC.
 - `rust/app/`: Tauri v2 host, macOS AppKit overlay, IPC commands (`rust/app/src/brush_commands.rs`), `tauri.conf.json`.
 - `ui/`: React + Vite frontend and the only pnpm project (`package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `tsconfig*.json`, `eslint.config.js`). Source folders live directly under `ui/` (`ui/engine`, `ui/ui`, `ui/input`, `ui/types`, `ui/App.tsx`). Also `ui/public/` and `ui/scripts/`.
-- `resources/`: brushes, patterns, presets bundled into the app. `designs/`: design files. `docs/`: `TRACKING.md`, `known-issues.md`, plans, `spec/`.
+- `resources/`: brushes, patterns, presets bundled into the app. `docs/`: `TRACKING.md`, `known-issues.md`, plans, `spec/`, `designs/` (design source files).
 - Root: `Cargo.toml` (Cargo workspace), `Cargo.lock`, `LICENSE`, `README.md`, `AGENTS.md`.
 - Ignored and local-only: `target/`, `test-brushes/`, `ui/node_modules/`, `ui/dist/`.
 

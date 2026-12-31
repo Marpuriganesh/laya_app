@@ -132,8 +132,8 @@ A core architectural mandate of Laya is **one single canonical drawing engine** 
 │   ├── types/              # Stable POD data types and subsystem interface contracts
 │   └── ui/                 # React UI shell, floating panels, sliders, and color wheels
 ├── resources/              # Brushes, patterns, and presets bundled into the app
-├── designs/                # Design source files
 ├── docs/                   # TRACKING.md roadmap, status, plans, and the phase 1 spec
+│   └── designs/            # Design source files
 ├── Cargo.toml              # Rust workspace root
 └── LICENSE, README.md, AGENTS.md
 ```
