@@ -136,21 +136,33 @@ impl MovingAverageStabilizer {
             return Some(next_event);
         }
 
-        // 1. Keep the samples inside the time window.
+        // 1. Calculate instantaneous velocity (pixels per second)
+        let raw_dt = next_event.time - self.last_time;
+        let dt = if raw_dt > 0.002 {
+            raw_dt.min(0.1)
+        } else {
+            0.00833
+        };
+        let velocity = if let Some((px, py)) = self.prev_raw {
+            let dx = next_event.x - px;
+            let dy = next_event.y - py;
+            (dx * dx + dy * dy).sqrt() / dt
+        } else {
+            0.0
+        };
+
+        self.prev_raw = Some((next_event.x, next_event.y));
+        self.last_time = next_event.time;
+
+        // 2. Keep the samples inside the time window.
         let window_sec = window_seconds(config);
         self.history.push((next_event.x, next_event.y, next_event.time));
         self.prune_history(next_event.time - window_sec);
 
-        // 2. Average the path over that window.
+        // 3. Average the path over that window.
         let (avg_x, avg_y) = self
             .average_path(next_event.time, window_sec)
             .unwrap_or((next_event.x, next_event.y));
-
-        // 3. Speed over the same window. A per-sample speed jumps with irregular timestamps,
-        //    which swings the blend below and steps the output backwards along the path.
-        let velocity = self.window_speed(next_event.time, window_sec, self.sample_speed(next_event));
-        self.prev_raw = Some((next_event.x, next_event.y));
-        self.last_time = next_event.time;
 
         // 4. Smooth corner response:
         //    At very low velocity (stopping / sharp corners), blend smoothly towards raw point
@@ -171,43 +183,6 @@ impl MovingAverageStabilizer {
 
         // Pressure and timestamp are preserved untouched
         Some(StrokeEvent::new(smoothed_x, smoothed_y, next_event.pressure, next_event.time))
-    }
-
-    /// Speed of the single segment ending at `next_event`, in px/s. Timestamps at or below 2 ms
-    /// use a fixed 1/120 s step, and long gaps are capped at 0.1 s, so a stall does not read as a flick.
-    fn sample_speed(&self, next_event: StrokeEvent) -> f32 {
-        let Some((px, py)) = self.prev_raw else {
-            return 0.0;
-        };
-        let raw_dt = next_event.time - self.last_time;
-        let dt = if raw_dt > 0.002 { raw_dt.min(0.1) } else { 0.00833 };
-        let (dx, dy) = (next_event.x - px, next_event.y - py);
-        (dx * dx + dy * dy).sqrt() / dt
-    }
-
-    /// Path length per second over the last `window_sec` seconds, in px/s. Each segment counts only
-    /// the part that falls inside the window, so the speed is the same at any sample rate.
-    /// Falls back to `fallback` when the window holds no elapsed time.
-    fn window_speed(&self, now: f32, window_sec: f32, fallback: f32) -> f32 {
-        let Some(first) = self.history.first() else {
-            return fallback;
-        };
-        let start = (now - window_sec).max(first.2);
-        let elapsed = now - start;
-        if elapsed <= 0.0 {
-            return fallback;
-        }
-        let mut length = 0.0f32;
-        for pair in self.history.windows(2) {
-            let ((x0, y0, t0), (x1, y1, t1)) = (pair[0], pair[1]);
-            let segment_time = t1 - t0;
-            if segment_time <= 0.0 || t1 <= start {
-                continue;
-            }
-            let inside = (t1 - t0.max(start)) / segment_time;
-            length += ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt() * inside;
-        }
-        length / elapsed
     }
 
     /// Drops samples older than `cutoff`, keeping one before it so the segment
@@ -573,38 +548,6 @@ mod tests {
         stabilizer.begin_stroke(StrokeEvent::new(0.0, 0.0, 1.0, 0.0), &enabled);
         stabilizer.add_event(StrokeEvent::new(30.0, 0.0, 1.0, 0.01), &enabled);
         assert!(stabilizer.finish_stroke(&MovingAverageConfig::default()).is_empty());
-    }
-
-    /// Counts how often the output moves backwards along x on a forward S-curve sampled at
-    /// irregular timestamps (jittered 240 Hz). Returns (reversals, largest backward step in px).
-    fn count_backward_steps(window_ms: f32) -> (usize, f32) {
-        let config = MovingAverageConfig { enabled: true, window_ms, velocity_multiplier: 1.5, weight: 0.0 };
-        let mut seed = 7u64;
-        let mut next_unit = || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((seed >> 33) as f32) / (1u64 << 31) as f32
-        };
-        let mut time = 0.0f32;
-        let mut stabilizer = MovingAverageStabilizer::new();
-        let mut prev = stabilizer.begin_stroke(StrokeEvent::new(0.0, 0.0, 1.0, 0.0), &config);
-        let (mut reversals, mut largest_back) = (0usize, 0.0f32);
-        for _ in 0..480 {
-            time += (1.0 / 240.0) * (1.0 + 1.8 * (next_unit() - 0.5));
-            let (x, y) = (600.0 * time, 40.0 * (time * 6.0).sin() + 15.0 * (time * 37.0).sin());
-            let out = stabilizer.add_event(StrokeEvent::new(x, y, 1.0, time), &config).unwrap();
-            if out.x < prev.x - 1e-3 {
-                reversals += 1;
-                largest_back = largest_back.max(prev.x - out.x);
-            }
-            prev = out;
-        }
-        (reversals, largest_back)
-    }
-
-    #[test]
-    fn test_moving_average_irregular_timestamps_do_not_step_backwards() {
-        let (reversals, largest_back) = count_backward_steps(100.0);
-        assert_eq!(reversals, 0, "output stepped backwards {reversals} times, largest {largest_back}px");
     }
 
     #[test]

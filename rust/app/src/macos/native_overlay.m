@@ -13,6 +13,8 @@ static float g_cursor_y = -100.0f;
 static BOOL g_is_drawing = NO;
 // Artboard-space rect of the release-tail preview last computed, so its old pixels can be invalidated.
 static NSRect g_tail_preview_rect = { { 0, 0 }, { 0, 0 } };
+// Set when the last tail was drawn outside the dirty clip, so the next redraw repaints it from the cached preview.
+static BOOL g_tail_redraw_pending = NO;
 
 static NSRect g_artboard_rect = { { 0, 0 }, { 0, 0 } };
 static NSRect g_ui_blocking_rects[MAX_UI_BLOCKING_RECTS];
@@ -208,25 +210,14 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
                       ch * scaleY);
 }
 
-// Current release-tail preview rect in artboard space, or an empty rect when there is no preview.
-- (NSRect)currentTailPreviewRect {
-    int32_t rectX = 0, rectY = 0, rectW = 0, rectH = 0;
-    int32_t bufW = 0, bufH = 0;
-    if (!rust_overlay_get_tail_preview(&rectX, &rectY, &rectW, &rectH)) return NSZeroRect;
-    rust_overlay_get_pixels(&bufW, &bufH);
-    if (rectW <= 0 || rectH <= 0 || bufW <= 0 || bufH <= 0) return NSZeroRect;
-    return [self artboardRectForCanvasRectX:rectX y:rectY w:rectW h:rectH bufferWidth:bufW bufferHeight:bufH];
-}
-
-// The tail preview is only repainted where drawRect runs, so the old tail must be invalidated when it moves,
-// or its pixels stay on screen until something else repaints that area. Invalidates the old rect, the new rect and the dirty rect.
+// Invalidates the dab rect and the rect the previous tail was drawn at, as two separate rects.
+// The new tail is not computed here: each computation copies the whole active layer, so it is computed once per
+// redraw in drawTailPreviewInPaperPath, which then invalidates the new rect itself.
 - (void)invalidateTailPreviewWithDirtyRect:(NSRect)dirtyRect {
-    NSRect nextRect = [self currentTailPreviewRect];
-    NSRect invalid = dirtyRect;
-    if (!NSIsEmptyRect(g_tail_preview_rect)) invalid = NSUnionRect(invalid, g_tail_preview_rect);
-    if (!NSIsEmptyRect(nextRect)) invalid = NSUnionRect(invalid, nextRect);
-    g_tail_preview_rect = nextRect;
-    [self setNeedsDisplayInRect:invalid];
+    g_tail_redraw_pending = NO;
+    [self setNeedsDisplayInRect:dirtyRect];
+    if (!NSIsEmptyRect(g_tail_preview_rect)) [self setNeedsDisplayInRect:g_tail_preview_rect];
+    g_tail_preview_rect = NSZeroRect;
 }
 
 - (void)handleMouseDown:(NSEvent *)event {
@@ -307,6 +298,7 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
         rust_overlay_end_stroke_dirty(&ex, &ey, &ew, &eh);
         // Pen up: the tail is committed or dropped, so no preview rect survives and the reticle returns to nominal size.
         g_tail_preview_rect = NSZeroRect;
+        g_tail_redraw_pending = NO;
         g_last_pressure = 0.0f;
         [self setNeedsDisplay:YES];
     }
@@ -335,20 +327,31 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     }
 }
 
-- (void)drawTailPreviewInPaperPath:(NSBezierPath *)paperPath context:(CGContextRef)ctx {
+// Draws the release tail. The tail is never inside the dab dirty rect, so when it lies outside this pass's clip
+// the new rect is invalidated and the next pass draws it from the cached preview.
+- (void)drawTailPreviewInPaperPath:(NSBezierPath *)paperPath dirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
     int32_t rectX = 0;
     int32_t rectY = 0;
     int32_t rectW = 0;
     int32_t rectH = 0;
-    const uint8_t *tailPixels = rust_overlay_get_tail_preview(&rectX, &rectY, &rectW, &rectH);
+    const uint8_t *tailPixels = g_tail_redraw_pending
+        ? rust_overlay_get_last_tail_preview(&rectX, &rectY, &rectW, &rectH)
+        : rust_overlay_get_tail_preview(&rectX, &rectY, &rectW, &rectH);
+    g_tail_redraw_pending = NO;
     int32_t bufW = 0;
     int32_t bufH = 0;
     rust_overlay_get_pixels(&bufW, &bufH);
     if (!tailPixels || rectW <= 0 || rectH <= 0 || bufW <= 0 || bufH <= 0) {
+        g_tail_preview_rect = NSZeroRect;
         return;
     }
 
     NSRect tailRect = [self artboardRectForCanvasRectX:rectX y:rectY w:rectW h:rectH bufferWidth:bufW bufferHeight:bufH];
+    g_tail_preview_rect = tailRect;
+    if (!NSContainsRect(dirtyRect, tailRect)) {
+        g_tail_redraw_pending = YES;
+        [self setNeedsDisplayInRect:tailRect];
+    }
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, tailPixels, (size_t)rectW * rectH * 4, NULL);
@@ -420,7 +423,7 @@ static int32_t clamp_canvas_index(int32_t value, int32_t low, int32_t high) {
     // 3.5. Release-tail preview: Rust composites what releasing the pen now would commit, so the
     // tail to the cursor keeps the brush's tip shape, flow, texture and erase mode.
     if (g_is_drawing && g_cursor_x >= 0 && g_cursor_y >= 0) {
-        [self drawTailPreviewInPaperPath:paperPath context:ctx];
+        [self drawTailPreviewInPaperPath:paperPath dirtyRect:dirtyRect context:ctx];
     }
 
     // 4. Draw Live Brush Reticle under the pen nib

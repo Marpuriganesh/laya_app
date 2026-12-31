@@ -320,6 +320,7 @@ static LAST_TAIL_PREVIEW: Mutex<Option<TailPreview>> = Mutex::new(None);
 
 /// Writes the release-tail preview rect and returns its RGBA8 pixels, or null when there is nothing to draw.
 /// Null while paint is blocked, so no preview appears for a stroke that will not paint.
+/// Recomputes the preview (copies the active layer), so call it once per redraw, not once per pen event.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_get_tail_preview(
     out_x: *mut i32,
@@ -336,7 +337,31 @@ pub extern "C" fn rust_overlay_get_tail_preview(
     };
     let mut last = LAST_TAIL_PREVIEW.lock().unwrap();
     *last = preview;
-    let Some(preview) = last.as_ref() else {
+    write_tail_preview_out(last.as_ref(), out_x, out_y, out_w, out_h)
+}
+
+/// Same output as `rust_overlay_get_tail_preview`, but returns the preview computed by the last call without
+/// recomputing it. Only valid while the stroke state has not changed since that call.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_overlay_get_last_tail_preview(
+    out_x: *mut i32,
+    out_y: *mut i32,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> *const u8 {
+    let last = LAST_TAIL_PREVIEW.lock().unwrap();
+    write_tail_preview_out(last.as_ref(), out_x, out_y, out_w, out_h)
+}
+
+/// Writes the rect of `preview` to the out pointers and returns its pixels, or null when there is no preview.
+fn write_tail_preview_out(
+    preview: Option<&TailPreview>,
+    out_x: *mut i32,
+    out_y: *mut i32,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> *const u8 {
+    let Some(preview) = preview else {
         return std::ptr::null();
     };
     if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
