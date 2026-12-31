@@ -8,13 +8,27 @@ members = [
 ]
 resolver = "2"
 
-# Compile drawing engine with release optimizations even during 'tauri dev'
+# Dev builds are optimised where painting speed matters, so 'tauri dev' stroke tests
+# are not dominated by debug-build cost. Cold builds are slower; incremental builds
+# recompile only the workspace crates, which stay at opt-level 1 (app) or 3 (engine).
+
+# Drawing engine: release optimisations even during 'tauri dev'.
 [profile.dev.package.sketch_core]
 opt-level = 3
+
+# GPU engine (wgpu encode and CPU-side dab conversion): same as the core engine.
+[profile.dev.package.sketch_gpu]
+opt-level = 3
+
+# App crate: light optimisation keeps incremental rebuilds fast.
+[profile.dev.package.laya]
+opt-level = 1
+
+# Dependencies (wgpu, naga, tauri, ...) are optimised once and then cached.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
 
 # Keep build output small: line tables for our crates, no debug info for libraries.
 [profile.dev]
 debug = "line-tables-only"
-
-[profile.dev.package."*"]
-debug = false
