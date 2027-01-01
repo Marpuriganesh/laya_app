@@ -48,14 +48,18 @@ pub struct GpuPaint {
 /// `below` is the paper with the visible layers under the active one, composited bottom to top (masks applied). `above`
 /// has one entry per visible layer over the active one (`None` for the rest). Views keep their textures alive.
 pub struct StackCache {
+    /// Composite of every run below `run_start`, over the paper.
     below: wgpu::TextureView,
-    above: Vec<Option<CachedLayer>>,
+    /// Index of the layer that starts the active layer's clip run. Layers from here up are read from `cached`.
+    run_start: usize,
+    /// One entry per layer index: the pixels and enabled mask of each visible layer from `run_start` up, except the active one.
+    cached: Vec<Option<CachedLayer>>,
     /// The active layer's enabled mask, if any. Its pixels are the renderer's layer, not cached here.
     active_mask: Option<wgpu::TextureView>,
     active: usize,
 }
 
-/// A layer over the active one, as the display reads it: its pixels and its enabled mask.
+/// A layer in the active layer's clip run or above it, as the display reads it: its pixels and its enabled mask.
 pub struct CachedLayer {
     pixels: wgpu::TextureView,
     mask: Option<wgpu::TextureView>,
@@ -105,9 +109,6 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
     }
     if layer.locked || !layer.visible {
         return Some("layer is hidden or locked".into());
-    }
-    if layer.is_clipped {
-        return Some("clipped layer".into());
     }
     check_supported(&session.engine.config).err()
 }
@@ -394,6 +395,17 @@ fn layer_mask_view(device: &wgpu::Device, queue: &wgpu::Queue, layer: &sketch_co
     Ok(Some(texture.create_view(&Default::default())))
 }
 
+/// Index of the layer that starts the active layer's clip run: the nearest layer at or below `active` that is not clipped,
+/// or 0 when the clip chain reaches the bottom. A clipped layer takes its clip base from this layer, so the run must be
+/// composited on top of the composite below it, not merged into it.
+fn clip_run_start(layers: &[sketch_core::Layer], active: usize) -> usize {
+    let mut start = active;
+    while start > 0 && layers[start].is_clipped {
+        start -= 1;
+    }
+    start
+}
+
 /// Composites one run of below layers over `running` into `next`. `prepend` puts `running` in as the run's base, which
 /// is right for every run after the first. The first run starts from the paper, so a clipped bottom layer has no base,
 /// as on CPU. Invisible layers stay in the list: a hidden base layer still resets the clip base.
@@ -441,17 +453,18 @@ fn build_stack_cache(session: &BrushSession, paint: &GpuPaint) -> Result<StackCa
     let queue = paint.renderer.queue();
     let compositor = &paint.compositor;
     let active = stack.layers.iter().position(|layer| layer.id == stack.active_layer_id).ok_or("no active layer")?;
+    let run_start = clip_run_start(&stack.layers, active);
     let full = TileRect { x: 0, y: 0, width, height };
     let (paper, paper_visible) = (stack.background_color, stack.background_visible);
     let mut running = stack_texture(device, width, height, "stack below a");
     let mut next = stack_texture(device, width, height, "stack below b");
     compositor.composite_rect(&running, full, paper, paper_visible, &[]).map_err(|error| error.to_string())?;
     let mut start = 0;
-    while start < active {
+    while start < run_start {
         // A run is one base layer and the clipped layers above it: their clip base is the run's base, so one call
         // composites the whole run and the base is never lost across the fold.
         let mut end = start + 1;
-        while end < active && stack.layers[end].is_clipped {
+        while end < run_start && stack.layers[end].is_clipped {
             end += 1;
         }
         fold_run(paint, stack, &running, &next, &stack.layers[start..end], start > 0)?;
@@ -459,19 +472,19 @@ fn build_stack_cache(session: &BrushSession, paint: &GpuPaint) -> Result<StackCa
         start = end;
     }
     let below = running.create_view(&Default::default());
-    let mut above = Vec::with_capacity(stack.layers.len());
+    let mut cached = Vec::with_capacity(stack.layers.len());
     for (index, layer) in stack.layers.iter().enumerate() {
-        if index <= active || !layer.visible {
-            above.push(None);
+        if index < run_start || index == active || !layer.visible {
+            cached.push(None);
             continue;
         }
         let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
         let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
         let mask = layer_mask_view(device, queue, layer, width, height)?;
-        above.push(Some(CachedLayer { pixels: upload.create_view(&Default::default()), mask }));
+        cached.push(Some(CachedLayer { pixels: upload.create_view(&Default::default()), mask }));
     }
     let active_mask = layer_mask_view(device, queue, &stack.layers[active], width, height)?;
-    Ok(StackCache { below, above, active_mask, active })
+    Ok(StackCache { below, run_start, cached, active_mask, active })
 }
 
 /// Composites `rect` of the display: the cached layers around `active_pixels` (the renderer's layer, or its tail layer),
@@ -483,15 +496,15 @@ fn compose_display_rect(paint: &GpuPaint, stack: &CompositeStack, active_pixels:
     let active_view = active_pixels.create_view(&Default::default());
     let mut layers = Vec::with_capacity(stack.layers.len() + 1);
     layers.push(StackLayer { pixels: &cache.below, opacity: 1.0, blend_mode: ColorBlendMode::Normal, visible: true, clipped: false, mask: None });
-    for (index, layer) in stack.layers.iter().enumerate() {
-        if !layer.visible {
-            continue;
-        }
+    // Hidden layers stay in the list: a hidden base still resets the clip base, as on CPU. They are never read.
+    for (index, layer) in stack.layers.iter().enumerate().skip(cache.run_start) {
         if index == cache.active {
             layers.push(stack_layer_for(layer, &active_view, cache.active_mask.as_ref()));
-        } else if let Some(Some(cached)) = cache.above.get(index).filter(|_| index > cache.active) {
-            layers.push(stack_layer_for(layer, &cached.pixels, cached.mask.as_ref()));
+            continue;
         }
+        let cached = cache.cached[index].as_ref();
+        let pixels = cached.map_or(&cache.below, |layer_pixels| &layer_pixels.pixels);
+        layers.push(stack_layer_for(layer, pixels, cached.and_then(|layer_pixels| layer_pixels.mask.as_ref())));
     }
     let target = TileRect { x: rect.x as i32, y: rect.y as i32, width: rect.w, height: rect.h };
     let (paper, paper_visible) = (stack.background_color, stack.background_visible);
@@ -1369,6 +1382,9 @@ mod tests {
         session.stack.layers[0].is_clipped = true;
         assert_eq!(refusal(&session), None, "a clipped layer under the active one is composited on GPU");
         session.stack.layers[0].is_clipped = false;
+        session.stack.layers[1].is_clipped = true;
+        assert_eq!(refusal(&session), None, "a clipped active layer is composited on GPU");
+        session.stack.layers[1].is_clipped = false;
         session.stack.set_active_layer(&first);
         session.stack.layers.pop();
         session.engine.config.is_erase = true;
@@ -1572,6 +1588,60 @@ mod tests {
         settle(&mut gpu, &mut paint).expect("settle");
         let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
         assert!(layer_diff <= MAX_DIFF, "the active layer differs by {layer_diff}/255");
+    }
+
+    /// `middle` (the active layer) clipped to the bottom layer, optionally with the bottom layer hidden.
+    fn clipped_active(session: &mut BrushSession, bottom_hidden: bool) {
+        assert!(session.stack.set_layer_clipped("middle", true));
+        if bottom_hidden {
+            let bottom = session.stack.layers[0].id.clone();
+            assert!(session.stack.set_layer_visibility(&bottom, false));
+        }
+        recomposite(session);
+    }
+
+    /// Runs the same clipped-active stroke on CPU and GPU and checks the display mid-stroke (with the tail) and after end,
+    /// then the layer.
+    fn check_clipped_active_stroke(bottom_hidden: bool) {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(preset(SK2_06, 100.0));
+        let mut cpu = layered_session(config.clone());
+        let mut gpu = layered_session(config);
+        clipped_active(&mut cpu, bottom_hidden);
+        clipped_active(&mut gpu, bottom_hidden);
+        cpu_begin(&mut cpu, events[0]);
+        for event in &events[1..60] {
+            let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+        }
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for event in &events[1..60] {
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+        }
+        let mid = max_diff(&composed_display(&mut gpu, &mut paint), &expected_display_with_tail(&cpu, SIDE));
+        assert!(mid <= MAX_DIFF, "mid-stroke display with a clipped active layer (bottom hidden: {bottom_hidden}) differs by {mid}/255");
+        for event in &events[60..] {
+            let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+        }
+        end(&mut gpu, &mut paint).expect("end");
+        let _ = cpu.engine.finish_stroke_on_stack(&mut cpu.stack);
+        cpu.engine.end_stroke();
+        let diff = max_diff(&composed_display(&mut gpu, &mut paint), cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display with a clipped active layer (bottom hidden: {bottom_hidden}) differs by {diff}/255");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "the clipped active layer differs by {layer_diff}/255");
+    }
+
+    #[test]
+    fn clipped_active_layer_matches_cpu_display_and_layer() {
+        check_clipped_active_stroke(false);
+    }
+
+    #[test]
+    fn clipped_active_layer_over_a_hidden_base_matches_cpu_display_and_layer() {
+        check_clipped_active_stroke(true);
     }
 
     /// The cache is dropped at stroke start even when no layer edit told the GPU path (no settle, no `layers_changed`):

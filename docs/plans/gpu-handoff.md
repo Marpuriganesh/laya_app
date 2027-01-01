@@ -18,7 +18,7 @@ State (as of this commit):
 - Erase: wash and buildup over existing paint. Parity worst 3/255 (bound 4/255).
 - Colour blend modes: all 22 `ColorBlendMode`s except Erase, in wash and buildup. Worst 1/255 wash, 3/255 buildup (bound 4/255).
 - Alpha lock on the active layer (wash and buildup, tail included).
-- Layers: opacity, visibility, blend modes, masks, clipping (including clipped layers below the active one). Above layers are one texture each.
+- Layers: opacity, visibility, blend modes, masks, clipping (including a clipped active layer, which clips to its run base, and clipped layers below it). Above layers are one texture each.
 - Layer edits with no stroke call `gpu_stroke::layers_changed`: settle, upload the active layer, drop the cache. Cost: a layer edit uploads the whole active layer, so opacity drags send one upload per event.
 - Zoom offset fix.
 - Preset sweep (`gpu_preset_sweep`, `/tmp/laya_gpu_sweep.txt`) was last run before the blend-mode and layer work. Its refused counts are stale; re-run before quoting them.
