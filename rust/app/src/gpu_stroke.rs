@@ -179,7 +179,7 @@ fn stroke_settings_for(config: &BrushConfig, seed: u64) -> StrokeSettings<'_> {
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    StrokeSettings { opacity: config.opacity, color: config.color, texture, image_tip }
+    StrokeSettings { opacity: config.opacity, color: config.color, painting: config.painting_mode, erase: sketch_gpu::erases(config), texture, image_tip }
 }
 
 /// Mutable access to a layer's pixels by id.
@@ -274,7 +274,8 @@ pub fn end(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<Option<Di
     session.engine.set_geometry_only(false);
     session.engine.disable_dab_log();
     session.engine.end_stroke();
-    let flushed = paint.renderer.flush_frame();
+    // Every queued dab must reach the layer before the readback, so this drains a buildup stroke held back by the cap.
+    let flushed = paint.renderer.drain();
     paint.frame_dirty = union_rect(paint.frame_dirty, flushed);
     let dirty = union_rect(union_rect(stroke.dirty, tail), flushed);
     if let Some(rect) = dirty {
@@ -320,6 +321,8 @@ fn poll_readback(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(),
 /// Blocks until every pending readback is applied. For the flows that read or change the CPU layer: clear, the CPU pixel
 /// readers, and a CPU stroke after a GPU one. Stroke start and frame paths never call it.
 pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), String> {
+    let flushed = paint.renderer.drain();
+    paint.frame_dirty = union_rect(paint.frame_dirty, flushed);
     let device = paint.renderer.device().clone();
     while let Some(readback) = paint.readbacks.front_mut() {
         let bytes = loop {
@@ -1103,8 +1106,11 @@ mod tests {
         assert!(refusal(&session).unwrap().contains("visible layer"), "a second visible layer");
         session.stack.layers.pop();
         session.engine.config.is_erase = true;
-        assert!(refusal(&session).is_some(), "erase is not ported");
+        assert_eq!(refusal(&session), None, "erase is painted on GPU");
         session.engine.config.is_erase = false;
+        session.engine.config.blend_mode = ColorBlendMode::Multiply;
+        assert!(refusal(&session).unwrap().contains("blend mode"), "a blend mode other than Normal runs on CPU");
+        session.engine.config.blend_mode = ColorBlendMode::Normal;
         session.stack.background_visible = false;
         assert!(refusal(&session).unwrap().contains("background"), "no white paper");
     }
@@ -1116,6 +1122,205 @@ mod tests {
         assert_eq!(union_rect(a, b), Some(DirtyRect { x: 10, y: 0, w: 12, h: 15 }));
         assert_eq!(union_rect(None, a), a);
         assert_eq!(union_rect(None, None), None);
+    }
+
+    /// The config with its painting mode and erase flag set, as the engine reads them for one stroke.
+    fn in_mode(mut config: BrushConfig, painting: sketch_core::brush::PaintingMode, erase: bool) -> BrushConfig {
+        config.painting_mode = painting;
+        config.is_erase = erase;
+        config
+    }
+
+    /// The CPU layer and display after `settle`, for the GPU session. Settling applies the last stroke's readback.
+    fn settled_layer_and_display(session: &mut BrushSession, paint: &mut GpuPaint) -> (Vec<u8>, Vec<u8>) {
+        settle(session, paint).expect("settle");
+        (layer_pixels(session), session.stack.get_display_pixels().to_vec())
+    }
+
+    #[test]
+    fn one_buildup_stroke_matches_the_cpu_layer_and_display() {
+        let Some((mut paint, mut presenter)) = gpu_paint() else { return };
+        let events = stroke(0.0);
+        let buildup = |config| in_mode(config, sketch_core::brush::PaintingMode::Buildup, false);
+        let mut cpu = session_with(buildup(sk2_06(100.0)));
+        cpu_stroke(&mut cpu, &events);
+        let mut gpu = session_with(buildup(sk2_06(100.0)));
+        gpu_stroke_run(&mut gpu, &mut paint, &events);
+        frame(&mut gpu, &mut paint, &mut presenter).expect("frame");
+        let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+        let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "buildup layer differs by {layer_diff}/255");
+        let display_diff = max_diff(&display, cpu.stack.get_display_pixels());
+        assert!(display_diff <= MAX_DIFF, "buildup display differs by {display_diff}/255");
+    }
+
+    #[test]
+    fn buildup_mid_stroke_tail_with_texture_matches_the_cpu_tail_preview() {
+        for (kpp, label) in [(SK2_06, "SK2-06"), (SK2_04, "SK2-04")] {
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let events = slow_stroke(SIDE);
+            let config = in_mode(with_moving_average(preset(kpp, 100.0)), sketch_core::brush::PaintingMode::Buildup, false);
+            let mut cpu = session_with(config.clone());
+            let mut gpu = session_with(config);
+            cpu_begin(&mut cpu, events[0]);
+            for event in &events[1..60] {
+                let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            }
+            begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+            for event in &events[1..60] {
+                super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            }
+            let expected = expected_display_with_tail(&cpu, SIDE);
+            let diff = max_diff(&gpu_display(&mut paint), &expected);
+            assert!(diff <= MAX_DIFF, "{label}: buildup mid-stroke display with the tail differs by {diff}/255");
+        }
+    }
+
+    #[test]
+    fn erase_over_existing_paint_matches_the_cpu_in_wash_and_buildup() {
+        use sketch_core::brush::PaintingMode::{Buildup, Wash};
+        for erase_mode in [Wash, Buildup] {
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let (painted, erased) = (stroke(-60.0), stroke(40.0));
+            let base = in_mode(sk2_06(100.0), Buildup, false);
+            let erasing = in_mode(sk2_06(100.0), erase_mode, true);
+            let mut cpu = session_with(base.clone());
+            cpu_stroke(&mut cpu, &painted);
+            cpu.engine.config = erasing.clone();
+            cpu_stroke(&mut cpu, &erased);
+            let mut gpu = session_with(base);
+            gpu_stroke_run(&mut gpu, &mut paint, &painted);
+            gpu.engine.config = erasing;
+            // No settle between the strokes: the erase starts from the painted layer while its readback is in flight.
+            gpu_stroke_run(&mut gpu, &mut paint, &erased);
+            let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+            let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+            assert!(layer_diff <= MAX_DIFF, "{erase_mode:?} erase: layer differs by {layer_diff}/255");
+            let display_diff = max_diff(&display, cpu.stack.get_display_pixels());
+            assert!(display_diff <= MAX_DIFF, "{erase_mode:?} erase: display differs by {display_diff}/255");
+        }
+    }
+
+    #[test]
+    fn switching_wash_buildup_and_erase_between_strokes_matches_the_cpu() {
+        use sketch_core::brush::PaintingMode::{Buildup, Wash};
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let modes = [(Wash, false), (Buildup, false), (Wash, true), (Buildup, true), (Buildup, false)];
+        let strokes: Vec<Vec<StrokeEvent>> = [-120.0, -40.0, 30.0, 80.0, 120.0].into_iter().map(stroke).collect();
+        let mut cpu = session_with(sk2_06(100.0));
+        let mut gpu = session_with(sk2_06(100.0));
+        for (events, (painting, erase)) in strokes.iter().zip(modes) {
+            cpu.engine.config = in_mode(sk2_06(100.0), painting, erase);
+            cpu_stroke(&mut cpu, events);
+            gpu.engine.config = in_mode(sk2_06(100.0), painting, erase);
+            gpu_stroke_run(&mut gpu, &mut paint, events);
+        }
+        let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+        let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "mode switches: layer differs by {layer_diff}/255");
+        let display_diff = max_diff(&display, cpu.stack.get_display_pixels());
+        assert!(display_diff <= MAX_DIFF, "mode switches: display differs by {display_diff}/255");
+    }
+
+    #[test]
+    fn batched_buildup_frame_is_the_same_layer_as_one_flush_per_event() {
+        let Some((mut per_event, _presenter)) = gpu_paint() else { return };
+        let Some((mut batched, _presenter)) = gpu_paint() else { return };
+        let events = stroke(0.0);
+        let config = in_mode(sk2_06(100.0), sketch_core::brush::PaintingMode::Buildup, false);
+        let mut one_by_one = session_with(config.clone());
+        begin(&mut one_by_one, &mut per_event, events[0], SEED).expect("begin");
+        for event in &events[1..] {
+            super::paint(&mut one_by_one, &mut per_event, *event).expect("paint");
+            let _ = per_event.renderer.flush_frame();
+        }
+        end(&mut one_by_one, &mut per_event).expect("end");
+        let (per_event_layer, _) = settled_layer_and_display(&mut one_by_one, &mut per_event);
+
+        let mut one_frame = session_with(config);
+        begin(&mut one_frame, &mut batched, events[0], SEED).expect("begin");
+        for event in &events[1..] {
+            super::paint(&mut one_frame, &mut batched, *event).expect("paint");
+        }
+        end(&mut one_frame, &mut batched).expect("end");
+        let (batched_layer, _) = settled_layer_and_display(&mut one_frame, &mut batched);
+        assert!(per_event_layer == batched_layer, "a frame of queued events must paint the same layer as one flush per event");
+    }
+
+    /// A curling stroke across a `side` canvas: two loops, so dabs overlap and the stroke is long.
+    fn loop_stroke(side: u32) -> Vec<StrokeEvent> {
+        let side = side as f32;
+        (0..60)
+            .map(|step| {
+                let t = step as f32 / 59.0;
+                let turns = 2.0 * std::f32::consts::TAU * t;
+                let (x, y) = (side * 0.5 + 0.3 * side * turns.cos(), side * 0.5 + 0.3 * side * turns.sin());
+                StrokeEvent::new(x, y, 1.0, t * 0.5)
+            })
+            .collect()
+    }
+
+    /// A 2048 px buildup stroke with 1000 px dabs, the largest box a dab copies here (about 16 MB each). Painted as the
+    /// app paints it: one flush per event, with no wait. The copied bytes in flight must stay under the cap plus one dab,
+    /// every dab must reach the layer, and the layer must match the CPU.
+    #[test]
+    fn long_buildup_stroke_at_2048_px_stays_bounded_and_matches_cpu() {
+        use sketch_gpu::renderer::BUILDUP_INFLIGHT_CAP;
+        const BIG: u32 = 2048;
+        let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
+        let (device, queue) = presenter.shared_device();
+        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device, queue, BIG, BIG));
+        let config = in_mode(sk2_06(1000.0), sketch_core::brush::PaintingMode::Buildup, false);
+        let events = loop_stroke(BIG);
+        let mut cpu = session_sized(config.clone(), BIG);
+        cpu_stroke(&mut cpu, &events);
+        let mut gpu = session_sized(config, BIG);
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for event in &events[1..] {
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            let _ = paint.renderer.flush_frame();
+        }
+        end(&mut gpu, &mut paint).expect("end");
+        let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+        let peak = paint.renderer.buildup_inflight_peak_bytes();
+        let one_dab = 2048 * 2048 * 4;
+        eprintln!("[2048 buildup] in-flight peak {} MB (cap {} MB)", peak >> 20, BUILDUP_INFLIGHT_CAP >> 20);
+        assert!(peak > 0, "the stroke copied boxes, so some bytes were in flight");
+        assert!(peak <= BUILDUP_INFLIGHT_CAP + one_dab, "in-flight copies reached {peak} bytes, over the cap");
+        let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "2048 buildup layer differs by {layer_diff}/255");
+        let display_diff = max_diff(&display, cpu.stack.get_display_pixels());
+        assert!(display_diff <= MAX_DIFF, "2048 buildup display differs by {display_diff}/255");
+    }
+
+    /// Per-event GPU cost of a buildup stroke at one diameter: the time for one frame's flush (encode, submit and wait)
+    /// after each event, on a 2048 px canvas. Timing only, so it is ignored by default. Run: `cargo test --release
+    /// --manifest-path rust/app/Cargo.toml --lib bench_buildup_event_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_buildup_event_cost() {
+        use std::time::Instant;
+        const BIG: u32 = 2048;
+        let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
+        let (device, queue) = presenter.shared_device();
+        for diameter in [100.0_f32, 500.0] {
+            let mut paint = GpuPaint::new(GpuBrushRenderer::new(device.clone(), queue.clone(), BIG, BIG));
+            let mut session = session_with(in_mode(sk2_06(diameter), sketch_core::brush::PaintingMode::Buildup, false));
+            session.stack = CompositeStack::with_background(BIG, BIG, [255, 255, 255, 255], true);
+            let events = stroke(0.0);
+            begin(&mut session, &mut paint, events[0], SEED).expect("begin");
+            let mut costs = Vec::new();
+            for event in &events[1..] {
+                super::paint(&mut session, &mut paint, *event).expect("paint");
+                let started = Instant::now();
+                let _ = paint.renderer.flush_frame();
+                paint.renderer.wait_for_gpu();
+                costs.push(started.elapsed().as_secs_f64() * 1e3);
+            }
+            end(&mut session, &mut paint).expect("end");
+            settle(&mut session, &mut paint).expect("settle");
+            eprintln!("[bench] buildup {diameter} px: {} events, mean {:.3} ms, max {:.3} ms per event flush", costs.len(), mean(&costs), max(&costs));
+        }
     }
 
     /// Main-thread cost of stroke start (`begin`) and stroke end (`end`) on a 2048 px canvas that already holds strokes.
