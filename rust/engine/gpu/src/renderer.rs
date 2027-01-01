@@ -27,6 +27,16 @@ pub const BUILDUP_INFLIGHT_CAP: u64 = 64 << 20;
 const BUILDUP_CHUNK_BYTES: u64 = 16 << 20;
 
 /// Bytes a buildup dab copies: its whole box, 4 bytes per RGBA8 pixel.
+/// A submission this big is logged before it is sent, so a device loss can be matched to it. Thresholds are well above
+/// what a normal event produces (a thin brush gives a few hundred dabs per event).
+pub const LARGE_SUBMISSION_DABS: usize = 2000;
+pub const LARGE_SUBMISSION_COPY_BYTES: u64 = 8 << 20;
+
+/// True when one submission carries enough dabs or copied bytes to be worth logging.
+pub fn is_large_submission(dabs: usize, copied_bytes: u64) -> bool {
+    dabs > LARGE_SUBMISSION_DABS || copied_bytes > LARGE_SUBMISSION_COPY_BYTES
+}
+
 fn dab_copy_bytes(dab: &GpuDab) -> u64 {
     dab.size_x as u64 * dab.size_y as u64 * 4
 }
@@ -569,6 +579,9 @@ impl GpuBrushRenderer {
             self.tail_shown = Some(rect);
         }
         let copied: u64 = if self.buildup { all[..real_count].iter().map(dab_copy_bytes).sum::<u64>() + if tail_dirty.is_some() { self.tail.iter().map(dab_copy_bytes).sum::<u64>() } else { 0 } } else { 0 };
+        if is_large_submission(all.len(), copied) {
+            eprintln!("[GPU submit] large: dabs {} (real {real_count}, tail {}), copied {copied} B, dirty {real_dirty:?}, tail dirty {tail_dirty:?}, buildup {}, dab buffer {} dabs, inflight {} B", all.len(), self.tail.len(), self.buildup, self.dab_capacity, self.buildup_inflight_bytes());
+        }
         self.queue.submit([encoder.finish()]);
         if copied > 0 {
             self.track_inflight(copied);
@@ -1094,4 +1107,22 @@ fn union_rects(a: DirtyRect, b: DirtyRect) -> DirtyRect {
     let x1 = (a.x + a.w).max(b.x + b.w);
     let y1 = (a.y + a.h).max(b.y + b.h);
     DirtyRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_event_is_not_logged_as_large() {
+        assert!(!is_large_submission(0, 0));
+        assert!(!is_large_submission(431, 431 * 400));
+        assert!(!is_large_submission(LARGE_SUBMISSION_DABS, LARGE_SUBMISSION_COPY_BYTES));
+    }
+
+    #[test]
+    fn huge_dab_count_or_copy_volume_is_logged() {
+        assert!(is_large_submission(LARGE_SUBMISSION_DABS + 1, 0));
+        assert!(is_large_submission(1, LARGE_SUBMISSION_COPY_BYTES + 1));
+    }
 }
