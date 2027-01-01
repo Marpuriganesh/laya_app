@@ -164,6 +164,8 @@ pub struct GpuBrushRenderer {
     buildup_pipeline: wgpu::RenderPipeline,
     /// Buildup display: a finished canvas texture over paper (`fs_layer_display`).
     layer_display_pipeline: wgpu::RenderPipeline,
+    /// Wash tail, layer output into `tail_layer` (`fs_tail_layer`), so the tail can be composited over other layers.
+    tail_layer_pipeline: wgpu::RenderPipeline,
     /// Dabs queued since the last `flush_frame`. They are painted in one pass, so one submit covers a frame. Buildup
     /// paints only a budgeted prefix per frame (see `BUILDUP_INFLIGHT_CAP`), so the rest waits here, in order.
     pending: Vec<GpuDab>,
@@ -282,6 +284,7 @@ impl GpuBrushRenderer {
         let composite_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_composite", &layer_and_display);
         let display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_display", &[Some(canvas_target())]);
         let layer_display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_layer_display", &[Some(canvas_target())]);
+        let tail_layer_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_tail_layer", &[Some(canvas_target())]);
         let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, image_tip: &image_tip, original: &original, coverage: &coverage, before_dab: &before_dab, layer: &layer, tail_layer: &tail_layer };
         let groups = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
         let mut renderer = Self {
@@ -310,6 +313,7 @@ impl GpuBrushRenderer {
             display_pipeline,
             buildup_pipeline,
             layer_display_pipeline,
+            tail_layer_pipeline,
             pending: Vec::new(),
             inflight: Arc::new(AtomicU64::new(0)),
             inflight_peak: 0,
@@ -440,6 +444,26 @@ impl GpuBrushRenderer {
         self.queue.submit([encoder.finish()]);
         self.composite_full();
         Ok(())
+    }
+
+    /// The device's queue, for compositing on the renderer's device.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// The active layer's pixels after the stroke so far (wash and buildup). Valid wherever the layer is final.
+    pub fn layer_texture(&self) -> &wgpu::Texture {
+        &self.layer
+    }
+
+    /// The release tail's layer pixels: valid inside `tail_shown_rect`, where they differ from `layer_texture`.
+    pub fn tail_layer_texture(&self) -> &wgpu::Texture {
+        &self.tail_layer
+    }
+
+    /// The canvas rect whose display currently shows a release tail, if any.
+    pub fn tail_shown_rect(&self) -> Option<DirtyRect> {
+        self.tail_shown
     }
 
     /// The display texture (layer over paper, RGBA8). The presenter copies from it on the same device.
@@ -765,6 +789,7 @@ impl GpuBrushRenderer {
     fn tail_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect, instances: Range<u32>) {
         copy_rect(encoder, &self.coverage, &self.coverage_backup, rect);
         self.dab_pass(encoder, instances);
+        self.tail_layer_pass(encoder, rect);
         self.display_pass(encoder, rect, DisplaySource::Coverage);
         copy_rect(encoder, &self.coverage_backup, &self.coverage, rect);
     }
@@ -789,6 +814,25 @@ impl GpuBrushRenderer {
         pass.set_scissor_rect(rect.x, rect.y, rect.w, rect.h);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Wash tail: `rect` of `tail_layer` gets the layer's pixels with the tail's coverage (`fs_tail_layer`). The layer is
+    /// not written. Must run before the saved coverage is put back.
+    fn tail_layer_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect) {
+        let view = self.tail_layer.create_view(&Default::default());
+        let attachments = [Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("tail layer pass"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_scissor_rect(rect.x, rect.y, rect.w, rect.h);
+        pass.set_pipeline(&self.tail_layer_pipeline);
+        pass.set_bind_group(0, &self.composite_bind, &[]);
         pass.draw(0..3, 0..1);
     }
 

@@ -19,5 +19,5 @@ pub use cursor::{cursor_strokes, CursorFrame, CursorShape};
 pub use present::{AcquiredFrame, CanvasPresenter, Swapchain, ViewUniform};
 pub use scene::{SceneFrame, SceneLayout, SceneUniform};
 pub use renderer::{request_device, DirtyRect, GpuBrushRenderer, PendingReadback, StrokeSettings, StrokeTexture};
-pub use stack_compositor::{layer_texture_from_tiles, StackCompositor, StackError, StackLayer, StackMask};
+pub use stack_compositor::{layer_texture_from_tiles, stack_texture, stack_texture_from_rgba, StackCompositor, StackError, StackLayer, StackMask};
 pub use tile_store::{Rect as TileRect, TileGrid, TileSnapshot, TileStore, TileStoreError};

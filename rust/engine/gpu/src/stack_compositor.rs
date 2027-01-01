@@ -6,9 +6,12 @@
 //! clipped layers above it, since that value is sequential state rather than a pixel-local input.
 //!
 //! Sub-range composition: pass a sub-slice of layers. It composites as a standalone stack over the paper.
+//! Work targets and per-pass uniform buffers are kept between calls and grown only when a larger rect arrives, so a
+//! frame does not allocate them again.
+
+use std::cell::RefCell;
 
 use sketch_core::brush::blend::ColorBlendMode;
-use wgpu::util::DeviceExt;
 
 use crate::tile_store::{Rect, TileStore, TileStoreError, TILE_FORMAT};
 
@@ -64,17 +67,23 @@ struct LayerParams {
     inverted: u32,
 }
 
-/// Compositor bound to one device. Holds the pipeline and a 1x1 placeholder mask.
+/// Compositor bound to one device. Holds the pipeline, a 1x1 placeholder mask, and the reused targets and uniforms.
 pub struct StackCompositor {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     no_mask: wgpu::TextureView,
+    /// Ping-pong targets, grown to the largest rect seen and then reused.
+    work: RefCell<Option<WorkTargets>>,
+    /// One uniform buffer per layer pass index. Queue writes land before the submit that reads them, and each pass of one
+    /// call needs its own buffer, so the buffers are indexed by pass.
+    params: RefCell<Vec<wgpu::Buffer>>,
 }
 
-/// Ping-pong targets for one call. Sized to the clipped rect. The textures are kept alive by their views.
+/// Ping-pong targets for one call. `size` is the texture size, at least the rect the caller asked for.
 struct WorkTargets {
+    size: [u32; 2],
     accum: [wgpu::Texture; 2],
     accum_view: [wgpu::TextureView; 2],
     base_view: [wgpu::TextureView; 2],
@@ -134,7 +143,15 @@ impl StackCompositor {
                 texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        Self { device: device.clone(), queue: queue.clone(), layout, pipeline, no_mask }
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            layout,
+            pipeline,
+            no_mask,
+            work: RefCell::new(None),
+            params: RefCell::new(Vec::new()),
+        }
     }
 
     /// Composites `layers` (bottom to top) over the paper into `rect` of `target`. Pixels outside the rect are
@@ -156,13 +173,15 @@ impl StackCompositor {
             return Ok(());
         };
         let paper = if background_visible { background } else { [0, 0, 0, 0] };
-        let work = self.work_targets(extent);
+        let mut slot = self.work.borrow_mut();
+        let work = self.ensure_work(&mut slot, extent);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("stack_compositor") });
-        clear_work(&mut encoder, &work, paper);
+        clear_work(&mut encoder, work, paper);
         let mut current = 0;
-        for layer in layers {
+        for (index, layer) in layers.iter().enumerate() {
             let next = 1 - current;
-            self.encode_layer(&mut encoder, &work, current, next, origin, layer);
+            let params = self.layer_params_buffer(index, layer, origin);
+            self.encode_layer(&mut encoder, work, current, next, extent, layer, &params);
             current = next;
         }
         encoder.copy_texture_to_texture(
@@ -179,7 +198,32 @@ impl StackCompositor {
         Ok(())
     }
 
-    fn work_targets(&self, extent: [u32; 2]) -> WorkTargets {
+    /// The reused targets, created or grown so they hold `extent`.
+    fn ensure_work<'a>(&self, slot: &'a mut Option<WorkTargets>, extent: [u32; 2]) -> &'a WorkTargets {
+        let fits = slot.as_ref().is_some_and(|work| work.size[0] >= extent[0] && work.size[1] >= extent[1]);
+        if !fits {
+            *slot = Some(self.make_work(extent));
+        }
+        slot.as_ref().expect("targets were just ensured")
+    }
+
+    /// The uniform buffer for pass `index`, written with that pass's values. Created only when a call has more passes
+    /// than any before it.
+    fn layer_params_buffer(&self, index: usize, layer: &StackLayer, origin: [u32; 2]) -> wgpu::Buffer {
+        let mut buffers = self.params.borrow_mut();
+        while buffers.len() <= index {
+            buffers.push(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stack_layer_params"),
+                size: std::mem::size_of::<LayerParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        self.queue.write_buffer(&buffers[index], 0, bytemuck::bytes_of(&layer_params(layer, origin)));
+        buffers[index].clone()
+    }
+
+    fn make_work(&self, extent: [u32; 2]) -> WorkTargets {
         let size = wgpu::Extent3d { width: extent[0], height: extent[1], depth_or_array_layers: 1 };
         let accum_texture = |label| {
             self.device.create_texture(&wgpu::TextureDescriptor {
@@ -210,28 +254,25 @@ impl StackCompositor {
         let accum = [accum_texture("stack_accum_a"), accum_texture("stack_accum_b")];
         let base = [base_texture("stack_base_a"), base_texture("stack_base_b")];
         WorkTargets {
+            size: extent,
             accum_view: accum.each_ref().map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default())),
             base_view: base.each_ref().map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default())),
             accum,
         }
     }
 
-    /// Runs one layer pass, reading ping-pong slot `from` and writing slot `to`.
+    /// Runs one layer pass, reading ping-pong slot `from` and writing slot `to`. Only the `extent` corner is written.
+    #[allow(clippy::too_many_arguments)]
     fn encode_layer(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         work: &WorkTargets,
         from: usize,
         to: usize,
-        origin: [u32; 2],
+        extent: [u32; 2],
         layer: &StackLayer,
+        uniform: &wgpu::Buffer,
     ) {
-        let params = layer_params(layer, origin);
-        let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("stack_layer_params"),
-            contents: bytemuck::bytes_of(&params),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
         let mask_view = layer.mask.as_ref().map_or(&self.no_mask, |mask| mask.view);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("stack_layer"),
@@ -265,10 +306,42 @@ impl StackCompositor {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        pass.set_scissor_rect(0, 0, extent[0], extent[1]);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// An RGBA8 canvas texture for stack layers and composite targets. Copy-in and copy-out, sampled as a layer.
+pub fn stack_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TILE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// A stack texture filled from tightly packed RGBA8 CPU bytes (`width * 4` bytes per row). Queued, not waited for.
+pub fn stack_texture_from_rgba(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, pixels: &[u8]) -> Result<wgpu::Texture, String> {
+    let needed = width as usize * height as usize * 4;
+    if pixels.len() != needed {
+        return Err(format!("layer upload needs {needed} bytes, got {}", pixels.len()));
+    }
+    let texture = stack_texture(device, width, height, "stack_layer_upload");
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        pixels,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    Ok(texture)
 }
 
 /// Creates a canvas-sized RGBA8 layer texture filled from `store` on the GPU. Absent tiles read as transparent.

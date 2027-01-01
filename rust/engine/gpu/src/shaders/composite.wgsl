@@ -117,3 +117,10 @@ fn fs_layer_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4
     let pixel = vec2<i32>(floor(position.xy));
     return paper_over(textureLoad(original, pixel, 0), composite.paper);
 }
+
+// Wash release tail, layer output: the layer as it would be with the tail's coverage, written to `tail_layer` so the app can
+// composite the tail over other layers. Same value as the tail's display pixel before paper.
+@fragment
+fn fs_tail_layer(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return layer_at(position);
+}

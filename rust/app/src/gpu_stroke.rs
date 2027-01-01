@@ -14,10 +14,10 @@ use std::sync::Mutex;
 
 use sketch_core::brush::rect::Rect;
 use sketch_core::brush::tip::BrushTipType;
-use sketch_core::{BrushConfig, ColorBlendMode, EditTarget, LayerKind, StrokeEvent};
+use sketch_core::{BrushConfig, ColorBlendMode, CompositeStack, EditTarget, LayerKind, StrokeEvent};
 use sketch_gpu::{
     check_supported, check_tip_fits, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, CanvasPresenter, DirtyRect, GpuBrushRenderer,
-    GpuDab, PendingReadback, StrokeSettings, StrokeTexture,
+    GpuDab, PendingReadback, StackCompositor, StackLayer, StrokeSettings, StrokeTexture, TileRect, stack_texture, stack_texture_from_rgba,
 };
 
 use crate::brush_commands::BrushSession;
@@ -36,6 +36,19 @@ pub struct GpuPaint {
     /// Canvas rect whose display changed on the GPU and is not yet copied to the presenter.
     frame_dirty: Option<DirtyRect>,
     disabled: bool,
+    /// Composites the layers around the active one. Reuses its targets between frames.
+    compositor: StackCompositor,
+    /// The layers the display composites around the active layer. Built lazily for a stroke, dropped when idle.
+    stack_cache: Option<StackCache>,
+}
+
+/// Layers the display composites around the active layer, built from the CPU layers for one stroke.
+/// `below` is the paper with the visible layers under the active one, composited bottom to top. `above` has one view
+/// per visible layer over the active one (`None` for the rest). A view keeps its texture alive.
+pub struct StackCache {
+    below: wgpu::TextureView,
+    above: Vec<Option<wgpu::TextureView>>,
+    active: usize,
 }
 
 /// One GPU stroke in progress: the settings it started with and every event, for a CPU replay on failure.
@@ -54,7 +67,8 @@ struct PendingStrokeReadback {
 
 impl GpuPaint {
     pub fn new(renderer: GpuBrushRenderer) -> Self {
-        Self { renderer, synced_layer: None, stroke: None, readbacks: VecDeque::new(), frame_dirty: None, disabled: false }
+        let compositor = StackCompositor::new(renderer.device(), renderer.queue());
+        Self { renderer, synced_layer: None, stroke: None, readbacks: VecDeque::new(), frame_dirty: None, disabled: false, compositor, stack_cache: None }
     }
 
     pub fn is_stroke_active(&self) -> bool {
@@ -91,17 +105,12 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
     if layer.alpha_locked {
         return Some("alpha lock".into());
     }
-    if layer.opacity != 1.0 {
-        return Some("layer opacity is not 100%".into());
-    }
     if layer.blend_mode != ColorBlendMode::Normal {
         return Some("layer blend mode is not Normal".into());
     }
-    if stack.layers.iter().filter(|other| other.visible).count() != 1 {
-        return Some("more than one visible layer".into());
-    }
-    if !stack.background_visible || stack.background_color != [255, 255, 255, 255] {
-        return Some("background is not white paper".into());
+    // The stack display composites the other visible layers. It takes Normal, unmasked, unclipped layers for now.
+    if stack.layers.iter().any(|other| other.id != layer.id && other.visible && (other.mask.is_some() || other.is_clipped || other.blend_mode != ColorBlendMode::Normal)) {
+        return Some("another visible layer has a mask, clip or blend mode".into());
     }
     check_supported(&session.engine.config).err()
 }
@@ -240,6 +249,8 @@ pub fn begin(session: &mut BrushSession, paint: &mut GpuPaint, event: StrokeEven
     let dirty = queue_logged_dabs(session, paint, &config);
     let tail = update_tail(session, paint, &config);
     // The display will be rebuilt from the GPU layer, so the whole canvas must reach the presenter on the next frame.
+    // The layers around it are rebuilt from the CPU layers, so a cache from an earlier stroke is dropped here.
+    paint.stack_cache = None;
     paint.frame_dirty = Some(DirtyRect { x: 0, y: 0, w: session.stack.width, h: session.stack.height });
     paint.stroke = Some(ActiveStroke { config, events: vec![event], dirty });
     Ok(union_rect(dirty, tail))
@@ -321,6 +332,7 @@ fn poll_readback(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(),
 /// Blocks until every pending readback is applied. For the flows that read or change the CPU layer: clear, the CPU pixel
 /// readers, and a CPU stroke after a GPU one. Stroke start and frame paths never call it.
 pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), String> {
+    paint.stack_cache = None;
     let flushed = paint.renderer.drain();
     paint.frame_dirty = union_rect(paint.frame_dirty, flushed);
     let device = paint.renderer.device().clone();
@@ -337,16 +349,120 @@ pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), St
     Ok(())
 }
 
-/// One display frame: queues nothing new, submits the frame's dab and composite work, copies the changed display rect
-/// into the presenter, and applies a finished readback. Never waits for the GPU.
-pub fn frame(session: &mut BrushSession, paint: &mut GpuPaint, presenter: &mut CanvasPresenter) -> Result<(), String> {
+/// True when the renderer's own display is exact: one visible layer, the active one, at full opacity, over white paper.
+fn renderer_shows_stack(stack: &CompositeStack) -> bool {
+    let mut visible = stack.layers.iter().filter(|layer| layer.visible);
+    let only = visible.next();
+    let single = only.is_some_and(|layer| layer.id == stack.active_layer_id && layer.opacity == 1.0) && visible.next().is_none();
+    single && stack.background_visible && stack.background_color == [255, 255, 255, 255]
+}
+
+/// One layer as the stack compositor reads it. Only Normal, unmasked, unclipped layers reach here (see `refusal`).
+fn stack_layer_for<'a>(layer: &sketch_core::Layer, pixels: &'a wgpu::TextureView) -> StackLayer<'a> {
+    StackLayer { pixels, opacity: layer.opacity, blend_mode: layer.blend_mode, visible: layer.visible, clipped: layer.is_clipped, mask: None }
+}
+
+/// Builds the layers around the active one from the CPU layers. Each visible layer below is uploaded on its own into one
+/// scratch texture and folded into a running composite, so memory does not grow with the layer count. Layers above keep
+/// one view each. The active layer is not read here: the renderer holds its pixels.
+fn build_stack_cache(session: &BrushSession, paint: &GpuPaint) -> Result<StackCache, String> {
+    let stack = &session.stack;
+    let (width, height) = (stack.width, stack.height);
+    let device = paint.renderer.device();
+    let queue = paint.renderer.queue();
+    let compositor = &paint.compositor;
+    let active = stack.layers.iter().position(|layer| layer.id == stack.active_layer_id).ok_or("no active layer")?;
+    let full = TileRect { x: 0, y: 0, width, height };
+    let (paper, paper_visible) = (stack.background_color, stack.background_visible);
+    let mut running = stack_texture(device, width, height, "stack below a");
+    let mut next = stack_texture(device, width, height, "stack below b");
+    compositor.composite_rect(&running, full, paper, paper_visible, &[]).map_err(|error| error.to_string())?;
+    for layer in &stack.layers[..active] {
+        if !layer.visible {
+            continue;
+        }
+        let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
+        let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
+        let running_view = running.create_view(&Default::default());
+        let upload_view = upload.create_view(&Default::default());
+        let base = StackLayer { pixels: &running_view, opacity: 1.0, blend_mode: ColorBlendMode::Normal, visible: true, clipped: false, mask: None };
+        compositor.composite_rect(&next, full, paper, paper_visible, &[base, stack_layer_for(layer, &upload_view)]).map_err(|error| error.to_string())?;
+        std::mem::swap(&mut running, &mut next);
+    }
+    let below = running.create_view(&Default::default());
+    let mut above = Vec::with_capacity(stack.layers.len());
+    for (index, layer) in stack.layers.iter().enumerate() {
+        if index <= active || !layer.visible {
+            above.push(None);
+            continue;
+        }
+        let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
+        let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
+        above.push(Some(upload.create_view(&Default::default())));
+    }
+    Ok(StackCache { below, above, active })
+}
+
+/// Composites `rect` of the display: the cached layers around `active_pixels` (the renderer's layer, or its tail layer),
+/// over the paper.
+fn compose_display_rect(paint: &GpuPaint, stack: &CompositeStack, active_pixels: &wgpu::Texture, rect: DirtyRect) -> Result<(), String> {
+    let Some(cache) = paint.stack_cache.as_ref() else {
+        return Ok(());
+    };
+    let active_view = active_pixels.create_view(&Default::default());
+    let mut layers = Vec::with_capacity(stack.layers.len() + 1);
+    layers.push(StackLayer { pixels: &cache.below, opacity: 1.0, blend_mode: ColorBlendMode::Normal, visible: true, clipped: false, mask: None });
+    for (index, layer) in stack.layers.iter().enumerate() {
+        if !layer.visible {
+            continue;
+        }
+        if index == cache.active {
+            layers.push(stack_layer_for(layer, &active_view));
+        } else if let Some(Some(view)) = cache.above.get(index).filter(|_| index > cache.active) {
+            layers.push(stack_layer_for(layer, view));
+        }
+    }
+    let target = TileRect { x: rect.x as i32, y: rect.y as i32, width: rect.w, height: rect.h };
+    let (paper, paper_visible) = (stack.background_color, stack.background_visible);
+    paint.compositor.composite_rect(paint.renderer.display_texture(), target, paper, paper_visible, &layers).map_err(|error| error.to_string())
+}
+
+/// One display frame's work, without the presenter copy: submits the renderer's flush, applies finished readbacks, and
+/// composites the changed rect over the layers when the renderer's display is not exact. Returns the rect the presenter
+/// must copy. Never waits for the GPU.
+pub fn refresh_display(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<Option<DirtyRect>, String> {
     let flushed = paint.renderer.flush_frame();
     paint.frame_dirty = union_rect(paint.frame_dirty, flushed);
     poll_readback(session, paint)?;
-    if let Some(rect) = paint.frame_dirty.take() {
-        presenter.ensure_canvas_size(session.stack.width, session.stack.height);
-        presenter.copy_rect_from(paint.renderer.display_texture(), [rect.x, rect.y, rect.w, rect.h])?;
+    let rect = paint.frame_dirty.take();
+    if let Some(rect) = rect {
+        if renderer_shows_stack(&session.stack) {
+            paint.stack_cache = None;
+        } else {
+            if paint.stack_cache.is_none() {
+                paint.stack_cache = Some(build_stack_cache(session, paint)?);
+            }
+            compose_display_rect(paint, &session.stack, paint.renderer.layer_texture(), rect)?;
+            if let Some(tail) = paint.renderer.tail_shown_rect() {
+                compose_display_rect(paint, &session.stack, paint.renderer.tail_layer_texture(), tail)?;
+            }
+        }
     }
+    // Idle: nothing is in flight, so the cache goes. The next stroke rebuilds it from the CPU layers.
+    if !paint.is_stroke_active() && paint.readbacks.is_empty() {
+        paint.stack_cache = None;
+    }
+    Ok(rect)
+}
+
+/// One display frame: refreshes the display (see `refresh_display`) and copies the changed rect into the presenter.
+/// Never waits for the GPU.
+pub fn frame(session: &mut BrushSession, paint: &mut GpuPaint, presenter: &mut CanvasPresenter) -> Result<(), String> {
+    let Some(rect) = refresh_display(session, paint)? else {
+        return Ok(());
+    };
+    presenter.ensure_canvas_size(session.stack.width, session.stack.height);
+    presenter.copy_rect_from(paint.renderer.display_texture(), [rect.x, rect.y, rect.w, rect.h])?;
     Ok(())
 }
 
@@ -360,6 +476,7 @@ pub fn fall_back_to_cpu(session: &mut BrushSession, paint: &mut GpuPaint, reason
         eprintln!("[GPU stroke] pending readback lost: {error}");
     }
     paint.frame_dirty = None;
+    paint.stack_cache = None;
     paint.renderer.queue_tail_dabs(&[]);
     session.engine.set_geometry_only(false);
     session.engine.disable_dab_log();
@@ -1103,7 +1220,10 @@ mod tests {
         let mut session = session_with(sk2_06(100.0));
         assert_eq!(refusal(&session), None, "one visible raster layer with the SK2-06 wash is painted on GPU");
         session.stack.layers.push(Layer::new("second".into(), "Second".into(), SIDE, SIDE));
-        assert!(refusal(&session).unwrap().contains("visible layer"), "a second visible layer");
+        assert_eq!(refusal(&session), None, "a second visible Normal layer is composited on GPU");
+        let second_id = session.stack.layers[1].id.clone();
+        assert!(session.stack.add_layer_mask(&second_id));
+        assert!(refusal(&session).unwrap().contains("another visible layer"), "a masked layer below or above is refused for now");
         session.stack.layers.pop();
         session.engine.config.is_erase = true;
         assert_eq!(refusal(&session), None, "erase is painted on GPU");
@@ -1112,7 +1232,104 @@ mod tests {
         assert_eq!(refusal(&session), None, "colour blend modes are painted on GPU");
         session.engine.config.blend_mode = ColorBlendMode::Normal;
         session.stack.background_visible = false;
-        assert!(refusal(&session).unwrap().contains("background"), "no white paper");
+        assert_eq!(refusal(&session), None, "any paper colour is composited on GPU");
+    }
+
+    /// White paper, three layers: `bottom` (50%, half filled), `middle` (active, empty), `top` (70%, a translucent patch).
+    /// Both filled layers matter to the display, so a wrong layer or opacity shows.
+    fn layered_session(config: BrushConfig) -> BrushSession {
+        let mut session = session_with(config);
+        let bottom = session.stack.layers[0].id.clone();
+        for (id, name) in [("middle", "Middle"), ("top", "Top")] {
+            session.stack.add_layer(id.into(), name.into()).expect("add layer");
+        }
+        session.stack.set_layer_opacity(&bottom, 0.5);
+        session.stack.set_layer_opacity("top", 0.7);
+        fill_layer(&mut session, &bottom, [0, 0, SIDE / 2, SIDE], [200, 60, 40, 255]);
+        fill_layer(&mut session, "top", [SIDE / 4, SIDE / 4, SIDE / 2, SIDE / 2], [30, 120, 220, 160]);
+        session.stack.set_active_layer("middle");
+        session
+    }
+
+    /// Fills `rect` (x, y, w, h) of a CPU layer with one colour and recomposites the CPU display.
+    fn fill_layer(session: &mut BrushSession, layer_id: &str, rect: [u32; 4], rgba: [u8; 4]) {
+        let [x, y, w, h] = rect;
+        let bytes: Vec<u8> = std::iter::repeat(rgba).take((w * h) as usize).flatten().collect();
+        let layer = layer_mut(session, layer_id).expect("layer");
+        assert!(layer.buffer.write_rgba_rect(x, y, w, h, &bytes, w as usize * 4));
+        session.stack.composite_rect(&Rect { x: 0, y: 0, w: SIDE as i32, h: SIDE as i32 });
+    }
+
+    /// Changes opacity, visibility and the active layer between strokes, as the UI does (no pixel edits).
+    fn restyle(session: &mut BrushSession) {
+        let bottom = session.stack.layers[0].id.clone();
+        session.stack.set_layer_opacity(&bottom, 0.25);
+        session.stack.set_layer_visibility("top", false);
+        session.stack.set_active_layer(&bottom);
+    }
+
+    /// One display frame's flush and composite, then the display read back (waits; tests only).
+    fn composed_display(session: &mut BrushSession, paint: &mut GpuPaint) -> Vec<u8> {
+        let _ = refresh_display(session, paint).expect("refresh");
+        paint.renderer.read_display()
+    }
+
+    #[test]
+    fn stack_display_mid_stroke_with_tail_matches_cpu() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(preset(SK2_06, 100.0));
+        let mut cpu = layered_session(config.clone());
+        let mut gpu = layered_session(config);
+        cpu_begin(&mut cpu, events[0]);
+        for event in &events[1..60] {
+            let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+        }
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for event in &events[1..60] {
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+        }
+        let expected = expected_display_with_tail(&cpu, SIDE);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, &expected);
+        assert!(diff <= MAX_DIFF, "mid-stroke display over three layers, with the tail, differs by {diff}/255");
+    }
+
+    #[test]
+    fn stack_stroke_matches_cpu_display_and_layer_at_the_end() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = stroke(0.0);
+        let config = sk2_06(100.0);
+        let mut cpu = layered_session(config.clone());
+        cpu_stroke(&mut cpu, &events);
+        let mut gpu = layered_session(config);
+        gpu_stroke_run(&mut gpu, &mut paint, &events);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let display_diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(display_diff <= MAX_DIFF, "display over three layers differs by {display_diff}/255");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "the active layer differs from a pure CPU stroke by {layer_diff}/255");
+    }
+
+    #[test]
+    fn stack_cache_follows_opacity_visibility_and_active_layer_between_strokes() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let mut cpu = layered_session(sk2_06(100.0));
+        let mut gpu = layered_session(sk2_06(100.0));
+        let first = stroke(0.0);
+        cpu_stroke(&mut cpu, &first);
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        let _ = composed_display(&mut gpu, &mut paint);
+        settle(&mut gpu, &mut paint).expect("settle");
+        restyle(&mut cpu);
+        restyle(&mut gpu);
+        let second = stroke(40.0);
+        cpu_stroke(&mut cpu, &second);
+        gpu_stroke_run(&mut gpu, &mut paint, &second);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "second stroke after a restyle differs by {diff}/255 (stale cache?)");
     }
 
     #[test]
