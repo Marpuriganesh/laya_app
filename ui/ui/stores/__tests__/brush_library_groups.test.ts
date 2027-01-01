@@ -4,6 +4,8 @@ import {
   isGroupOpen,
   matchesQuery,
   normaliseQuery,
+  railRows,
+  validateFolderName,
 } from "@/ui/stores/brush_library_groups";
 import type { BrushLibraryWire } from "@/ui/stores/brush_library";
 import type { BrushPreset } from "@/types/brush";
@@ -122,5 +124,47 @@ describe("brush library helpers", () => {
     expect(isGroupOpen("basic", ["basic"], true)).toBe(true);
     expect(isGroupOpen("mine", ["basic"], false)).toBe(true);
     expect(isGroupOpen("mine", [], true)).toBe(true);
+  });
+});
+
+describe("user folders in the rail", () => {
+  const TREE = {
+    ...EMPTY_LIBRARY,
+    folders: [
+      { id: "user-1", name: "Inks", kind: "user" as const },
+      { id: "user-2", name: "Round", kind: "user" as const, parent: "user-1" },
+      { id: "user-3", name: "Textures", kind: "user" as const },
+    ],
+    membership: { "my_ink.kpp": "user-1", "Pen.kpp": "user-2" },
+  };
+
+  it("lists a subfolder after its parent, with its own brushes", () => {
+    const groups = groupLibraryPresets(PRESETS, TREE, "");
+    const rows = railRows(groups, []).map((row) => [row.group.name, row.depth]);
+    expect(rows).toEqual([
+      ["Basic", 0],
+      ["My Brushes", 0],
+      ["Inks", 0],
+      ["Round", 1],
+      ["Textures", 0],
+    ]);
+    const round = groups.find((group) => group.id === "user-2");
+    expect(round?.parentId).toBe("user-1");
+    expect(round?.presets.map((p) => p.presetId)).toEqual(["Pen.kpp"]);
+  });
+
+  it("hides the subfolders of a collapsed folder", () => {
+    const groups = groupLibraryPresets(PRESETS, TREE, "");
+    expect(railRows(groups, ["user-1"]).map((row) => row.group.id)).not.toContain("user-2");
+  });
+
+  it("validates names the way Rust does", () => {
+    expect(validateFolderName("  Inks  ")).toEqual({ ok: true, name: "Inks" });
+    expect(validateFolderName("   ").ok).toBe(false);
+    expect(validateFolderName("a/b").ok).toBe(false);
+    expect(validateFolderName("a\\b").ok).toBe(false);
+    expect(validateFolderName("tab\tname").ok).toBe(false);
+    expect(validateFolderName("x".repeat(40)).ok).toBe(true);
+    expect(validateFolderName("x".repeat(41)).ok).toBe(false);
   });
 });

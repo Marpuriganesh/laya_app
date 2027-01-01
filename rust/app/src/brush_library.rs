@@ -1,13 +1,16 @@
 //! Brush library folders, favourites and collapse state, kept in `brush_library.json` beside the
-//! resources folders. The `.kpp` files are never changed: folder membership is stored here, by file name.
+//! resources folders. The `.kpp` files are never changed by moves: folder membership is stored here, by file name.
 //!
 //! Folders the library shows without a record: Favourites (only when something is starred), Basic
-//! (the shipped presets) and My Brushes (every other preset). Imported folders are recorded here.
+//! (the shipped presets) and My Brushes (every other preset). Imported, bundle and user folders are recorded here.
+//! User folders hold one level of subfolders. Deleting a folder is in `brush_library_delete`.
 
+use crate::initial_brush;
 use crate::preset_import::{ImportReport, ResourceKind};
-use crate::preset_store::{self, PresetError};
+use crate::preset_store;
 use crate::{preset_commands, resources};
 use serde::{Deserialize, Serialize};
+use sketch_core::brush::kpp::KppDocument;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -20,7 +23,12 @@ const PRESET_EXTENSION: &str = ".kpp";
 pub const IMPORTED_FOLDER_ID: &str = "imported";
 const IMPORTED_FOLDER_NAME: &str = "Imported";
 const BUNDLE_FOLDER_PREFIX: &str = "bundle-";
+const USER_FOLDER_PREFIX: &str = "user-";
 const DEFAULT_BUNDLE_NAME: &str = "Bundle";
+const MAX_FOLDER_NAME_CHARS: usize = 40;
+/// Name and file stem of a brush made with the header "+" button.
+const NEW_BRUSH_NAME: &str = "New brush";
+const NEW_BRUSH_STEM: &str = "new_brush";
 /// Built-in folders that can be collapsed. They have no record in `folders`.
 pub const BUILT_IN_FOLDER_IDS: [&str; 3] = ["favourites", "basic", "mine"];
 /// Preset files the app seeds into an empty presets folder (see `resources.rs`).
@@ -34,6 +42,8 @@ static LIBRARY_LOCK: Mutex<()> = Mutex::new(());
 pub enum FolderKind {
     Imported,
     Bundle,
+    /// A folder the user made. It can be renamed and deleted, and may hold one level of subfolders.
+    User,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,15 +52,18 @@ pub struct LibraryFolder {
     pub id: String,
     pub name: String,
     pub kind: FolderKind,
+    /// The top-level user folder this subfolder sits in. Absent for top-level folders and for older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// The stored part of the library. Missing keys in the file mean empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibraryState {
-    /// Imported folders, in creation order.
+    /// Imported, bundle and user folders, in creation order. A subfolder comes after its parent.
     pub folders: Vec<LibraryFolder>,
-    /// Preset file name to the id of its imported folder.
+    /// Preset file name to the id of the folder it is in.
     pub membership: BTreeMap<String, String>,
     pub favourites: BTreeSet<String>,
     /// Folder ids that are collapsed in the library.
@@ -77,10 +90,25 @@ pub fn load(root: &Path) -> LibraryState {
     let Ok(text) = fs::read_to_string(library_path(root)) else {
         return LibraryState::default();
     };
-    serde_json::from_str(&text).unwrap_or_else(|error| {
+    let mut state: LibraryState = serde_json::from_str(&text).unwrap_or_else(|error| {
         log::warn!("brush library file is unreadable, using an empty library: {error}");
         LibraryState::default()
-    })
+    });
+    drop_invalid_parents(&mut state);
+    state
+}
+
+/// Drops a subfolder link that does not point at a top-level user folder (missing, cyclic or deeper than one
+/// level). The folder then shows at the top level, so no brush is lost.
+fn drop_invalid_parents(state: &mut LibraryState) {
+    let before = state.folders.clone();
+    let is_top_level_user = |id: &str| before.iter().any(|folder| folder.id == id && folder.kind == FolderKind::User && folder.parent.is_none());
+    for folder in &mut state.folders {
+        let Some(parent) = folder.parent.as_deref() else { continue };
+        if folder.kind != FolderKind::User || parent == folder.id || !is_top_level_user(parent) {
+            folder.parent = None;
+        }
+    }
 }
 
 /// Writes the state through a temp file, so a crash never leaves a half-written library file.
@@ -99,7 +127,7 @@ fn lock() -> MutexGuard<'static, ()> {
 }
 
 /// Loads, changes and saves the state under the lock. The change is not saved when `change` fails.
-fn update(root: &Path, change: impl FnOnce(&mut LibraryState) -> Result<(), String>) -> Result<LibraryState, String> {
+pub(crate) fn update(root: &Path, change: impl FnOnce(&mut LibraryState) -> Result<(), String>) -> Result<LibraryState, String> {
     let _guard = lock();
     let mut state = load(root);
     change(&mut state)?;
@@ -128,21 +156,26 @@ pub fn assign_import(state: &mut LibraryState, source_name: &str, added_presets:
     }
 }
 
+/// The next id with `prefix` and a number one above the highest already used (`bundle-1`, `bundle-2`, ...).
+fn next_numbered_id(state: &LibraryState, prefix: &str) -> String {
+    let next_number = state
+        .folders
+        .iter()
+        .filter_map(|folder| folder.id.strip_prefix(prefix)?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    format!("{prefix}{next_number}")
+}
+
 /// The id of the bundle folder named `name`, created when missing. The same bundle name reuses its folder.
 fn bundle_folder_id(state: &mut LibraryState, name: &str) -> String {
     let name = if name.trim().is_empty() { DEFAULT_BUNDLE_NAME } else { name };
     if let Some(folder) = state.folders.iter().find(|folder| folder.kind == FolderKind::Bundle && folder.name == name) {
         return folder.id.clone();
     }
-    let next_number = state
-        .folders
-        .iter()
-        .filter_map(|folder| folder.id.strip_prefix(BUNDLE_FOLDER_PREFIX)?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let id = format!("{BUNDLE_FOLDER_PREFIX}{next_number}");
-    state.folders.push(LibraryFolder { id: id.clone(), name: name.to_string(), kind: FolderKind::Bundle });
+    let id = next_numbered_id(state, BUNDLE_FOLDER_PREFIX);
+    state.folders.push(LibraryFolder { id: id.clone(), name: name.to_string(), kind: FolderKind::Bundle, parent: None });
     id
 }
 
@@ -152,37 +185,82 @@ fn ensure_imported_folder(state: &mut LibraryState) {
             id: IMPORTED_FOLDER_ID.to_string(),
             name: IMPORTED_FOLDER_NAME.to_string(),
             kind: FolderKind::Imported,
+            parent: None,
         });
     }
 }
 
-/// The preset names in bundle folder `folder_id`, sorted. `None` when the folder is not a bundle.
-pub fn bundle_members(state: &LibraryState, folder_id: &str) -> Option<Vec<String>> {
-    let is_bundle = state.folders.iter().any(|folder| folder.id == folder_id && folder.kind == FolderKind::Bundle);
-    if !is_bundle {
-        return None;
+/// The trimmed folder name, or an error. Names are shown as text only, but slashes, backslashes and control
+/// characters are refused so a name can never be read as a path.
+pub fn validate_folder_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("folder name is empty".to_string());
     }
-    Some(state.membership.iter().filter(|(_, folder)| folder.as_str() == folder_id).map(|(id, _)| id.clone()).collect())
+    if trimmed.chars().count() > MAX_FOLDER_NAME_CHARS {
+        return Err(format!("folder name is longer than {MAX_FOLDER_NAME_CHARS} characters"));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+        return Err("folder name has a character that is not allowed".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
-/// Deletes the bundle folder's presets (moved to `.deleted/`, as every delete is), then removes the folder
-/// and its records. A preset file that is already gone is not an error. Other errors stop the removal and
-/// leave the state as it was.
-pub fn remove_bundle_with(state: &mut LibraryState, presets_dir: &Path, folder_id: &str) -> Result<(), String> {
-    let members = bundle_members(state, folder_id).ok_or_else(|| format!("{folder_id:?} is not a bundle folder"))?;
-    for preset_id in &members {
-        match preset_store::delete(presets_dir, preset_id) {
-            Ok(()) => {}
-            Err(PresetError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+pub fn is_user_folder(state: &LibraryState, folder_id: &str) -> bool {
+    state.folders.iter().any(|folder| folder.id == folder_id && folder.kind == FolderKind::User)
+}
+
+fn is_top_level_user_folder(state: &LibraryState, folder_id: &str) -> bool {
+    state.folders.iter().any(|folder| folder.id == folder_id && folder.kind == FolderKind::User && folder.parent.is_none())
+}
+
+/// Creates a user folder at the top level (`parent` None) or as a subfolder of a top-level user folder.
+/// Returns the new id. A subfolder of a subfolder is refused: the library has one level of subfolders.
+pub fn create_folder(state: &mut LibraryState, name: &str, parent: Option<&str>) -> Result<String, String> {
+    let name = validate_folder_name(name)?;
+    if let Some(parent_id) = parent {
+        if !is_top_level_user_folder(state, parent_id) {
+            return Err(format!("{parent_id:?} cannot hold a subfolder"));
         }
     }
-    for preset_id in &members {
-        forget_preset(state, preset_id);
-    }
-    state.folders.retain(|folder| folder.id != folder_id);
-    state.collapsed.remove(folder_id);
+    let id = next_numbered_id(state, USER_FOLDER_PREFIX);
+    state.folders.push(LibraryFolder { id: id.clone(), name, kind: FolderKind::User, parent: parent.map(str::to_string) });
+    Ok(id)
+}
+
+/// Renames a user folder. Imported and bundle folders keep their names.
+pub fn rename_folder(state: &mut LibraryState, folder_id: &str, name: &str) -> Result<(), String> {
+    let name = validate_folder_name(name)?;
+    let folder = state
+        .folders
+        .iter_mut()
+        .find(|folder| folder.id == folder_id && folder.kind == FolderKind::User)
+        .ok_or_else(|| format!("{folder_id:?} cannot be renamed"))?;
+    folder.name = name;
     Ok(())
+}
+
+/// Moves a brush into a user folder. The `.kpp` file stays where it is; only the stored membership changes.
+pub fn move_brush(state: &mut LibraryState, preset_id: &str, folder_id: &str) -> Result<(), String> {
+    if !is_user_folder(state, folder_id) {
+        return Err(format!("{folder_id:?} is not a folder brushes can be moved into"));
+    }
+    state.membership.insert(preset_id.to_string(), folder_id.to_string());
+    Ok(())
+}
+
+/// Writes a new brush made from the app's basic default (the launch brush, Studio Pen) and returns its id.
+pub fn create_default_brush(presets_dir: &Path) -> Result<String, String> {
+    let mut document = KppDocument::parse(initial_brush::STUDIO_PEN).map_err(|error| error.to_string())?;
+    let mut settings = document.settings().map_err(|error| error.to_string())?;
+    settings.name = NEW_BRUSH_NAME.to_string();
+    document.apply(&settings).map_err(|error| error.to_string())?;
+    preset_store::create(presets_dir, NEW_BRUSH_STEM, &document).map_err(|error| error.to_string())
+}
+
+/// The folder and its subfolders, in the order the library lists them.
+pub fn folder_with_children(state: &LibraryState, folder_id: &str) -> Vec<LibraryFolder> {
+    state.folders.iter().filter(|folder| folder.id == folder_id || folder.parent.as_deref() == Some(folder_id)).cloned().collect()
 }
 
 /// Drops the folder record and favourite of a preset that no longer exists.
@@ -215,7 +293,7 @@ pub fn set_favourite(state: &mut LibraryState, preset_id: &str, favourite: bool)
     }
 }
 
-/// Sets whether a folder is collapsed. Only built-in folders and existing imported folders are accepted.
+/// Sets whether a folder is collapsed. Only built-in folders and existing folders are accepted.
 pub fn set_collapsed(state: &mut LibraryState, folder_id: &str, collapsed: bool) -> Result<(), String> {
     let known = BUILT_IN_FOLDER_IDS.contains(&folder_id) || state.folders.iter().any(|folder| folder.id == folder_id);
     if !known {
@@ -248,8 +326,15 @@ pub fn record_import(root: &Path, source_name: &str, report: &ImportReport) {
     }
 }
 
-fn dto(state: LibraryState) -> LibraryDto {
+pub(crate) fn dto(state: LibraryState) -> LibraryDto {
     LibraryDto { state, shipped: SHIPPED_PRESET_IDS.iter().map(|id| id.to_string()).collect() }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewBrushDto {
+    pub preset_id: String,
+    pub library: LibraryDto,
 }
 
 #[tauri::command]
@@ -294,12 +379,44 @@ pub async fn rust_brush_library_set_collapsed(app: tauri::AppHandle, folder_id: 
     update(&root, |state| set_collapsed(state, &folder_id, collapsed)).map(dto)
 }
 
-/// Removes a bundle folder and moves its presets to `.deleted/`.
 #[tauri::command]
-pub async fn rust_brush_library_remove_bundle(app: tauri::AppHandle, folder_id: String) -> Result<LibraryDto, String> {
+pub async fn rust_brush_library_create_folder(app: tauri::AppHandle, name: String, parent_id: Option<String>) -> Result<LibraryDto, String> {
+    let root = resources::get_resources_root(&app);
+    update(&root, |state| create_folder(state, &name, parent_id.as_deref()).map(|_| ())).map(dto)
+}
+
+#[tauri::command]
+pub async fn rust_brush_library_rename_folder(app: tauri::AppHandle, folder_id: String, name: String) -> Result<LibraryDto, String> {
+    let root = resources::get_resources_root(&app);
+    update(&root, |state| rename_folder(state, &folder_id, &name)).map(dto)
+}
+
+#[tauri::command]
+pub async fn rust_brush_library_move_brush(app: tauri::AppHandle, id: String, folder_id: String) -> Result<LibraryDto, String> {
+    preset_store::validate_id(&id).map_err(|error| error.to_string())?;
+    let root = resources::get_resources_root(&app);
+    update(&root, |state| move_brush(state, &id, &folder_id)).map(dto)
+}
+
+/// Makes a brush from the default and places it in `folder_id` (None: My Brushes).
+#[tauri::command]
+pub async fn rust_brush_library_new_brush(app: tauri::AppHandle, folder_id: Option<String>) -> Result<NewBrushDto, String> {
     let (presets_dir, _) = preset_commands::preset_dirs(&app)?;
     let root = resources::get_resources_root(&app);
-    update(&root, |state| remove_bundle_with(state, &presets_dir, &folder_id)).map(dto)
+    if let Some(folder) = folder_id.as_deref() {
+        if !is_user_folder(&load(&root), folder) {
+            return Err(format!("{folder:?} is not a folder brushes can be moved into"));
+        }
+    }
+    let preset_id = create_default_brush(&presets_dir)?;
+    let library = match folder_id {
+        Some(folder) => update(&root, |state| move_brush(state, &preset_id, &folder)).unwrap_or_else(|error| {
+            log::warn!("new brush {preset_id} was made but not placed in its folder: {error}");
+            load(&root)
+        }),
+        None => load(&root),
+    };
+    Ok(NewBrushDto { preset_id, library: dto(library) })
 }
 
 /// Clears the record of a preset that was deleted. Called after `rust_preset_delete`.
@@ -316,7 +433,7 @@ pub fn forget_deleted_preset(root: &Path, preset_id: &str) {
 mod tests {
     use super::*;
     use crate::preset_import::ImportedFile;
-    use crate::preset_store::test_support::{sample, TestDir};
+    use crate::preset_store::test_support::TestDir;
 
     fn added(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
@@ -337,7 +454,7 @@ mod tests {
         let mut state = LibraryState::default();
         assign_import(&mut state, "Ink.kpp", &added(&["Ink.kpp"]));
         assign_import(&mut state, "Pen.KPP", &added(&["Pen.kpp"]));
-        assert_eq!(state.folders, vec![LibraryFolder { id: "imported".into(), name: "Imported".into(), kind: FolderKind::Imported }]);
+        assert_eq!(state.folders, vec![LibraryFolder { id: "imported".into(), name: "Imported".into(), kind: FolderKind::Imported, parent: None }]);
         assert_eq!(state.membership.get("Ink.kpp").map(String::as_str), Some("imported"));
         assert_eq!(state.membership.get("Pen.kpp").map(String::as_str), Some("imported"));
     }
@@ -345,8 +462,7 @@ mod tests {
     #[test]
     fn bundle_import_makes_a_folder_named_after_the_bundle() {
         let state = bundle_state();
-        assert_eq!(state.folders, vec![LibraryFolder { id: "bundle-1".into(), name: "Ink Pack".into(), kind: FolderKind::Bundle }]);
-        assert_eq!(bundle_members(&state, "bundle-1"), Some(added(&["Ink.kpp", "Pen.kpp"])));
+        assert_eq!(state.folders, vec![LibraryFolder { id: "bundle-1".into(), name: "Ink Pack".into(), kind: FolderKind::Bundle, parent: None }]);
     }
 
     #[test]
@@ -373,77 +489,6 @@ mod tests {
         let mut state = LibraryState::default();
         assign_import(&mut state, ".bundle", &added(&["A.kpp"]));
         assert_eq!(state.folders[0].name, "Bundle");
-    }
-
-    #[test]
-    fn bundle_members_is_none_for_imported_and_unknown_folders() {
-        let mut state = bundle_state();
-        assign_import(&mut state, "Ink.kpp", &added(&["Solo.kpp"]));
-        assert_eq!(bundle_members(&state, "imported"), None);
-        assert_eq!(bundle_members(&state, "missing"), None);
-        assert_eq!(bundle_members(&state, "basic"), None);
-    }
-
-    #[test]
-    fn removing_a_bundle_deletes_its_files_into_deleted_and_keeps_other_folders() {
-        let dir = TestDir::new("remove_bundle");
-        let presets = dir.path().join("presets");
-        fs::create_dir_all(&presets).unwrap();
-        fs::write(presets.join("Ink.kpp"), sample()).unwrap();
-        fs::write(presets.join("Pen.kpp"), sample()).unwrap();
-        fs::write(presets.join("Solo.kpp"), sample()).unwrap();
-        let mut state = bundle_state();
-        assign_import(&mut state, "Solo.kpp", &added(&["Solo.kpp"]));
-        set_favourite(&mut state, "Ink.kpp", true);
-        set_collapsed(&mut state, "bundle-1", true).unwrap();
-
-        remove_bundle_with(&mut state, &presets, "bundle-1").unwrap();
-
-        assert!(!presets.join("Ink.kpp").exists());
-        assert!(!presets.join("Pen.kpp").exists());
-        assert_eq!(fs::read(presets.join(".deleted").join("Ink.kpp")).unwrap(), sample());
-        assert!(presets.join("Solo.kpp").exists());
-        assert_eq!(state.folders.len(), 1);
-        assert_eq!(state.folders[0].id, "imported");
-        assert!(state.favourites.is_empty());
-        assert!(state.collapsed.is_empty());
-        assert!(!state.membership.contains_key("Ink.kpp"));
-    }
-
-    #[test]
-    fn removing_a_bundle_whose_files_are_already_gone_still_removes_the_folder() {
-        let dir = TestDir::new("remove_missing");
-        let presets = dir.path().join("presets");
-        fs::create_dir_all(&presets).unwrap();
-        let mut state = bundle_state();
-        remove_bundle_with(&mut state, &presets, "bundle-1").unwrap();
-        assert!(state.folders.is_empty());
-        assert!(state.membership.is_empty());
-    }
-
-    #[test]
-    fn removing_a_non_bundle_folder_changes_nothing() {
-        let dir = TestDir::new("remove_imported");
-        let mut state = LibraryState::default();
-        assign_import(&mut state, "Ink.kpp", &added(&["Ink.kpp"]));
-        let before = state.clone();
-        assert!(remove_bundle_with(&mut state, dir.path(), "imported").is_err());
-        assert_eq!(state, before);
-    }
-
-    #[test]
-    fn a_failed_delete_stops_the_removal_and_keeps_the_folder() {
-        let dir = TestDir::new("remove_fail");
-        let presets = dir.path().join("presets");
-        fs::create_dir_all(&presets).unwrap();
-        fs::write(presets.join("Ink.kpp"), sample()).unwrap();
-        // A file where `.deleted/` should be makes the delete fail before anything moves.
-        fs::write(presets.join(".deleted"), b"not a folder").unwrap();
-        let mut state = bundle_state();
-        assert!(remove_bundle_with(&mut state, &presets, "bundle-1").is_err());
-        assert!(presets.join("Ink.kpp").exists());
-        assert_eq!(state.folders.len(), 1);
-        assert_eq!(state.membership.get("Ink.kpp").map(String::as_str), Some("bundle-1"));
     }
 
     #[test]
@@ -548,5 +593,109 @@ mod tests {
         assert_eq!(value["folders"][0]["kind"], "bundle");
         assert_eq!(value["membership"]["Ink.kpp"], "bundle-1");
         assert_eq!(value["shipped"].as_array().unwrap().len(), SHIPPED_PRESET_IDS.len());
+    }
+
+    fn user_state() -> LibraryState {
+        let mut state = LibraryState::default();
+        create_folder(&mut state, "Inks", None).unwrap();
+        create_folder(&mut state, "Sub", Some("user-1")).unwrap();
+        state
+    }
+
+    #[test]
+    fn folder_names_are_trimmed_and_checked() {
+        assert_eq!(validate_folder_name("  Inks  ").unwrap(), "Inks");
+        assert!(validate_folder_name("   ").is_err());
+        assert!(validate_folder_name("").is_err());
+        assert!(validate_folder_name("a/b").is_err());
+        assert!(validate_folder_name("a\\b").is_err());
+        assert!(validate_folder_name("tab\tname").is_err());
+        assert!(validate_folder_name(&"x".repeat(MAX_FOLDER_NAME_CHARS + 1)).is_err());
+        assert!(validate_folder_name(&"x".repeat(MAX_FOLDER_NAME_CHARS)).is_ok());
+    }
+
+    #[test]
+    fn user_folders_nest_one_level_only() {
+        let mut state = user_state();
+        assert_eq!(state.folders[1].parent.as_deref(), Some("user-1"));
+        assert!(create_folder(&mut state, "Deeper", Some("user-2")).is_err());
+        assert!(create_folder(&mut state, "Nope", Some("missing")).is_err());
+        assert!(create_folder(&mut state, "Nope", Some("imported")).is_err());
+        assert_eq!(state.folders.len(), 2);
+    }
+
+    #[test]
+    fn a_subfolder_cannot_go_under_a_bundle() {
+        let mut state = bundle_state();
+        assert!(create_folder(&mut state, "Sub", Some("bundle-1")).is_err());
+    }
+
+    #[test]
+    fn only_user_folders_can_be_renamed() {
+        let mut state = user_state();
+        rename_folder(&mut state, "user-2", "Renamed").unwrap();
+        assert_eq!(state.folders[1].name, "Renamed");
+        assert!(rename_folder(&mut state, "user-1", "").is_err());
+        assert_eq!(state.folders[0].name, "Inks");
+        let mut bundles = bundle_state();
+        assert!(rename_folder(&mut bundles, "bundle-1", "New").is_err());
+        assert!(rename_folder(&mut bundles, "basic", "New").is_err());
+    }
+
+    #[test]
+    fn a_brush_moves_only_into_a_user_folder() {
+        let mut state = user_state();
+        move_brush(&mut state, "Ink.kpp", "user-2").unwrap();
+        assert_eq!(state.membership.get("Ink.kpp").map(String::as_str), Some("user-2"));
+        assert!(move_brush(&mut state, "Ink.kpp", "basic").is_err());
+        assert!(move_brush(&mut state, "Ink.kpp", "missing").is_err());
+        assert_eq!(state.membership.get("Ink.kpp").map(String::as_str), Some("user-2"));
+    }
+
+    #[test]
+    fn a_subfolder_link_that_is_invalid_on_load_becomes_top_level() {
+        let dir = TestDir::new("drop_parents");
+        let text = serde_json::json!({
+            "folders": [
+                { "id": "user-1", "name": "Loop A", "kind": "user", "parent": "user-2" },
+                { "id": "user-2", "name": "Loop B", "kind": "user", "parent": "user-1" },
+                { "id": "user-3", "name": "Self", "kind": "user", "parent": "user-3" },
+                { "id": "user-4", "name": "Gone", "kind": "user", "parent": "user-9" },
+                { "id": "imported", "name": "Imported", "kind": "imported", "parent": "user-1" },
+            ]
+        });
+        fs::write(library_path(dir.path()), text.to_string()).unwrap();
+        let loaded = load(dir.path());
+        assert!(loaded.folders.iter().all(|folder| folder.parent.is_none()));
+        assert_eq!(loaded.folders.len(), 5);
+    }
+
+    #[test]
+    fn a_valid_subfolder_link_survives_load() {
+        let dir = TestDir::new("keep_parent");
+        save(dir.path(), &user_state()).unwrap();
+        assert_eq!(load(dir.path()).folders[1].parent.as_deref(), Some("user-1"));
+    }
+
+    #[test]
+    fn older_library_files_without_a_parent_still_load() {
+        let dir = TestDir::new("old_file");
+        let text = r#"{"folders":[{"id":"bundle-1","name":"Ink","kind":"bundle"}],"membership":{"Ink.kpp":"bundle-1"}}"#;
+        fs::write(library_path(dir.path()), text).unwrap();
+        let loaded = load(dir.path());
+        assert_eq!(loaded.folders[0].parent, None);
+        assert_eq!(loaded.membership["Ink.kpp"], "bundle-1");
+    }
+
+    #[test]
+    fn a_new_brush_is_written_from_the_default_and_named_new_brush() {
+        let dir = TestDir::new("new_brush");
+        let presets = dir.path().join("presets");
+        let first = create_default_brush(&presets).unwrap();
+        let second = create_default_brush(&presets).unwrap();
+        assert_eq!(first, "new_brush.kpp");
+        assert_eq!(second, "new_brush-1.kpp");
+        let document = preset_store::load(&presets, &first).unwrap();
+        assert_eq!(document.settings().unwrap().name, "New brush");
     }
 }

@@ -4,7 +4,7 @@
  * settings buttons on hover or focus. A favourite keeps its gold star visible.
  */
 
-import type { FC, KeyboardEvent } from "react";
+import type { FC, KeyboardEvent, PointerEvent } from "react";
 import { RotateCcw, Settings2, Star } from "lucide-react";
 import { BrushLibraryPreview } from "@/ui/components/BrushLibraryPreview";
 import { BrushLibraryThumbnail } from "@/ui/components/brush_library/BrushLibraryThumbnail";
@@ -26,6 +26,8 @@ export interface BrushLibraryRowProps {
   onToggleFavourite: (preset: BrushPreset) => void;
   onOpenStudio: (preset: BrushPreset) => void;
   onRevert: () => void;
+  /** Pointer down on the row starts a drag onto a folder. */
+  onDragStart?: (event: PointerEvent<HTMLElement>, preset: BrushPreset) => void;
 }
 
 export const BrushLibraryRow: FC<BrushLibraryRowProps> = ({
@@ -37,6 +39,7 @@ export const BrushLibraryRow: FC<BrushLibraryRowProps> = ({
   onToggleFavourite,
   onOpenStudio,
   onRevert,
+  onDragStart,
 }) => {
   const isSupported = preset.engineSupported !== false;
   const name = preset.displayName;
@@ -68,6 +71,7 @@ export const BrushLibraryRow: FC<BrushLibraryRowProps> = ({
       aria-selected={isSelected}
       tabIndex={0}
       onClick={() => onSelect(preset)}
+      onPointerDown={onDragStart ? (event) => onDragStart(event, preset) : undefined}
       onKeyDown={handleKeyDown}
       style={{ height: 78 }}
       className={`group relative flex items-center gap-2.5 min-w-0 px-3 rounded-xl cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 transition-colors ${rowClass}`}
@@ -91,8 +95,8 @@ export const BrushLibraryRow: FC<BrushLibraryRowProps> = ({
           />
         ) : (
           <span
-            style={{ width: PREVIEW_CSS_WIDTH, height: PREVIEW_CSS_HEIGHT }}
-            className="flex items-center justify-center max-w-full rounded bg-amber-50 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+            style={{ height: PREVIEW_CSS_HEIGHT }}
+            className="flex w-full items-center justify-center min-w-0 rounded bg-amber-50 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
           >
             Coming soon
           </span>
