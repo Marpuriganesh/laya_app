@@ -8,6 +8,13 @@ import {
   opacityToRatio,
 } from "./slider_utils";
 import { stepBrushSize, stepOpacity, previewDiameterPx } from "./railSliderMath";
+import { SizePresetBar } from "./SizePresetBar";
+import {
+  addSizePreset,
+  loadSizePresets,
+  removeSizePreset,
+  saveSizePresets,
+} from "./brushSizePresets";
 import { RailSlider } from "./RailSlider";
 import { SliderPopout } from "./SliderPopout";
 import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
@@ -43,6 +50,14 @@ export const SidebarRail: FC<SidebarRailProps> = ({
   // Bumped on every press inside the popout or slider; restarts the idle timer.
   const [activityCount, setActivityCount] = useState(0);
   const recordActivity = useCallback(() => setActivityCount((count) => count + 1), []);
+  // True while a preset is pressed: the idle timer must not close the popout mid-press.
+  const [isPressingPreset, setIsPressingPreset] = useState(false);
+  const [sizePresets, setSizePresets] = useState<number[]>(() => loadSizePresets());
+  const commitSizePresets = (next: number[]) => {
+    setSizePresets(next);
+    saveSizePresets(next);
+    recordActivity();
+  };
 
   const opacityPercentage = Math.round(brushOpacity * 100);
 
@@ -52,12 +67,12 @@ export const SidebarRail: FC<SidebarRailProps> = ({
   // Linear ratio for opacity (0 to 1)
   const opacityRatio = opacityToRatio(brushOpacity);
 
-  // Idle close: restarts on activity, paused while a handle is being dragged.
+  // Idle close: restarts on activity, paused while a handle is dragged or a preset is pressed.
   useEffect(() => {
-    if (openPanel === null || isDragging) return;
+    if (openPanel === null || isDragging || isPressingPreset) return;
     const timer = setTimeout(() => setOpenPanel(null), POPOUT_IDLE_MS);
     return () => clearTimeout(timer);
-  }, [openPanel, isDragging, activityCount]);
+  }, [openPanel, isDragging, isPressingPreset, activityCount]);
 
   // Press outside the sliders (and their popouts) closes the popout.
   useEffect(() => {
@@ -71,10 +86,10 @@ export const SidebarRail: FC<SidebarRailProps> = ({
     return () => document.removeEventListener("pointerdown", closeOnOutsidePress, true);
   }, [openPanel]);
 
-  // Native overlay must learn about the popout's rect when it appears or goes away.
+  // Native overlay must learn about the popout's rect when it appears, goes away, or resizes (preset count).
   useEffect(() => {
     triggerNativeUiRectsSync();
-  }, [openPanel]);
+  }, [openPanel, sizePresets.length]);
 
   const openSizePanel = () => {
     setOpenPanel("size");
@@ -105,7 +120,7 @@ export const SidebarRail: FC<SidebarRailProps> = ({
         valueText={`${brushSize} px`}
         preview={
           <div
-            className="rounded-full bg-zinc-200 dark:bg-[#F2F2F3]"
+            className="rounded-full bg-zinc-700 dark:bg-[#F2F2F3]"
             style={{ width: previewDiameterPx(brushSize), height: previewDiameterPx(brushSize) }}
           />
         }
@@ -114,6 +129,19 @@ export const SidebarRail: FC<SidebarRailProps> = ({
         onDecrement={() => stepSize(-1)}
         onIncrement={() => stepSize(1)}
         onActivity={recordActivity}
+        footer={
+          <SizePresetBar
+            presets={sizePresets}
+            selectedSize={brushSize}
+            onApply={(size) => {
+              onBrushSizeChange(size);
+              recordActivity();
+            }}
+            onRemove={(size) => commitSizePresets(removeSizePreset(sizePresets, size))}
+            onSave={() => commitSizePresets(addSizePreset(sizePresets, brushSize))}
+            onPressChange={setIsPressingPreset}
+          />
+        }
       />
     ) : null;
 
@@ -125,7 +153,7 @@ export const SidebarRail: FC<SidebarRailProps> = ({
         valueText={`${opacityPercentage}%`}
         preview={
           <div
-            className="rounded-full bg-zinc-200 dark:bg-[#F2F2F3]"
+            className="rounded-full bg-zinc-700 dark:bg-[#F2F2F3]"
             style={{ width: OPACITY_PREVIEW_PX, height: OPACITY_PREVIEW_PX, opacity: brushOpacity }}
           />
         }

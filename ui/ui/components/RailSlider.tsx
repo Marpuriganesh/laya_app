@@ -120,7 +120,7 @@ export const RailSlider: FC<RailSliderProps> = ({
   return (
     <div data-rail-slider="" className="relative flex flex-col items-center">
       {!popout && (isHovered || isDragging) && (
-        <div className="absolute left-14 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-zinc-900/95 dark:bg-zinc-800 text-white border border-zinc-700 dark:border-blue-500/50 shadow-2xl whitespace-nowrap pointer-events-none z-30 text-xs font-mono font-medium">
+        <div className="absolute left-14 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-zinc-900/95 dark:bg-zinc-800 text-white border border-zinc-700 dark:border-white/10 shadow-2xl whitespace-nowrap pointer-events-none z-30 text-xs font-mono font-medium">
           {tooltipText}
         </div>
       )}
@@ -142,16 +142,16 @@ export const RailSlider: FC<RailSliderProps> = ({
         onPointerEnter={() => setIsHovered(true)}
         onPointerLeave={() => setIsHovered(false)}
         title={tooltipText}
-        className="relative w-9 h-28 flex items-center justify-center cursor-pointer touch-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-blue-500 before:absolute before:-inset-2 before:content-['']"
+        className="relative w-9 h-28 flex items-center justify-center cursor-pointer touch-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 before:absolute before:-inset-2 before:content-['']"
       >
         <div className="w-4 h-full rounded-full bg-zinc-200 dark:bg-zinc-800 ring-1 ring-inset ring-black/10 dark:ring-white/10 relative overflow-hidden flex flex-col justify-end shadow-inner">
           <div
-            className="relative w-full rounded-full bg-[#3B82F6]"
+            className="relative w-full rounded-full bg-zinc-700 dark:bg-zinc-200"
             style={{ height: `max(${FILL_MIN_HEIGHT_PX}px, ${shownRatio * 100}%)` }}
           >
             <div
               aria-hidden="true"
-              className="absolute left-1/2 -translate-x-1/2 rounded-full bg-[#1D4ED8] transition-[width,height] duration-100"
+              className="absolute left-1/2 -translate-x-1/2 rounded-full bg-[#BDBDC2] transition-[width,height] duration-100"
               style={{ top: DOT_TOP_PX, width: dotPx, height: dotPx }}
             />
           </div>
