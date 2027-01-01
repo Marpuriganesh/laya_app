@@ -2,6 +2,7 @@ use tauri::Manager;
 
 pub mod brush_commands;
 pub mod brush_record;
+pub mod brush_replay;
 pub mod frame_timing;
 #[cfg(target_os = "macos")]
 pub mod gpu_canvas;
@@ -152,6 +153,8 @@ pub fn run() {
                         }
                     }
                 }
+                // Dev only: SKETCH_REPLAY=<recording> replays a pen take through the live path after startup.
+                brush_replay::spawn_from_env();
             }
 
             Ok(())

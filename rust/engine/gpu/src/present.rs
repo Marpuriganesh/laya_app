@@ -344,12 +344,12 @@ impl CanvasPresenter {
         let failed = Arc::new(AtomicBool::new(false));
         let uncaptured_flag = Arc::clone(&failed);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            eprintln!("[GPU canvas] uncaptured GPU error: {error:?}");
+            eprintln!("[GPU canvas] uncaptured GPU error: {error:?}\n[GPU canvas] last submission: {}", crate::renderer::last_submission());
             uncaptured_flag.store(true, Ordering::SeqCst);
         }));
         let lost_flag = Arc::clone(&failed);
         device.set_device_lost_callback(move |reason, message| {
-            eprintln!("[GPU canvas] device lost ({reason:?}): {message}");
+            eprintln!("[GPU canvas] device lost ({reason:?}): {message}\n[GPU canvas] last submission: {}", crate::renderer::last_submission());
             lost_flag.store(true, Ordering::SeqCst);
         });
         let present_layout = present_layout(&device);
