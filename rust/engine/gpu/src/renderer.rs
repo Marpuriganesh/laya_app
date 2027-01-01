@@ -25,6 +25,10 @@ const DAB_STRIDE: u64 = std::mem::size_of::<GpuDab>() as u64;
 /// frame, so memory stays bounded and the main thread never waits for the GPU.
 pub const BUILDUP_INFLIGHT_CAP: u64 = 64 << 20;
 const BUILDUP_CHUNK_BYTES: u64 = 16 << 20;
+/// Most buildup dabs in one submission. Each dab is a box copy plus a render pass, and one command buffer holding about
+/// 1400 of them lost the device on Apple M4 (see `batch_flush_stress`; 1024 was fine). 256 leaves a 4x margin, and the
+/// submissions run in order on one queue, so the pixels are the same as one big buffer.
+pub const BUILDUP_DABS_PER_SUBMIT: usize = 256;
 
 /// Bytes a buildup dab copies: its whole box, 4 bytes per RGBA8 pixel.
 /// A submission this big is logged before it is sent, so a device loss can be matched to it. Thresholds are well above
@@ -50,6 +54,11 @@ pub fn last_submission() -> String {
 /// True when one submission carries enough dabs or copied bytes to be worth logging.
 pub fn is_large_submission(dabs: usize, copied_bytes: u64) -> bool {
     dabs > LARGE_SUBMISSION_DABS || copied_bytes > LARGE_SUBMISSION_COPY_BYTES
+}
+
+/// Splits a dab range into consecutive ranges of at most `BUILDUP_DABS_PER_SUBMIT` dabs. An empty range gives none.
+fn buildup_submission_ranges(range: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    range.clone().step_by(BUILDUP_DABS_PER_SUBMIT).map(move |start| start..(start + BUILDUP_DABS_PER_SUBMIT).min(range.end))
 }
 
 fn dab_copy_bytes(dab: &GpuDab) -> u64 {
@@ -571,35 +580,20 @@ impl GpuBrushRenderer {
         all.extend_from_slice(&self.tail);
         self.ensure_dab_capacity(all.len());
         self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(&all));
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush frame") });
-        if let Some(dirty) = real_dirty {
-            if self.buildup {
-                self.buildup_dabs(&mut encoder, &all, 0..real_count, &self.layer);
-                self.display_pass(&mut encoder, dirty, DisplaySource::Layer);
-            } else {
-                self.dab_pass(&mut encoder, 0..real_count as u32);
-                self.composite_pass(&mut encoder, dirty);
-            }
-        }
-        // The last tail is still on the display. Its rect is recomposited from the real pixels, which removes it.
-        if let Some(rect) = stale_tail {
-            self.display_pass(&mut encoder, rect, self.real_source());
-        }
-        if let Some(rect) = tail_dirty {
-            if self.buildup {
-                self.buildup_tail_pass(&mut encoder, &all, real_count..all.len(), rect);
-            } else {
-                self.tail_pass(&mut encoder, rect, real_count as u32..all.len() as u32);
-            }
-            self.tail_shown = Some(rect);
-        }
         let copied: u64 = if self.buildup { all[..real_count].iter().map(dab_copy_bytes).sum::<u64>() + if tail_dirty.is_some() { self.tail.iter().map(dab_copy_bytes).sum::<u64>() } else { 0 } } else { 0 };
         let description = format!("dabs {} (real {real_count}, tail {}), copied {copied} B, dirty {real_dirty:?}, tail dirty {tail_dirty:?}, buildup {}, dab buffer {} dabs, inflight {} B", all.len(), self.tail.len(), self.buildup, self.dab_capacity, self.buildup_inflight_bytes());
         if is_large_submission(all.len(), copied) {
             eprintln!("[GPU submit] large: {description}");
         }
         set_last_submission(description);
-        self.queue.submit([encoder.finish()]);
+        if self.buildup {
+            self.submit_buildup_frame(&all, real_count, real_dirty, stale_tail, tail_dirty);
+        } else {
+            self.submit_wash_frame(&all, real_count, real_dirty, stale_tail, tail_dirty);
+        }
+        if let Some(rect) = tail_dirty {
+            self.tail_shown = Some(rect);
+        }
         if copied > 0 {
             self.track_inflight(copied);
         }
@@ -790,12 +784,55 @@ impl GpuBrushRenderer {
         pass.draw(0..6, instance..instance + 1);
     }
 
-    /// Buildup tail: the layer's `rect` is copied to `tail_layer`, the tail's dabs are painted on that copy, and the display
-    /// shows it. The layer is never written, as for the wash tail.
-    fn buildup_tail_pass(&self, encoder: &mut wgpu::CommandEncoder, dabs: &[GpuDab], range: Range<usize>, rect: DirtyRect) {
-        copy_rect(encoder, &self.layer, &self.tail_layer, rect);
-        self.buildup_dabs(encoder, dabs, range, &self.tail_layer);
-        self.display_pass(encoder, rect, DisplaySource::Tail);
+    /// Wash: the frame's dabs, the recomposite, the stale tail's removal and the tail, in one submission.
+    fn submit_wash_frame(&self, all: &[GpuDab], real_count: usize, real_dirty: Option<DirtyRect>, stale_tail: Option<DirtyRect>, tail_dirty: Option<DirtyRect>) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush frame") });
+        if let Some(dirty) = real_dirty {
+            self.dab_pass(&mut encoder, 0..real_count as u32);
+            self.composite_pass(&mut encoder, dirty);
+        }
+        if let Some(rect) = stale_tail {
+            self.display_pass(&mut encoder, rect, self.real_source());
+        }
+        if let Some(rect) = tail_dirty {
+            self.tail_pass(&mut encoder, rect, real_count as u32..all.len() as u32);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Buildup: the real dabs go in chunked submissions, then the display of the real dabs and the stale tail's removal,
+    /// then the release tail: its copy of the layer, its dabs (chunked), and its display. Each step is ordered after
+    /// the one before it on the queue, so the pixels match a single submission.
+    fn submit_buildup_frame(&self, all: &[GpuDab], real_count: usize, real_dirty: Option<DirtyRect>, stale_tail: Option<DirtyRect>, tail_dirty: Option<DirtyRect>) {
+        if real_dirty.is_some() {
+            self.submit_buildup_dabs(all, 0..real_count, &self.layer);
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("buildup display") });
+        if let Some(dirty) = real_dirty {
+            self.display_pass(&mut encoder, dirty, DisplaySource::Layer);
+        }
+        if let Some(rect) = stale_tail {
+            self.display_pass(&mut encoder, rect, self.real_source());
+        }
+        if let Some(rect) = tail_dirty {
+            copy_rect(&mut encoder, &self.layer, &self.tail_layer, rect);
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(rect) = tail_dirty {
+            self.submit_buildup_dabs(all, real_count..all.len(), &self.tail_layer);
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("buildup tail display") });
+            self.display_pass(&mut encoder, rect, DisplaySource::Tail);
+            self.queue.submit([encoder.finish()]);
+        }
+    }
+
+    /// Buildup dabs of `range`, painted into `target`, in submissions of at most `BUILDUP_DABS_PER_SUBMIT` dabs.
+    fn submit_buildup_dabs(&self, dabs: &[GpuDab], range: Range<usize>, target: &wgpu::Texture) {
+        for chunk in buildup_submission_ranges(range) {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("buildup dabs") });
+            self.buildup_dabs(&mut encoder, dabs, chunk, target);
+            self.queue.submit([encoder.finish()]);
+        }
     }
 
     fn dab_pass(&self, encoder: &mut wgpu::CommandEncoder, instances: Range<u32>) {
@@ -1129,6 +1166,20 @@ fn union_rects(a: DirtyRect, b: DirtyRect) -> DirtyRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buildup_submission_ranges_cover_the_range_in_order() {
+        assert_eq!(buildup_submission_ranges(0..0).count(), 0);
+        assert_eq!(buildup_submission_ranges(5..5).count(), 0);
+        assert_eq!(buildup_submission_ranges(3..4).collect::<Vec<_>>(), vec![3..4]);
+        assert_eq!(buildup_submission_ranges(0..BUILDUP_DABS_PER_SUBMIT).collect::<Vec<_>>(), vec![0..BUILDUP_DABS_PER_SUBMIT]);
+        let split: Vec<_> = buildup_submission_ranges(10..10 + 2 * BUILDUP_DABS_PER_SUBMIT + 1).collect();
+        assert_eq!(split.len(), 3);
+        assert_eq!(split.first().map(|r| r.start), Some(10));
+        assert_eq!(split.last().map(|r| r.end), Some(10 + 2 * BUILDUP_DABS_PER_SUBMIT + 1));
+        assert!(split.iter().all(|r| !r.is_empty() && r.len() <= BUILDUP_DABS_PER_SUBMIT));
+        assert!(split.windows(2).all(|pair| pair[0].end == pair[1].start));
+    }
 
     #[test]
     fn normal_event_is_not_logged_as_large() {
