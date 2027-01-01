@@ -49,11 +49,11 @@ State (as of this commit):
 
 ## Next, in order
 1. Layers.
-3. Delete CPU painting.
-4. Undo (tiles).
-5. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).
-6. Vector layers.
-7. Then Brush Studio.
+2. Delete CPU painting.
+3. Undo (tiles).
+4. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).
+5. Vector layers.
+6. Then Brush Studio.
 
 ## Open
 - Drawing tablet: untested.
