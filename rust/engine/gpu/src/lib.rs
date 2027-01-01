@@ -12,7 +12,7 @@ pub mod scene;
 pub mod scene_pass;
 pub mod surface;
 
-pub use dab::{check_supported, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, GpuDab};
+pub use dab::{check_supported, check_tip_fits, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, GpuDab};
 pub use cursor::{cursor_strokes, CursorFrame, CursorShape};
 pub use present::{AcquiredFrame, CanvasPresenter, Swapchain, ViewUniform};
 pub use scene::{SceneFrame, SceneLayout, SceneUniform};

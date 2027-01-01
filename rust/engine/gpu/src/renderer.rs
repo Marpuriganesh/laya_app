@@ -9,9 +9,10 @@ use std::ops::Range;
 use std::sync::mpsc;
 
 use bytemuck::{Pod, Zeroable};
+use sketch_core::brush::tip::PredefinedTipData;
 use sketch_core::brush::PatternData;
 
-use crate::dab::GpuDab;
+use crate::dab::{check_image_tip_size, GpuDab};
 use sketch_core::brush::krita_gauss_mask::erf_table;
 
 /// Coverage is stored as f16: the smallest blendable float format with the right accumulation behaviour.
@@ -49,6 +50,8 @@ pub struct StrokeSettings<'a> {
     pub color: [u8; 4],
     /// Paper texture, if the brush has one. `lut` comes from `dab::texture_mask_lut`.
     pub texture: Option<StrokeTexture<'a>>,
+    /// Image tip mask, if the brush uses a predefined tip. Uploaded once here, read by every dab of the stroke.
+    pub image_tip: Option<&'a PredefinedTipData>,
 }
 
 /// Paper texture settings for one stroke.
@@ -85,6 +88,8 @@ pub struct GpuBrushRenderer {
     /// Coverage saved under the release tail's rect while the tail is painted, then put back. Same size as `coverage`.
     coverage_backup: wgpu::Texture,
     pattern: wgpu::Texture,
+    /// Image tip mask of the current stroke (R8Unorm). A 1x1 dummy when the stroke has no image tip.
+    image_tip: wgpu::Texture,
     frame_buffer: wgpu::Buffer,
     composite_buffer: wgpu::Buffer,
     lut_buffer: wgpu::Buffer,
@@ -168,6 +173,7 @@ impl GpuBrushRenderer {
         let coverage = coverage_texture(&device, width, height, "coverage");
         let coverage_backup = coverage_texture(&device, width, height, "coverage backup");
         let pattern = pattern_texture(&device, &queue, &PatternData::from_grayscale(1, 1, vec![255]));
+        let image_tip = mask_texture(&device, &queue, "image tip", 1, 1, &[0]);
         let frame_buffer = uniform_buffer(&device, std::mem::size_of::<FrameUniform>() as u64, "frame");
         let composite_buffer = uniform_buffer(&device, std::mem::size_of::<CompositeUniform>() as u64, "composite");
         let lut_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mask lut"), size: 256 * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -185,6 +191,7 @@ impl GpuBrushRenderer {
                 buffer_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT),
                 buffer_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -199,7 +206,7 @@ impl GpuBrushRenderer {
         let layer_and_display = [Some(canvas_target()), Some(canvas_target())];
         let composite_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_composite", &layer_and_display);
         let display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_display", &[Some(canvas_target())]);
-        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, original: &original, coverage: &coverage };
+        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, image_tip: &image_tip, original: &original, coverage: &coverage };
         let (dab_bind, composite_bind) = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
         let mut renderer = Self {
             device,
@@ -212,6 +219,7 @@ impl GpuBrushRenderer {
             coverage,
             coverage_backup,
             pattern,
+            image_tip,
             frame_buffer,
             composite_buffer,
             lut_buffer,
@@ -250,8 +258,13 @@ impl GpuBrushRenderer {
         self.wait();
     }
 
-    /// Starts a stroke: copies the layer to `original`, clears coverage, and uploads the stroke settings.
-    pub fn begin_stroke(&mut self, settings: &StrokeSettings) {
+    /// Starts a stroke: copies the layer to `original`, clears coverage, and uploads the stroke settings and the image
+    /// tip. Errors (before anything is changed) when the image tip does not fit one device texture, so the caller runs
+    /// the stroke on CPU.
+    pub fn begin_stroke(&mut self, settings: &StrokeSettings) -> Result<(), String> {
+        if let Some(tip) = settings.image_tip {
+            check_image_tip_size(tip, self.device.limits().max_texture_dimension_2d)?;
+        }
         self.tail.clear();
         self.tail_changed = false;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("begin stroke") });
@@ -275,9 +288,15 @@ impl GpuBrushRenderer {
             self.queue.write_buffer(&self.lut_buffer, 0, bytemuck::cast_slice(&texture.lut));
         }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame));
+        // Replaced every stroke, so a stroke never reads the previous stroke's tip.
+        self.image_tip = match settings.image_tip {
+            Some(tip) => mask_texture(&self.device, &self.queue, "image tip", tip.width, tip.height, &tip.mask),
+            None => mask_texture(&self.device, &self.queue, "image tip", 1, 1, &[0]),
+        };
         self.rebuild_bind_groups();
         // Zero coverage leaves the layer as it is and rebuilds the display from it, so the first frame matches the CPU.
         self.composite_full();
+        Ok(())
     }
 
     /// Writes CPU layer bytes for one canvas rect into the GPU layer (tightly packed, `rect.w * 4` bytes per row). The
@@ -485,7 +504,7 @@ impl GpuBrushRenderer {
     }
 
     fn rebuild_bind_groups(&mut self) {
-        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, erf: &self.erf_buffer, composite: &self.composite_buffer, pattern: &self.pattern, original: &self.original, coverage: &self.coverage };
+        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, erf: &self.erf_buffer, composite: &self.composite_buffer, pattern: &self.pattern, image_tip: &self.image_tip, original: &self.original, coverage: &self.coverage };
         (self.dab_bind, self.composite_bind) = make_bind_groups(&self.device, &self.dab_layout, &self.composite_layout, &bindings);
     }
 
@@ -567,6 +586,7 @@ struct Bindings<'a> {
     erf: &'a wgpu::Buffer,
     composite: &'a wgpu::Buffer,
     pattern: &'a wgpu::Texture,
+    image_tip: &'a wgpu::Texture,
     original: &'a wgpu::Texture,
     coverage: &'a wgpu::Texture,
 }
@@ -611,6 +631,7 @@ impl PendingReadback {
 
 fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, composite_layout: &wgpu::BindGroupLayout, bindings: &Bindings) -> (wgpu::BindGroup, wgpu::BindGroup) {
     let pattern_view = bindings.pattern.create_view(&Default::default());
+    let tip_view = bindings.image_tip.create_view(&Default::default());
     let dab = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("dab bind"),
         layout: dab_layout,
@@ -620,6 +641,7 @@ fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, c
             wgpu::BindGroupEntry { binding: 2, resource: bindings.lut.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&pattern_view) },
             wgpu::BindGroupEntry { binding: 4, resource: bindings.erf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tip_view) },
         ],
     });
     let original_view = bindings.original.create_view(&Default::default());
@@ -660,9 +682,15 @@ fn dab_storage(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
 
 /// Uploads a grayscale pattern as R8Unorm. Values are read with `textureLoad`, so no sampler is needed.
 fn pattern_texture(device: &wgpu::Device, queue: &wgpu::Queue, pattern: &PatternData) -> wgpu::Texture {
+    mask_texture(device, queue, "pattern", pattern.width, pattern.height, &pattern.bytes)
+}
+
+/// Uploads `width` x `height` bytes as an R8Unorm texture (one byte per texel, row-major). `bytes` must hold exactly
+/// that many. Read with `textureLoad`.
+fn mask_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, width: u32, height: u32, bytes: &[u8]) -> wgpu::Texture {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("pattern"),
-        size: wgpu::Extent3d { width: pattern.width, height: pattern.height, depth_or_array_layers: 1 },
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -673,9 +701,9 @@ fn pattern_texture(device: &wgpu::Device, queue: &wgpu::Queue, pattern: &Pattern
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        &pattern.bytes,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pattern.width), rows_per_image: Some(pattern.height) },
-        wgpu::Extent3d { width: pattern.width, height: pattern.height, depth_or_array_layers: 1 },
+        bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height) },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     texture
 }

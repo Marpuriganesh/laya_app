@@ -13,10 +13,11 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use sketch_core::brush::rect::Rect;
+use sketch_core::brush::tip::BrushTipType;
 use sketch_core::{BrushConfig, ColorBlendMode, EditTarget, LayerKind, StrokeEvent};
 use sketch_gpu::{
-    check_supported, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, CanvasPresenter, DirtyRect, GpuBrushRenderer, GpuDab,
-    PendingReadback, StrokeSettings, StrokeTexture,
+    check_supported, check_tip_fits, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, CanvasPresenter, DirtyRect, GpuBrushRenderer,
+    GpuDab, PendingReadback, StrokeSettings, StrokeTexture,
 };
 
 use crate::brush_commands::BrushSession;
@@ -164,14 +165,19 @@ fn update_tail(session: &BrushSession, paint: &mut GpuPaint, config: &BrushConfi
     dab_bounds(&dabs, session.stack.width, session.stack.height)
 }
 
-fn stroke_settings_for(config: &BrushConfig, seed: u64) -> (f32, [u8; 4], Option<StrokeTexture<'_>>) {
+/// The renderer's settings for one stroke: opacity, colour, paper texture and the image tip (if any), all from `config`.
+fn stroke_settings_for(config: &BrushConfig, seed: u64) -> StrokeSettings<'_> {
     let texture = config.texture.as_ref().map(|texture| StrokeTexture {
         pattern: texture.pattern.as_ref(),
         offset: stroke_texture_offset(texture, seed),
         scale: texture.scale,
         lut: texture_mask_lut(texture),
     });
-    (config.opacity, config.color, texture)
+    let image_tip = match &config.tip_type {
+        BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
+        BrushTipType::Auto { .. } => None,
+    };
+    StrokeSettings { opacity: config.opacity, color: config.color, texture, image_tip }
 }
 
 /// Mutable access to a layer's pixels by id.
@@ -224,8 +230,7 @@ fn sync_layer(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), St
 pub fn begin(session: &mut BrushSession, paint: &mut GpuPaint, event: StrokeEvent, seed: u64) -> Result<Option<DirtyRect>, String> {
     let config = session.engine.config.clone();
     sync_layer(session, paint)?;
-    let (opacity, color, texture) = stroke_settings_for(&config, seed);
-    paint.renderer.begin_stroke(&StrokeSettings { opacity, color, texture });
+    paint.renderer.begin_stroke(&stroke_settings_for(&config, seed))?;
     session.engine.set_stroke_seed(seed);
     session.engine.set_geometry_only(true);
     session.engine.enable_dab_log();
@@ -406,6 +411,14 @@ mod glue {
             log_engine("CPU", "GPU canvas has no device");
             return None;
         };
+        // An image tip larger than the device's texture limit runs on CPU. The GPU stays on for later strokes.
+        if let Err(reason) = check_tip_fits(&session.engine.config, device.limits().max_texture_dimension_2d) {
+            if let Some(paint) = guard.as_mut() {
+                settle_or_fall_back(session, paint);
+            }
+            log_engine("CPU", &reason);
+            return None;
+        }
         let paint = guard.get_or_insert_with(|| GpuPaint::new(GpuBrushRenderer::new(device, queue, session.stack.width, session.stack.height)));
         match begin(session, paint, event, seed) {
             Ok(dirty) => {
@@ -554,9 +567,13 @@ pub use glue::*;
 mod tests {
     use super::*;
     use sketch_core::brush::kpp::KppDocument;
-    use sketch_core::brush::preset_load::{load_brush, BrushAssets};
+    use sketch_core::brush::preset_load::{decode_tip_file, load_brush, BrushAssets};
+    use sketch_core::brush::tip::PredefinedTipData;
     use sketch_core::{CompositeStack, Layer, PatternRegistry, PixelBrushEngine, TipRegistry};
     use sketch_gpu::CanvasPresenter;
+    use std::sync::Arc;
+
+    const BOKEY_GBR: &[u8] = include_bytes!("../../../resources/brushes/bokey_circle.gbr");
 
     const SIDE: u32 = 600;
     const SEED: u64 = 7;
@@ -977,6 +994,103 @@ mod tests {
         let _ = gpu.engine.finish_stroke_on_stack(&mut gpu.stack);
         gpu.engine.end_stroke();
         assert_eq!(gpu.stack.get_display_pixels(), cpu.stack.get_display_pixels(), "every event reached the CPU layer");
+    }
+
+    /// `config` with its tip replaced by `tip` at scale 1, unrotated.
+    fn with_image_tip(mut config: BrushConfig, tip: PredefinedTipData) -> BrushConfig {
+        config.tip_type = BrushTipType::Predefined { tip_data: Arc::new(tip), scale: 1.0, angle_radians: 0.0 };
+        config
+    }
+
+    /// `config` with a plain round auto tip, so a stroke after an image stroke has no image tip.
+    fn with_round_tip(mut config: BrushConfig) -> BrushConfig {
+        config.tip_type = BrushTipType::Auto { aspect_ratio: 1.0, angle_radians: 0.0 };
+        config
+    }
+
+    /// The bundled `bokey_circle.gbr`, through the same decode the app uses for a tip file.
+    fn bokey_tip() -> PredefinedTipData {
+        decode_tip_file("bokey_circle.gbr", BOKEY_GBR).expect("bokey_circle.gbr decodes")
+    }
+
+    /// A hard-edged 12 x 12 checker (3 px cells): a tip whose every bilinear edge is a full-contrast step.
+    fn checker_tip() -> PredefinedTipData {
+        let mask = (0..144u32).map(|index| if ((index % 12) / 3 + (index / 12) / 3) % 2 == 0 { 255 } else { 0 }).collect();
+        PredefinedTipData { width: 12, height: 12, mask, color_data: None }
+    }
+
+    #[test]
+    fn image_tip_stroke_with_moving_average_tail_matches_cpu_mid_stroke() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(with_image_tip(sk2_06(100.0), bokey_tip()));
+        let mut cpu = session_with(config.clone());
+        let mut gpu = session_with(config);
+        cpu_begin(&mut cpu, events[0]);
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for event in &events[1..60] {
+            let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+        }
+        let expected = expected_display_with_tail(&cpu, SIDE);
+        let diff = max_diff(&gpu_display(&mut paint), &expected);
+        assert!(diff <= MAX_DIFF, "image tip mid-stroke display with the tail differs by {diff}/255");
+    }
+
+    #[test]
+    fn image_tip_stroke_with_moving_average_matches_cpu_after_end() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(with_image_tip(sk2_06(100.0), bokey_tip()));
+        let mut cpu = session_with(config.clone());
+        cpu_stroke(&mut cpu, &events);
+        let mut gpu = session_with(config);
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for (index, event) in events[1..].iter().enumerate() {
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            if index % 5 == 4 {
+                let _ = paint.renderer.flush_frame();
+            }
+        }
+        end(&mut gpu, &mut paint).expect("end");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "image tip layer differs from a pure CPU stroke by {layer_diff}/255");
+        let display = gpu_display(&mut paint);
+        assert!(max_diff(&display, cpu.stack.get_display_pixels()) <= MAX_DIFF, "image tip display keeps a tail after the lift");
+    }
+
+    /// Two strokes, each with its own tip, on one GPU renderer and one CPU session. Changing `engine.config` between
+    /// them is what the app does between strokes, so the second stroke must not see the first one's tip.
+    fn two_strokes_with_tips(first_config: BrushConfig, second_config: BrushConfig) -> Option<u8> {
+        let (mut paint, _presenter) = gpu_paint()?;
+        let (first, second) = (stroke(-120.0), stroke(110.0));
+        let mut cpu = session_with(first_config.clone());
+        cpu_stroke(&mut cpu, &first);
+        cpu.engine.config = second_config.clone();
+        cpu_stroke(&mut cpu, &second);
+        let mut gpu = session_with(first_config);
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        settle(&mut gpu, &mut paint).expect("settle between strokes");
+        gpu.engine.config = second_config;
+        gpu_stroke_run(&mut gpu, &mut paint, &second);
+        settle(&mut gpu, &mut paint).expect("settle");
+        let diff = max_diff(gpu.stack.get_display_pixels(), cpu.stack.get_display_pixels());
+        Some(diff)
+    }
+
+    #[test]
+    fn two_strokes_with_different_image_tips_each_paint_with_their_own_tip() {
+        let base = sk2_06(100.0);
+        let Some(diff) = two_strokes_with_tips(with_image_tip(base.clone(), bokey_tip()), with_image_tip(base, checker_tip())) else { return };
+        assert!(diff <= MAX_DIFF, "second image tip stroke differs by {diff}/255 (stale first tip?)");
+    }
+
+    #[test]
+    fn image_tip_stroke_then_round_brush_stroke_paints_each_with_its_own_tip() {
+        let base = sk2_06(100.0);
+        let Some(diff) = two_strokes_with_tips(with_image_tip(base.clone(), checker_tip()), with_round_tip(base)) else { return };
+        assert!(diff <= MAX_DIFF, "round stroke after an image stroke differs by {diff}/255 (stale image tip?)");
     }
 
     #[test]

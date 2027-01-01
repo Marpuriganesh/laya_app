@@ -187,6 +187,10 @@ impl BrushTipRasterizer {
     }
 
     /// Renders a Predefined Brush Tip (stamped image mask) scaled and rotated via bilinear interpolation.
+    ///
+    /// Each sample's source position is closed-form: a row origin plus `x * step`, with the step in source pixels per
+    /// mask pixel. The GPU evaluates the same expressions in the same order (`shaders/dab.wgsl`, `image_alpha`), so both
+    /// sides agree on every sample. A sample is cut when it lies outside the source by more than `IMAGE_TIP_CUT_EPS`.
     pub fn render_predefined_tip(
         &self,
         tip: &PredefinedTipData,
@@ -211,104 +215,133 @@ impl BrushTipRasterizer {
         let inv_scale = 1.0 / scale.max(0.001);
         let src_cx = src_w * 0.5;
         let src_cy = src_h * 0.5;
+        let start_dx = 0.5 - sub_x;
+        let mask = TipMaskView { data: &tip.mask, width: tip.width as usize, height: tip.height as usize };
+        // A 1 px side has no inside sample (see `image_tip_weight`), so the whole mask is empty.
+        if tip.width <= 1 || tip.height <= 1 {
+            out_mask[..total_pixels].fill(0);
+            return (size_x, size_y);
+        }
 
-        let w = tip.width as usize;
-        let h = tip.height as usize;
-        let mask = &tip.mask;
-
-        // Fast path for non-rotated brush tips (common 95% case)
+        // Fast path for non-rotated brush tips (common 95% case). The same expressions as the rotated path at
+        // cos = 1, sin = 0, so the GPU can use that path for these dabs too.
         if angle_rad.abs() < 0.0001 {
-            let step_x = inv_scale;
-            let start_dx = 0.5 - sub_x;
-
+            // Columns do not depend on the row: their source x and x fade are computed once.
+            let x_origin = start_dx * inv_scale + src_cx;
+            let columns: Vec<(f32, f32)> = (0..size_x)
+                .map(|x| {
+                    let xr = x_origin + x as f32 * inv_scale;
+                    (xr, image_tip_weight(xr, src_w))
+                })
+                .collect();
             for y in 0..size_y {
                 let dy = (y as f32 + 0.5) - sub_y;
                 let yr = dy * inv_scale + src_cy;
                 let row = y * size_x;
-
-                if yr < 0.0 || yr >= src_h - 1.0 {
+                let weight_y = image_tip_weight(yr, src_h);
+                if weight_y <= 0.0 {
                     out_mask[row..row + size_x].fill(0);
                     continue;
                 }
-
-                let y0 = yr.floor() as usize;
-                let y1 = (y0 + 1).min(h - 1);
-                let fy = yr - y0 as f32;
-                let one_minus_fy = 1.0 - fy;
-                let row0 = y0 * w;
-                let row1 = y1 * w;
-
-                let mut xr = start_dx * inv_scale + src_cx;
-
-                for x in 0..size_x {
-                    if xr < 0.0 || xr >= src_w - 1.0 {
-                        out_mask[row + x] = 0;
-                    } else {
-                        let x0 = xr.floor() as usize;
-                        let x1 = (x0 + 1).min(w - 1);
-                        let fx = xr - x0 as f32;
-
-                        let p00 = mask[row0 + x0] as f32;
-                        let p10 = mask[row0 + x1] as f32;
-                        let p01 = mask[row1 + x0] as f32;
-                        let p11 = mask[row1 + x1] as f32;
-
-                        let top = p00 + (p10 - p00) * fx;
-                        let bottom = p01 + (p11 - p01) * fx;
-                        let sample = top * one_minus_fy + bottom * fy;
-
-                        out_mask[row + x] = (sample + 0.5) as u8;
-                    }
-                    xr += step_x;
+                for (x, &(xr, weight_x)) in columns.iter().enumerate() {
+                    let weight = weight_x * weight_y;
+                    out_mask[row + x] = if weight > 0.0 { mask.sample(xr, yr, weight) } else { 0 };
                 }
             }
         } else {
-            // General rotated path with 2D incremental affine stepping
+            // General rotated path. The box stays axis-aligned: the tip is sampled inside it, so its corners are cut.
             let cos_a = (-angle_rad).cos();
             let sin_a = (-angle_rad).sin();
             let step_xr = cos_a * inv_scale;
             let step_yr = sin_a * inv_scale;
-            let start_dx = 0.5 - sub_x;
+            // The range where both fades are exactly 1 (see `edge_weight`).
+            let interior_x_hi = (IMAGE_TIP_CUT_EPS, src_w - 1.0 - IMAGE_TIP_CUT_EPS);
+            let interior_y_hi = (IMAGE_TIP_CUT_EPS, src_h - 1.0 - IMAGE_TIP_CUT_EPS);
 
             for y in 0..size_y {
                 let dy = (y as f32 + 0.5) - sub_y;
                 let row = y * size_x;
-
-                let mut xr = (start_dx * cos_a - dy * sin_a) * inv_scale + src_cx;
-                let mut yr = (start_dx * sin_a + dy * cos_a) * inv_scale + src_cy;
+                // Row origin: the source point of the mask pixel at x = 0.
+                let row_xr = (start_dx * cos_a - dy * sin_a) * inv_scale + src_cx;
+                let row_yr = (start_dx * sin_a + dy * cos_a) * inv_scale + src_cy;
 
                 for x in 0..size_x {
-                    if xr < 0.0 || xr >= src_w - 1.0 || yr < 0.0 || yr >= src_h - 1.0 {
-                        out_mask[row + x] = 0;
+                    let xr = row_xr + x as f32 * step_xr;
+                    let yr = row_yr + x as f32 * step_yr;
+                    out_mask[row + x] = if interior_x_hi.0 <= xr && xr <= interior_x_hi.1 && interior_y_hi.0 <= yr && yr <= interior_y_hi.1 {
+                        mask.sample(xr, yr, 1.0)
                     } else {
-                        let x0 = xr.floor() as usize;
-                        let y0 = yr.floor() as usize;
-                        let x1 = (x0 + 1).min(w - 1);
-                        let y1 = (y0 + 1).min(h - 1);
-
-                        let fx = xr - x0 as f32;
-                        let fy = yr - y0 as f32;
-
-                        let row0 = y0 * w;
-                        let row1 = y1 * w;
-                        let p00 = mask[row0 + x0] as f32;
-                        let p10 = mask[row0 + x1] as f32;
-                        let p01 = mask[row1 + x0] as f32;
-                        let p11 = mask[row1 + x1] as f32;
-
-                        let top = p00 + (p10 - p00) * fx;
-                        let bottom = p01 + (p11 - p01) * fx;
-                        let sample = top * (1.0 - fy) + bottom * fy;
-
-                        out_mask[row + x] = (sample + 0.5) as u8;
-                    }
-                    xr += step_xr;
-                    yr += step_yr;
+                        let weight = edge_weight(xr, src_w) * edge_weight(yr, src_h);
+                        if weight > 0.0 { mask.sample(xr, yr, weight) } else { 0 }
+                    };
                 }
             }
         }
 
         (size_x, size_y)
+    }
+}
+
+/// Width, in source pixels, of the band at each edge where the tip fades out. Samples at the edge itself (0 and
+/// `src - 1`) keep the full rule: full weight at 0, none at `src - 1`. A power of two, so it is exact in float.
+pub const IMAGE_TIP_CUT_EPS: f32 = 1.0 / 1024.0;
+
+/// Weight of one sample coordinate in `[0, 1]`: 1 in the interior, falling linearly to 0 across `IMAGE_TIP_CUT_EPS`
+/// below 0 and below `src - 1`. A fade, not a step, so a float difference of the CPU and GPU moves a pixel by a
+/// fraction of a level. A 1 px side (`src <= 1`) has no inside sample: weight 0, so the dab is empty.
+pub fn image_tip_weight(coord: f32, src_len: f32) -> f32 {
+    if src_len <= 1.0 {
+        return 0.0;
+    }
+    let from_low_edge = (coord + IMAGE_TIP_CUT_EPS) * (1.0 / IMAGE_TIP_CUT_EPS);
+    let from_high_edge = (src_len - 1.0 - coord) * (1.0 / IMAGE_TIP_CUT_EPS);
+    from_low_edge.min(from_high_edge).clamp(0.0, 1.0)
+}
+
+/// `image_tip_weight` with the interior skipped: away from both edges the weight is exactly 1, so the fade arithmetic
+/// runs only in the band. Same values as `image_tip_weight` everywhere.
+#[inline(always)]
+fn edge_weight(coord: f32, src_len: f32) -> f32 {
+    if coord >= IMAGE_TIP_CUT_EPS && coord <= src_len - 1.0 - IMAGE_TIP_CUT_EPS {
+        1.0
+    } else if coord < -IMAGE_TIP_CUT_EPS || coord > src_len - 1.0 {
+        // Beyond the fade band on either side: the fade is 0 there, so no arithmetic is needed.
+        0.0
+    } else {
+        image_tip_weight(coord, src_len)
+    }
+}
+
+/// Read-only view of a predefined tip's alpha bytes, for bilinear sampling.
+struct TipMaskView<'a> {
+    data: &'a [u8],
+    width: usize,
+    height: usize,
+}
+
+impl TipMaskView<'_> {
+    /// Bilinear sample at source point (xr, yr), scaled by `weight` (the product of the two edge fades, above 0) and
+    /// rounded as `(sample * weight + 0.5) as u8`. Coordinates just below zero are read at zero.
+    #[inline(always)]
+    fn sample(&self, xr: f32, yr: f32, weight: f32) -> u8 {
+        let xr = xr.max(0.0);
+        let yr = yr.max(0.0);
+        let x0 = xr.floor() as usize;
+        let y0 = yr.floor() as usize;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let fx = xr - x0 as f32;
+        let fy = yr - y0 as f32;
+        let row0 = y0 * self.width;
+        let row1 = y1 * self.width;
+        let p00 = self.data[row0 + x0] as f32;
+        let p10 = self.data[row0 + x1] as f32;
+        let p01 = self.data[row1 + x0] as f32;
+        let p11 = self.data[row1 + x1] as f32;
+        let top = p00 + (p10 - p00) * fx;
+        let bottom = p01 + (p11 - p01) * fx;
+        let sample = top * (1.0 - fy) + bottom * fy;
+        (sample * weight + 0.5) as u8
     }
 }
 
@@ -436,6 +469,63 @@ mod tests {
         assert_eq!(tip.mask[1], 255);
         assert_eq!(tip.mask[2], 0);
         assert_eq!(tip.mask[3], 128);
+    }
+}
+
+#[cfg(test)]
+mod image_tip_edge_tests {
+    use super::*;
+
+    #[test]
+    fn weight_is_one_inside_and_zero_beyond_the_fade_band() {
+        let src = 20.0;
+        assert_eq!(image_tip_weight(0.0, src), 1.0, "the first source pixel centre edge keeps full weight");
+        assert_eq!(image_tip_weight(src - 1.0 - IMAGE_TIP_CUT_EPS, src), 1.0, "the interior ends at the fade band");
+        assert_eq!(image_tip_weight(-IMAGE_TIP_CUT_EPS, src), 0.0, "below the band is cut");
+        assert_eq!(image_tip_weight(src - 1.0, src), 0.0, "the last row or column is cut");
+        assert_eq!(image_tip_weight(-5.0, src), 0.0, "negative out of range");
+        assert_eq!(image_tip_weight(src + 3.0, src), 0.0, "past the far edge");
+    }
+
+    #[test]
+    fn weight_fades_linearly_inside_the_band() {
+        let src = 20.0;
+        let mid_high = src - 1.0 - IMAGE_TIP_CUT_EPS / 2.0;
+        assert!((image_tip_weight(mid_high, src) - 0.5).abs() < 1e-6);
+        let mid_low = -IMAGE_TIP_CUT_EPS / 2.0;
+        assert!((image_tip_weight(mid_low, src) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_one_pixel_side_has_no_inside_sample_at_any_coordinate() {
+        for src in [0.0_f32, 1.0] {
+            for coord in [-2.0_f32, -IMAGE_TIP_CUT_EPS, 0.0, 0.5, 1.0, 3.0] {
+                assert_eq!(image_tip_weight(coord, src), 0.0, "src {src} coord {coord}");
+                assert_eq!(edge_weight(coord, src), 0.0, "edge_weight src {src} coord {coord}");
+            }
+        }
+    }
+
+    #[test]
+    fn edge_weight_matches_image_tip_weight_over_the_whole_range() {
+        for src in [2.0_f32, 3.5, 40.0, 2048.0] {
+            let mut coord = -2.0_f32;
+            while coord < src + 1.0 {
+                assert_eq!(edge_weight(coord, src), image_tip_weight(coord, src), "src {src} coord {coord}");
+                coord += 0.0007;
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_ulp_change_at_the_edge_moves_the_weight_by_a_fraction_of_a_level() {
+        // The GPU and CPU may differ by one ulp of a coordinate. Near the edge the weight must barely move.
+        let src = 2048.0_f32;
+        for coord in [0.0_f32, src - 1.0 - 0.5] {
+            let next = f32::from_bits(coord.to_bits() + 1);
+            let change = (image_tip_weight(next, src) - image_tip_weight(coord, src)).abs();
+            assert!(change * 255.0 < 0.5, "coord {coord}: weight moved {change} for one ulp");
+        }
     }
 }
 

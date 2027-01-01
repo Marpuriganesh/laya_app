@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use sketch_core::brush::krita_gauss_mask::{GaussMaskCoefficients, KritaGaussMask};
 use sketch_core::brush::krita_mask::{AutoMaskShape, CircleMaskCoefficients, KritaCircleMask};
 use sketch_core::brush::texture::{mask_value_for_gray, TextureConfig};
-use sketch_core::brush::tip::BrushTipType;
+use sketch_core::brush::tip::{BrushTipType, PredefinedTipData};
 use sketch_core::brush::{BrushConfig, ColorBlendMode, DabRecord, FuzzyDab, PaintingMode, TextureBlendMode};
 
 /// Same floor as `MIN_MASK_DIAMETER_PX` in the core engine: a dab is never narrower than 1 px.
@@ -22,10 +22,13 @@ pub const FLAG_ANTIALIAS: u32 = 2;
 pub const FLAG_TEXTURE: u32 = 4;
 /// Bit set in `GpuDab::flags`: gauss (erf) falloff. Clear means the circle falloff.
 pub const FLAG_GAUSS: u32 = 8;
+/// Bit set in `GpuDab::flags`: image tip (`render_predefined_tip`). The mask is the stroke's uploaded tip texture.
+pub const FLAG_IMAGE: u32 = 16;
 
 /// One dab as the shader reads it. Every field is 4 bytes, so the layout matches the WGSL struct `Dab`
-/// (104 bytes, no padding). Keep the field order in sync with `shaders/dab.wgsl`.
-/// The circle fields are zero for a gauss dab and the gauss fields are zero for a circle dab.
+/// (116 bytes, no padding). Keep the field order in sync with `shaders/dab.wgsl`.
+/// The circle fields are zero for a gauss dab and the gauss fields are zero for a circle dab. The image fields are
+/// zero for an auto dab. An image dab reuses `sub_x`, `sub_y`, `cos_a`, `sin_a`, `size_x` and `size_y`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct GpuDab {
@@ -64,13 +67,17 @@ pub struct GpuDab {
     pub gauss_center: f32,
     pub gauss_alpha_factor: f32,
     pub gauss_distance_factor: f32,
+    /// Image tip source size in pixels (`FLAG_IMAGE`).
+    pub tip_w: u32,
+    pub tip_h: u32,
+    /// `1 / max(scale, 0.001)` with `scale = target / tip_w`, as `render_predefined_tip` computes it.
+    pub tip_inv_scale: f32,
 }
 
 /// Checks the brush settings this prototype paints. Anything else is an error, not a silent fallback.
 pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
-    match &config.tip_type {
-        BrushTipType::Auto { .. } => {}
-        BrushTipType::Predefined { .. } => return Err("image tips are not ported to the GPU prototype".into()),
+    if let BrushTipType::Predefined { tip_data, scale, .. } = &config.tip_type {
+        check_image_tip(config.diameter, tip_data, *scale)?;
     }
     if config.painting_mode != PaintingMode::Wash {
         return Err("only Wash painting is ported (Buildup is not)".into());
@@ -86,18 +93,49 @@ pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Converts one logged dab. Returns `None` only for a dab the core would never paint at all.
+/// Image tips: the CPU's `render_predefined_tip` needs a non-empty mask that matches its size, a positive scale and
+/// a finite diameter. Anything else is refused, never painted differently.
+fn check_image_tip(diameter: f32, tip: &PredefinedTipData, scale: f32) -> Result<(), String> {
+    if tip.width == 0 || tip.height == 0 {
+        return Err("image tip is empty".into());
+    }
+    if tip.mask.len() != tip.width as usize * tip.height as usize {
+        return Err(format!("image tip mask has {} bytes for {}x{}", tip.mask.len(), tip.width, tip.height));
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(format!("image tip scale {scale} is not a positive number"));
+    }
+    if !diameter.is_finite() {
+        return Err(format!("brush diameter {diameter} is not finite"));
+    }
+    Ok(())
+}
+
+/// Refuses an image tip that the device cannot hold in one texture. `max_dim` is the device's
+/// `max_texture_dimension_2d`. Auto tips are always fine.
+pub fn check_tip_fits(config: &BrushConfig, max_dim: u32) -> Result<(), String> {
+    match &config.tip_type {
+        BrushTipType::Auto { .. } => Ok(()),
+        BrushTipType::Predefined { tip_data, .. } => check_image_tip_size(tip_data, max_dim),
+    }
+}
+
+/// An image tip must fit one texture of the device: `max_dim` on each side. Larger tips run on CPU.
+pub fn check_image_tip_size(tip: &PredefinedTipData, max_dim: u32) -> Result<(), String> {
+    if tip.width > max_dim || tip.height > max_dim {
+        return Err(format!("image tip {}x{} is larger than the GPU texture limit of {max_dim} px; runs on CPU", tip.width, tip.height));
+    }
+    Ok(())
+}
+
+/// Converts one logged dab. `None` means the CPU paints nothing for it: an image dab with a non-finite angle, whose
+/// mask is all zero (NaN compares false and the sample casts to 0).
 ///
-/// The mask geometry repeats `render_auto_brush`: radius from the clamped diameter, box `ceil(2r) + 2`,
-/// and the rotation negated (`mask_angle_radians = -angle_radians`) before the Krita mask is built.
+/// The mask geometry repeats `render_auto_brush` (auto) or `render_predefined_tip` (image).
 pub fn gpu_dab_from_record(record: &DabRecord, config: &BrushConfig) -> Option<GpuDab> {
-    let radius = record.diameter.max(MIN_MASK_DIAMETER_PX) * 0.5;
-    let size = (radius * 2.0).ceil() as u32 + 2;
     let mut dab = GpuDab {
         blit_x: record.blit_x,
         blit_y: record.blit_y,
-        size_x: size,
-        size_y: size,
         sub_x: record.sub_x,
         sub_y: record.sub_y,
         dab_alpha: record.opacity,
@@ -106,20 +144,62 @@ pub fn gpu_dab_from_record(record: &DabRecord, config: &BrushConfig) -> Option<G
         tex_y: record.mask_y,
         ..GpuDab::zeroed()
     };
-    match config.auto_mask {
-        AutoMaskShape::Circle => {
-            let mask = KritaCircleMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias);
-            apply_circle_mask(&mut dab, &mask.coefficients());
-        }
-        AutoMaskShape::Gauss => {
-            let mask = KritaGaussMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias);
-            apply_gauss_mask(&mut dab, &mask.coefficients());
-        }
-    }
     if config.texture.is_some() {
         dab.flags |= FLAG_TEXTURE;
     }
+    match &config.tip_type {
+        BrushTipType::Auto { .. } => apply_auto_geometry(&mut dab, record, config),
+        BrushTipType::Predefined { tip_data, scale, .. } => apply_image_geometry(&mut dab, record, tip_data, *scale)?,
+    }
     Some(dab)
+}
+
+/// Auto tip: radius from the clamped diameter, box `ceil(2r) + 2`, and the rotation negated (`mask_angle_radians =
+/// -angle_radians`) before the Krita mask is built.
+fn apply_auto_geometry(dab: &mut GpuDab, record: &DabRecord, config: &BrushConfig) {
+    let radius = record.diameter.max(MIN_MASK_DIAMETER_PX) * 0.5;
+    let size = (radius * 2.0).ceil() as u32 + 2;
+    dab.size_x = size;
+    dab.size_y = size;
+    match config.auto_mask {
+        AutoMaskShape::Circle => {
+            let mask = KritaCircleMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias);
+            apply_circle_mask(dab, &mask.coefficients());
+        }
+        AutoMaskShape::Gauss => {
+            let mask = KritaGaussMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias);
+            apply_gauss_mask(dab, &mask.coefficients());
+        }
+    }
+}
+
+/// Image tip, repeating `render_predefined_tip`. `target = diameter * tip scale` is the width the CPU passes. The box
+/// is `ceil(target) + 2` wide and `ceil(src_h * scale) + 2` tall (`as usize` saturates, so a negative target gives 2).
+/// The box is axis-aligned and does not rotate: a rotated tip is sampled inside it, so its corners are cut, as on the
+/// CPU. The shader computes each sample from `tip_inv_scale`, `sub_x`, `sub_y` and the rotation, in the CPU's order.
+fn apply_image_geometry(dab: &mut GpuDab, record: &DabRecord, tip: &PredefinedTipData, tip_scale: f32) -> Option<()> {
+    if !record.angle_radians.is_finite() {
+        return None;
+    }
+    let target = record.diameter * tip_scale;
+    let src_h = tip.height as f32;
+    let scale = target / (tip.width as f32).max(1.0);
+    dab.size_x = (target.ceil() as usize + 2) as u32;
+    dab.size_y = ((src_h * scale).ceil() as usize + 2) as u32;
+    dab.tip_w = tip.width;
+    dab.tip_h = tip.height;
+    dab.tip_inv_scale = 1.0 / scale.max(0.001);
+    dab.supersample = 1;
+    // The CPU rotates by the negated angle. Below 1e-4 rad it takes the unrotated path, which is the same arithmetic
+    // as cos = 1, sin = 0, so the shader uses those values and one formula for both.
+    let mask_angle = -record.angle_radians;
+    if mask_angle.abs() < 0.0001 {
+        (dab.cos_a, dab.sin_a) = (1.0, 0.0);
+    } else {
+        (dab.cos_a, dab.sin_a) = ((-mask_angle).cos(), (-mask_angle).sin());
+    }
+    dab.flags |= FLAG_IMAGE;
+    Some(())
 }
 
 /// Copies the circle falloff constants and the shared flags into `dab`.
@@ -215,8 +295,8 @@ mod tests {
     }
 
     #[test]
-    fn gpu_dab_is_104_bytes_like_the_wgsl_struct() {
-        assert_eq!(std::mem::size_of::<GpuDab>(), 104, "keep in sync with `struct Dab` in shaders/dab.wgsl");
+    fn gpu_dab_is_116_bytes_like_the_wgsl_struct() {
+        assert_eq!(std::mem::size_of::<GpuDab>(), 116, "keep in sync with `struct Dab` in shaders/dab.wgsl");
     }
 
     #[test]
@@ -269,6 +349,7 @@ mod tests {
     #[test]
     fn check_supported_accepts_the_sk2_06_shape_and_rejects_the_rest() {
         assert!(check_supported(&wash_config()).is_ok());
+        assert!(check_supported(&image_config(2, 2, 1.0)).is_ok(), "image tips are ported");
         assert!(check_supported(&BrushConfig { auto_mask: AutoMaskShape::Gauss, ..wash_config() }).is_ok());
         let buildup = BrushConfig { painting_mode: PaintingMode::Buildup, ..BrushConfig::default() };
         assert!(check_supported(&buildup).is_err());
@@ -300,6 +381,79 @@ mod tests {
                 assert_eq!(mask[0] as i32, expected.max(0), "gray {gray}, strength {strength}");
             }
         }
+    }
+
+    /// A config whose tip is a `width` x `height` image of solid ink, at the given tip scale.
+    fn image_config(width: u32, height: u32, scale: f32) -> BrushConfig {
+        let tip = PredefinedTipData { width, height, mask: vec![255; (width * height) as usize], color_data: None };
+        let tip_type = BrushTipType::Predefined { tip_data: Arc::new(tip), scale, angle_radians: 0.0 };
+        BrushConfig { tip_type, ..wash_config() }
+    }
+
+    /// The dab box the CPU rasteriser returns for the same tip, diameter and angle. The GPU box must match it.
+    fn cpu_image_box(config: &BrushConfig, record: &DabRecord) -> (usize, usize) {
+        let BrushTipType::Predefined { tip_data, scale, .. } = &config.tip_type else { panic!("image config") };
+        let mut mask = Vec::new();
+        let angle = -record.angle_radians;
+        sketch_core::brush::tip::BrushTipRasterizer::new().render_predefined_tip(tip_data, record.diameter * scale, angle, record.sub_x, record.sub_y, &mut mask)
+    }
+
+    #[test]
+    fn image_box_matches_the_cpu_rasteriser_for_wide_tall_and_degenerate_sizes() {
+        for (w, h, scale) in [(40, 20, 1.0), (20, 40, 1.0), (1, 1, 1.0), (2, 1, 0.7), (3, 7, 0.5), (2048, 2048, 0.4)] {
+            let config = image_config(w, h, scale);
+            for diameter in [-5.0_f32, 0.0, 0.3, 1.0, 9.0, 31.5, 1000.0] {
+                for angle in [0.0_f32, 0.00001, 0.3, -2.0] {
+                    let record = DabRecord { diameter, angle_radians: angle, sub_x: 0.25, sub_y: 0.75, ..record(diameter) };
+                    let dab = gpu_dab_from_record(&record, &config).unwrap();
+                    assert_eq!((dab.size_x as usize, dab.size_y as usize), cpu_image_box(&config, &record), "{w}x{h} scale {scale} d {diameter} angle {angle}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn image_dab_sets_image_flags_and_clears_circle_fields() {
+        let config = image_config(40, 20, 1.0);
+        let axis = gpu_dab_from_record(&DabRecord { angle_radians: 0.00005, ..record(10.0) }, &config).unwrap();
+        assert_ne!(axis.flags & FLAG_IMAGE, 0);
+        assert_eq!((axis.cos_a, axis.sin_a), (1.0, 0.0), "|angle| < 1e-4 uses the unrotated arithmetic");
+        assert_eq!((axis.tip_w, axis.tip_h, axis.supersample), (40, 20, 1));
+        assert_eq!((axis.x_coef, axis.gauss_radius), (0.0, 0.0), "falloff fields stay zero for an image dab");
+        let rotated = gpu_dab_from_record(&DabRecord { angle_radians: 0.0002, ..record(10.0) }, &config).unwrap();
+        assert!((rotated.cos_a * rotated.cos_a + rotated.sin_a * rotated.sin_a - 1.0).abs() < 1e-6);
+        assert!(rotated.sin_a.abs() > 0.0, "|angle| >= 1e-4 rotates");
+    }
+
+    #[test]
+    fn image_dab_with_non_finite_angle_is_dropped_because_cpu_paints_zero() {
+        let config = image_config(8, 8, 1.0);
+        assert!(gpu_dab_from_record(&DabRecord { angle_radians: f32::NAN, ..record(10.0) }, &config).is_none());
+        assert!(gpu_dab_from_record(&DabRecord { angle_radians: f32::INFINITY, ..record(10.0) }, &config).is_none());
+    }
+
+    #[test]
+    fn image_tip_geometry_refusals_name_the_reason() {
+        let bad_mask = BrushTipType::Predefined { tip_data: Arc::new(PredefinedTipData { width: 4, height: 4, mask: vec![0; 15], color_data: None }), scale: 1.0, angle_radians: 0.0 };
+        let error = check_supported(&BrushConfig { tip_type: bad_mask, ..wash_config() }).unwrap_err();
+        assert!(error.contains("15 bytes"), "{error}");
+        let empty = BrushTipType::Predefined { tip_data: Arc::new(PredefinedTipData { width: 0, height: 3, mask: vec![], color_data: None }), scale: 1.0, angle_radians: 0.0 };
+        assert!(check_supported(&BrushConfig { tip_type: empty, ..wash_config() }).unwrap_err().contains("empty"));
+        for scale in [0.0_f32, -1.0, f32::NAN] {
+            assert!(check_supported(&image_config(4, 4, scale)).is_err(), "scale {scale}");
+        }
+        let nan_diameter = BrushConfig { diameter: f32::NAN, ..image_config(4, 4, 1.0) };
+        assert!(check_supported(&nan_diameter).is_err());
+    }
+
+    #[test]
+    fn image_tip_larger_than_the_device_texture_is_refused_and_the_limit_is_inclusive() {
+        let config = image_config(2048, 1, 1.0);
+        assert!(check_tip_fits(&config, 2048).is_ok(), "exactly the limit fits");
+        assert!(check_tip_fits(&config, 2047).unwrap_err().contains("runs on CPU"));
+        let tall = image_config(1, 4097, 1.0);
+        assert!(check_tip_fits(&tall, 4096).is_err(), "height counts too");
+        assert!(check_tip_fits(&wash_config(), 1).is_ok(), "auto tips have no texture");
     }
 
     #[test]

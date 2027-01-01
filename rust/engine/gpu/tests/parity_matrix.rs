@@ -2,8 +2,9 @@
 //! covering of the brush settings. Each row is one stroke. Both paths get the same dab log, so any difference
 //! is in the dab shaders, not in the dynamics.
 //!
-//! The harness is parameterised by `TipConfig`. Adding an image tip means a new variant plus its `apply`
-//! arm and one more `run_matrix` test; the rest (pairwise rows, strokes, comparison) is shared.
+//! The harness is parameterised by `TipConfig`: auto tips (falloff shapes) and image tips (`ImageTip`, synthetic
+//! masks plus the two bundled files decoded by the app's decode path). Each variant gets one `run_matrix` test;
+//! the rows, strokes and comparison are shared.
 //!
 //! Needs a wgpu adapter. Panics with the reason when there is none, so a missing GPU never counts as a pass.
 
@@ -13,7 +14,9 @@ use std::sync::Arc;
 use sketch_core::brush::dynamics::{SensorDynamicsMapping, SensorType};
 use sketch_core::brush::krita_mask::AutoMaskShape;
 use sketch_core::brush::texture::TextureConfig;
-use sketch_core::brush::tip::BrushTipType;
+use sketch_core::brush::preset_load::decode_tip_file;
+use sketch_core::brush::scatter::ScatterConfig;
+use sketch_core::brush::tip::{BrushTipType, PredefinedTipData};
 use sketch_core::brush::{PaintingMode, PatternData, TextureBlendMode};
 use sketch_core::{BrushConfig, CompositeStack, PixelBrushEngine, StrokeEvent};
 use sketch_gpu::{check_supported, gpu_dab_from_record, request_device, stroke_texture_offset, texture_mask_lut, GpuBrushRenderer, StrokeSettings, StrokeTexture};
@@ -24,10 +27,11 @@ const STROKE_SEED: u64 = 7;
 /// Seed for the pairwise row generator. Fixed, so the matrix is the same on every run.
 const PAIRWISE_SEED: u64 = 0x5eed_0001;
 
-/// Which falloff the tip uses. Image tips will add variants here.
+/// Which tip the row paints with: an auto tip with its falloff, or an image tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TipConfig {
     Auto(AutoMaskShape),
+    Image(ImageTip),
 }
 
 impl TipConfig {
@@ -35,21 +39,117 @@ impl TipConfig {
         match self {
             Self::Auto(AutoMaskShape::Circle) => "circle",
             Self::Auto(AutoMaskShape::Gauss) => "gauss",
+            Self::Image(kind) => kind.label(),
         }
     }
 
-    /// Sets the tip-specific fields of `config`. Everything else comes from the matrix row.
-    fn apply(self, config: &mut BrushConfig) {
+    /// Whether the CPU paints anything with this tip. A tip with a 1 px side never does (see `ImageTip::paints`).
+    fn paints(self) -> bool {
         match self {
-            Self::Auto(shape) => config.auto_mask = shape,
+            Self::Auto(_) => true,
+            Self::Image(kind) => kind.paints(),
         }
     }
+}
+
+/// Image tips the matrix paints. Synthetic ones cover the shapes and sizes; the last two are bundled files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageTip {
+    /// 40 x 20 soft ellipse: the width drives the size, the height is half of it.
+    Wide,
+    /// 20 x 40 soft ellipse.
+    Tall,
+    /// One pixel. The CPU samples no point (the edge cut leaves no sample), so it paints nothing.
+    OnePixel,
+    /// 2 x 1: a one-pixel row, which the CPU also never samples.
+    TwoByOne,
+    /// 2 x 2 with four different values, the smallest tip with a real bilinear sample.
+    TwoByTwo,
+    /// 12 x 12 hard-edged checker with 3 px cells: every bilinear cell edge is a full-contrast step.
+    Checker,
+    /// 24 x 24 smooth diagonal ramp.
+    Gradient,
+    /// 2048 x 2048 soft ellipse, the largest tip the matrix paints.
+    Large,
+    /// `resources/brushes/bokey_circle.gbr`, decoded by `decode_tip_file`.
+    BundledGbr,
+    /// `resources/brushes/chalk.png`, decoded by `decode_tip_file`.
+    BundledPng,
+}
+
+impl ImageTip {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Wide => "image-wide",
+            Self::Tall => "image-tall",
+            Self::OnePixel => "image-1x1",
+            Self::TwoByOne => "image-2x1",
+            Self::TwoByTwo => "image-2x2",
+            Self::Checker => "image-checker",
+            Self::Gradient => "image-gradient",
+            Self::Large => "image-2048",
+            Self::BundledGbr => "image-bokey-gbr",
+            Self::BundledPng => "image-chalk-png",
+        }
+    }
+
+    /// False for a tip with a 1 px side: the CPU's edge cut (`yr >= src - 1`) rejects every sample, so the dab is empty.
+    fn paints(self) -> bool {
+        !matches!(self, Self::OnePixel | Self::TwoByOne)
+    }
+
+    /// The decoded tip. Synthetic masks are built here; the bundled files go through the app's decode path.
+    fn data(self) -> PredefinedTipData {
+        match self {
+            Self::Wide => soft_ellipse(40, 20),
+            Self::Tall => soft_ellipse(20, 40),
+            Self::OnePixel => PredefinedTipData { width: 1, height: 1, mask: vec![200], color_data: None },
+            Self::TwoByOne => PredefinedTipData { width: 2, height: 1, mask: vec![255, 90], color_data: None },
+            Self::TwoByTwo => PredefinedTipData { width: 2, height: 2, mask: vec![0, 255, 128, 64], color_data: None },
+            Self::Checker => checker(12, 3),
+            Self::Gradient => gradient(24),
+            Self::Large => soft_ellipse(2048, 2048),
+            Self::BundledGbr => decode_tip_file("bokey_circle.gbr", BOKEY_GBR).expect("bokey_circle.gbr decodes"),
+            Self::BundledPng => decode_tip_file("chalk.png", CHALK_PNG).expect("chalk.png decodes"),
+        }
+    }
+}
+
+const BOKEY_GBR: &[u8] = include_bytes!("../../../../resources/brushes/bokey_circle.gbr");
+const CHALK_PNG: &[u8] = include_bytes!("../../../../resources/brushes/chalk.png");
+
+/// A `width` x `height` soft ellipse: 255 at the centre, falling to 0 at the edge.
+fn soft_ellipse(width: u32, height: u32) -> PredefinedTipData {
+    let mut mask = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let nx = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+            let ny = (y as f32 + 0.5) / height as f32 * 2.0 - 1.0;
+            let radius_sq = nx * nx + ny * ny;
+            mask.push(if radius_sq >= 1.0 { 0 } else { (255.0 * (1.0 - radius_sq)) as u8 });
+        }
+    }
+    PredefinedTipData { width, height, mask, color_data: None }
+}
+
+/// A `side` x `side` checker of `cell` px squares, 0 and 255, so every cell edge is a hard step.
+fn checker(side: u32, cell: u32) -> PredefinedTipData {
+    let mask = (0..side * side).map(|index| if ((index % side) / cell + (index / side) / cell) % 2 == 0 { 255 } else { 0 }).collect();
+    PredefinedTipData { width: side, height: side, mask, color_data: None }
+}
+
+/// A `side` x `side` diagonal ramp from 0 to 255.
+fn gradient(side: u32) -> PredefinedTipData {
+    let last = (2 * side - 2) as f32;
+    let mask = (0..side * side).map(|index| ((((index % side) + (index / side)) as f32 / last) * 255.0) as u8).collect();
+    PredefinedTipData { width: side, height: side, mask, color_data: None }
 }
 
 const DIAMETERS: [f32; 8] = [1.0, 2.0, 3.0, 8.0, 31.0, 100.0, 500.0, 1000.0];
 const SOFTNESSES: [f32; 3] = [0.0, 0.5, 1.0];
 const ASPECTS: [f32; 3] = [1.0, 0.3, 0.05];
-const ANGLES_DEG: [f32; 5] = [0.0, 17.0, 90.0, 200.0, 359.0];
+/// 0 and a tiny non-zero angle take the unrotated fast path; 0.0115 deg (0.0002 rad) is the smallest rotated one.
+const ANGLES_DEG: [f32; 7] = [0.0, 0.001, 0.0115, 17.0, 90.0, 200.0, 359.0];
 
 /// Where the stroke sits relative to the canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +186,7 @@ const PLACEMENTS: [Placement; 4] = [Placement::Centred, Placement::SubPixel, Pla
 const INPUTS: [Input; 6] = [Input::Normal, Input::ZeroDiameter, Input::NegativeDiameter, Input::NanSoftness, Input::ZeroAspect, Input::NanAngle];
 
 /// Number of levels per matrix dimension, in the order `Case::from_row` reads them.
-const LEVELS: [usize; 12] = [
+const LEVELS: [usize; 13] = [
     DIAMETERS.len(),
     SOFTNESSES.len(),
     ASPECTS.len(),
@@ -98,6 +198,7 @@ const LEVELS: [usize; 12] = [
     2, // colour
     2, // stroke
     2, // texture
+    2, // scatter
     INPUTS.len(),
 ];
 
@@ -115,6 +216,7 @@ struct Case {
     colour: bool,
     stroke: Stroke,
     texture: bool,
+    scatter: bool,
     input: Input,
 }
 
@@ -133,13 +235,14 @@ impl Case {
             colour: row[8] == 1,
             stroke: if row[9] == 1 { Stroke::Long } else { Stroke::Short },
             texture: row[10] == 1,
-            input: INPUTS[row[11]],
+            scatter: row[11] == 1,
+            input: INPUTS[row[12]],
         }
     }
 
     fn describe(&self, tip: TipConfig) -> String {
         format!(
-            "{} d={} soft={} aspect={} angle={} aa={} place={:?} dyn={} flow_op={} colour={} stroke={:?} texture={} input={:?}",
+            "{} d={} soft={} aspect={} angle={} aa={} place={:?} dyn={} flow_op={} colour={} stroke={:?} texture={} scatter={} input={:?}",
             tip.label(),
             self.diameter,
             self.softness,
@@ -152,6 +255,7 @@ impl Case {
             self.colour,
             self.stroke,
             self.texture,
+            self.scatter,
             self.input
         )
     }
@@ -171,8 +275,8 @@ impl Case {
     }
 
     /// Whether this row should put visible paint on the layer. Fully-outside and degenerate inputs may not.
-    fn expects_paint(&self) -> bool {
-        self.placement != Placement::FullyOutside && self.input == Input::Normal
+    fn expects_paint(&self, tip: TipConfig) -> bool {
+        self.placement != Placement::FullyOutside && self.input == Input::Normal && tip.paints()
     }
 }
 
@@ -182,6 +286,10 @@ fn config_for(tip: TipConfig, case: &Case) -> BrushConfig {
     let color = if case.colour { [200, 40, 120, 255] } else { [0, 0, 0, 255] };
     let aspect_ratio = if case.input == Input::ZeroAspect { 0.0 } else { case.aspect };
     let angle = if case.input == Input::NanAngle { f32::NAN } else { case.angle_deg.to_radians() };
+    let tip_type = match tip {
+        TipConfig::Auto(_) => BrushTipType::Auto { aspect_ratio, angle_radians: angle },
+        TipConfig::Image(kind) => BrushTipType::Predefined { tip_data: Arc::new(kind.data()), scale: 1.0, angle_radians: angle },
+    };
     let mut config = BrushConfig {
         diameter: case.effective_diameter(),
         spacing: 0.15,
@@ -192,14 +300,19 @@ fn config_for(tip: TipConfig, case: &Case) -> BrushConfig {
         flow,
         painting_mode: PaintingMode::Wash,
         texture: if case.texture { Some(subtract_texture()) } else { None },
-        tip_type: BrushTipType::Auto { aspect_ratio, angle_radians: angle },
+        tip_type,
         ..BrushConfig::default()
     };
-    tip.apply(&mut config);
+    if let TipConfig::Auto(shape) = tip {
+        config.auto_mask = shape;
+    }
     config.size_by_pressure = case.dynamics;
     config.opacity_by_pressure = case.dynamics;
     if case.dynamics {
         config.dynamics.set_mapping("angle", Some(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 0.5)));
+    }
+    if case.scatter {
+        config.scatter = ScatterConfig { enabled: true, strength: 0.8, ..ScatterConfig::default() };
     }
     config
 }
@@ -270,7 +383,11 @@ fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> (Vec<u8
     let lut = config.texture.as_ref().map(texture_mask_lut);
     let offset = config.texture.as_ref().map(|texture| stroke_texture_offset(texture, STROKE_SEED));
     let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, lut });
-    renderer.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture });
+    let image_tip = match &config.tip_type {
+        BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
+        BrushTipType::Auto { .. } => None,
+    };
+    renderer.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(STROKE_SEED);
     engine.enable_dab_log();
@@ -312,6 +429,10 @@ struct RowResult {
     painted: usize,
 }
 
+/// Worst channel difference over all pixels, and the number of CPU pixels with paint. Alpha is compared raw. Colour is
+/// compared raw where both sides have alpha of at least 2. Below that the stored colour is 8-bit noise (the CPU and the
+/// GPU keep different RGB when alpha rounds to 0 or 1), so it is compared premultiplied by alpha, which is what composites.
+/// A pixel with alpha 0 on both sides compares alpha only.
 fn compare_layers(cpu: &[u8], gpu: &[u8]) -> RowResult {
     let mut max_diff = 0u8;
     let mut painted = 0;
@@ -319,11 +440,22 @@ fn compare_layers(cpu: &[u8], gpu: &[u8]) -> RowResult {
         if a[3] != 0 {
             painted += 1;
         }
-        for channel in 0..4 {
-            max_diff = max_diff.max(a[channel].abs_diff(b[channel]));
+        max_diff = max_diff.max(a[3].abs_diff(b[3]));
+        if a[3] == 0 && b[3] == 0 {
+            continue;
+        }
+        let raw = a[3] >= 2 && b[3] >= 2;
+        for channel in 0..3 {
+            let (left, right) = if raw { (a[channel] as u32, b[channel] as u32) } else { (premul(a[channel], a[3]), premul(b[channel], b[3])) };
+            max_diff = max_diff.max(left.abs_diff(right).min(255) as u8);
         }
     }
     RowResult { max_diff, painted }
+}
+
+/// Colour times alpha, rounded, for the premultiplied comparison.
+fn premul(colour: u8, alpha: u8) -> u32 {
+    (colour as u32 * alpha as u32 + 127) / 255
 }
 
 /// Runs one row on both paths. Returns the result and the adapter name.
@@ -440,7 +572,7 @@ fn run_matrix(tip: TipConfig) {
         if result.max_diff > MAX_CHANNEL_DIFF {
             failures.push(format!("{label}: max diff {}/255 (bound {MAX_CHANNEL_DIFF})", result.max_diff));
         }
-        if case.expects_paint() && result.painted == 0 {
+        if case.expects_paint(tip) && result.painted == 0 {
             failures.push(format!("{label}: expected paint, CPU layer is empty"));
         }
     }
@@ -471,3 +603,54 @@ fn circle_matrix_matches_cpu() {
 fn gauss_matrix_matches_cpu() {
     run_matrix(TipConfig::Auto(AutoMaskShape::Gauss));
 }
+
+#[test]
+fn image_wide_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::Wide));
+}
+
+#[test]
+fn image_tall_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::Tall));
+}
+
+#[test]
+fn image_one_pixel_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::OnePixel));
+}
+
+#[test]
+fn image_two_by_one_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::TwoByOne));
+}
+
+#[test]
+fn image_two_by_two_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::TwoByTwo));
+}
+
+#[test]
+fn image_checker_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::Checker));
+}
+
+#[test]
+fn image_gradient_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::Gradient));
+}
+
+#[test]
+fn image_large_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::Large));
+}
+
+#[test]
+fn image_bundled_gbr_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::BundledGbr));
+}
+
+#[test]
+fn image_bundled_png_matrix_matches_cpu() {
+    run_matrix(TipConfig::Image(ImageTip::BundledPng));
+}
+

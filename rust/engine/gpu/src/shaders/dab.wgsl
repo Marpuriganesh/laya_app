@@ -1,5 +1,6 @@
 // Dab pass: one instanced quad per dab. Each fragment computes the core's auto circle mask
-// (KritaCircleMask::transparency_at, supersampled), applies the Subtract paper texture, and writes the
+// (KritaCircleMask::transparency_at, supersampled) or an image tip sample (render_predefined_tip, bilinear from the
+// stroke's tip texture), applies the Subtract paper texture, and writes the
 // wash coverage step. Blending into the coverage target does the accumulation:
 //   out = src * 1 + dst * (1 - src.a) with src = (step * cap, 0, 0, step)
 //   => coverage' = step * cap + (1 - step) * coverage, which is accumulate_coverage in wash.rs.
@@ -43,12 +44,16 @@ struct Dab {
     gauss_center: f32,
     gauss_alpha_factor: f32,
     gauss_distance_factor: f32,
+    tip_w: u32,
+    tip_h: u32,
+    tip_inv_scale: f32,
 };
 
 const FLAG_EMPTY: u32 = 1u;
 const FLAG_ANTIALIAS: u32 = 2u;
 const FLAG_TEXTURE: u32 = 4u;
 const FLAG_GAUSS: u32 = 8u;
+const FLAG_IMAGE: u32 = 16u;
 
 // Must match `ERF_TABLE_LIMIT` and `ERF_TABLE_INTERVALS` in core krita_gauss_mask.rs. The table has
 // ERF_TABLE_INTERVALS + 1 entries, erf sampled from -ERF_LIMIT to +ERF_LIMIT.
@@ -60,6 +65,8 @@ const ERF_INTERVALS: f32 = 4096.0;
 @group(0) @binding(2) var<storage, read> mask_lut: array<u32>;
 @group(0) @binding(3) var pattern: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> erf_table: array<f32>;
+// The stroke's image tip as R8Unorm, read with textureLoad. Unused (1x1 dummy) when the stroke has no image tip.
+@group(0) @binding(5) var image_tip: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -163,6 +170,9 @@ fn rotate_to_local(dab: Dab, dx: f32, dy: f32) -> vec2<f32> {
 // dab_mask_alpha: alpha (255 opaque) at mask index `local`, averaged over the supersample grid with
 // integer division, as supersampled_alpha does.
 fn dab_mask_alpha(dab: Dab, local: vec2<i32>) -> u32 {
+    if (dab.flags & FLAG_IMAGE) != 0u {
+        return image_alpha(dab, local);
+    }
     if (dab.flags & FLAG_EMPTY) != 0u {
         return 0u;
     }
@@ -194,6 +204,62 @@ fn subtract_cut(mask_value: u32, strength: f32) -> u32 {
     let steps = round(strength * 255.0) / 255.0;
     let value = f32(mask_value) / 255.0 + (1.0 - steps);
     return u32(clamp(round(value * 255.0), 0.0, 255.0));
+}
+
+// One tip byte. R8Unorm reads back as byte / 255, so scaling by 255 and rounding recovers the byte exactly.
+fn image_tip_byte(x: i32, y: i32) -> f32 {
+    return round(textureLoad(image_tip, vec2<i32>(x, y), 0).r * 255.0);
+}
+
+// Must equal `IMAGE_TIP_CUT_EPS` in core tip.rs.
+const IMAGE_TIP_CUT_EPS: f32 = 0.0009765625;
+
+// Same as core `image_tip_weight`: 1 inside, a linear fade to 0 across the EPS band at each edge, 0 for a 1 px side.
+fn image_tip_weight(coord: f32, src_len: f32) -> f32 {
+    if src_len <= 1.0 {
+        return 0.0;
+    }
+    let from_low_edge = (coord + IMAGE_TIP_CUT_EPS) * (1.0 / IMAGE_TIP_CUT_EPS);
+    let from_high_edge = (src_len - 1.0 - coord) * (1.0 / IMAGE_TIP_CUT_EPS);
+    return clamp(min(from_low_edge, from_high_edge), 0.0, 1.0);
+}
+
+// render_predefined_tip for one mask pixel, with the same closed-form expressions in the same order. The row origin is
+// the source point at x = 0 (rotated by cos/sin; an axis dab has cos = 1, sin = 0), and each pixel adds x * step.
+// The sample is bilinear on the source grid, rounded as floor(sample + 0.5), the CPU's `(sample + 0.5) as u8`.
+fn image_alpha(dab: Dab, local: vec2<i32>) -> u32 {
+    let src_w = f32(dab.tip_w);
+    let src_h = f32(dab.tip_h);
+    let inv = dab.tip_inv_scale;
+    let start_dx = 0.5 - dab.sub_x;
+    let dy = (f32(local.y) + 0.5) - dab.sub_y;
+    let row_xr = (start_dx * dab.cos_a - dy * dab.sin_a) * inv + src_w * 0.5;
+    let row_yr = (start_dx * dab.sin_a + dy * dab.cos_a) * inv + src_h * 0.5;
+    let x = f32(local.x);
+    let xr = row_xr + x * (dab.cos_a * inv);
+    let yr = row_yr + x * (dab.sin_a * inv);
+    let weight = image_tip_weight(xr, src_w) * image_tip_weight(yr, src_h);
+    if weight <= 0.0 {
+        return 0u;
+    }
+    let xk = max(xr, 0.0);
+    let yk = max(yr, 0.0);
+    let x0 = floor(xk);
+    let y0 = floor(yk);
+    let x0i = i32(x0);
+    let y0i = i32(y0);
+    let x1i = min(x0i + 1, i32(dab.tip_w) - 1);
+    let y1i = min(y0i + 1, i32(dab.tip_h) - 1);
+    let fx = xk - x0;
+    let fy = yk - y0;
+    let p00 = image_tip_byte(x0i, y0i);
+    let p10 = image_tip_byte(x1i, y0i);
+    let p01 = image_tip_byte(x0i, y1i);
+    let p11 = image_tip_byte(x1i, y1i);
+    let top = p00 + (p10 - p00) * fx;
+    let bottom = p01 + (p11 - p01) * fx;
+    let sample = top * (1.0 - fy) + bottom * fy;
+    return u32(clamp(floor(sample * weight + 0.5), 0.0, 255.0));
 }
 
 // Dab alpha after the Subtract texture: max(0, alpha - cut(pattern sample)).
