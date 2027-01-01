@@ -9,6 +9,7 @@ pub mod gpu_canvas;
 #[cfg(target_os = "macos")]
 pub mod gpu_stroke;
 pub mod brush_library;
+pub mod brush_library_delete;
 pub mod layer_thumbnails;
 pub mod initial_brush;
 pub mod brush_preview;
@@ -57,8 +58,12 @@ use studio_commands::{rust_studio_open, rust_studio_pattern_files, rust_studio_p
 use studio_preview::{rust_studio_stroke_preview, rust_studio_strip_preview};
 use studio_session::StudioState;
 use brush_library::{
-    rust_brush_library_remove_bundle, rust_brush_library_set_collapsed, rust_brush_library_set_favourite, rust_brush_library_set_stabilizer,
-    rust_brush_library_clear_stabilizer, rust_brush_library_state,
+    rust_brush_library_clear_stabilizer, rust_brush_library_create_folder, rust_brush_library_move_brush, rust_brush_library_new_brush,
+    rust_brush_library_rename_folder, rust_brush_library_set_collapsed, rust_brush_library_set_favourite, rust_brush_library_set_stabilizer,
+    rust_brush_library_state,
+};
+use brush_library_delete::{
+    rust_brush_library_delete_folder, rust_brush_library_deleted_list, rust_brush_library_restore_deleted,
 };
 use brush_preview::rust_brush_preview;
 
@@ -242,7 +247,13 @@ pub fn run() {
             rust_brush_library_set_stabilizer,
             rust_brush_library_clear_stabilizer,
             rust_brush_library_set_collapsed,
-            rust_brush_library_remove_bundle,
+            rust_brush_library_create_folder,
+            rust_brush_library_rename_folder,
+            rust_brush_library_move_brush,
+            rust_brush_library_new_brush,
+            rust_brush_library_delete_folder,
+            rust_brush_library_deleted_list,
+            rust_brush_library_restore_deleted,
             rust_brush_preview,
             layer_thumbnails::rust_layer_thumbnail,
             layer_thumbnails::rust_layer_thumbnail_revisions,

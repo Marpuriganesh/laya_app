@@ -1,18 +1,19 @@
 /**
- * Brush library header buttons: search toggle and import. Import opens the file picker for
- * .kpp, .bundle and .abr files and hands them to the same import path as before.
+ * Brush library header buttons: search toggle, new brush in the selected folder, and import. Import opens the file picker
+ * for .kpp, .bundle and .abr files and hands them to the same import path as before.
  */
 
 import { useRef, type ChangeEvent, type FC } from "react";
-import { Plus, Search } from "lucide-react";
+import { Download, Plus, Search } from "lucide-react";
 import { importBrushFiles } from "@/ui/stores/saved_brushes";
 
 export interface BrushLibraryHeaderActionsProps {
   isSearchOpen: boolean;
   onToggleSearch: () => void;
+  onNewBrush: () => void;
 }
 
-export const BrushLibraryHeaderActions: FC<BrushLibraryHeaderActionsProps> = ({ isSearchOpen, onToggleSearch }) => {
+export const BrushLibraryHeaderActions: FC<BrushLibraryHeaderActionsProps> = ({ isSearchOpen, onToggleSearch, onNewBrush }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileImport = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -23,6 +24,8 @@ export const BrushLibraryHeaderActions: FC<BrushLibraryHeaderActionsProps> = ({ 
       fileInputRef.current.value = "";
     }
   };
+
+  const iconButton = "rounded-md p-1 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900 dark:text-[#F2F2F3] dark:hover:bg-white/10 transition-colors cursor-pointer";
 
   return (
     <div className="flex items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
@@ -40,6 +43,9 @@ export const BrushLibraryHeaderActions: FC<BrushLibraryHeaderActionsProps> = ({ 
       >
         <Search className="w-4 h-4" />
       </button>
+      <button type="button" onClick={onNewBrush} aria-label="New brush in this folder" title="New brush in this folder" className={iconButton}>
+        <Plus className="w-4 h-4" />
+      </button>
       <input
         ref={fileInputRef}
         type="file"
@@ -53,9 +59,9 @@ export const BrushLibraryHeaderActions: FC<BrushLibraryHeaderActionsProps> = ({ 
         onClick={() => fileInputRef.current?.click()}
         aria-label="Import brushes"
         title="Import brushes (.kpp, .bundle, .abr)"
-        className="rounded-md p-1 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900 dark:text-[#F2F2F3] dark:hover:bg-white/10 transition-colors cursor-pointer"
+        className={iconButton}
       >
-        <Plus className="w-4 h-4" />
+        <Download className="w-4 h-4" />
       </button>
     </div>
   );

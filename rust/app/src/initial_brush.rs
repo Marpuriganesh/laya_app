@@ -9,7 +9,7 @@ use sketch_core::BrushConfig;
 use std::path::Path;
 
 /// Read at compile time, so the launch brush is the committed file itself.
-const STUDIO_PEN: &[u8] = include_bytes!("../../../resources/presets/studio_pen.kpp");
+pub(crate) const STUDIO_PEN: &[u8] = include_bytes!("../../../resources/presets/studio_pen.kpp");
 
 /// Turns `.kpp` bytes into an engine config on top of `base`. Errors when the bytes are not a
 /// readable brush or use an engine this app cannot paint with.

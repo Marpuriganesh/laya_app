@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 const EXTENSION: &str = ".kpp";
 const HISTORY_DIR: &str = ".history";
-const DELETED_DIR: &str = ".deleted";
+pub const DELETED_DIR: &str = ".deleted";
 
 #[derive(Debug)]
 pub enum PresetError {
@@ -138,6 +138,25 @@ pub fn save_new(
     document.apply(settings)?;
     let new_id = unused_id(dir, new_file_stem);
     write_atomic(&dir.join(&new_id), &document.to_bytes())?;
+    Ok(new_id)
+}
+
+/// Writes `document` as a new `<stem>.kpp` in `dir` and returns its id. An existing file is never replaced.
+pub fn create(dir: &Path, stem: &str, document: &KppDocument) -> Result<String, PresetError> {
+    validate_id(&format!("{stem}{EXTENSION}"))?;
+    fs::create_dir_all(dir)?;
+    let new_id = unused_id(dir, stem);
+    write_atomic(&dir.join(&new_id), &document.to_bytes())?;
+    Ok(new_id)
+}
+
+/// Moves preset `id` from `dir` into `target_dir` (created if missing) under an unused name. Returns the name used.
+/// Nothing is unlinked: the file keeps its bytes.
+pub fn move_to(dir: &Path, id: &str, target_dir: &Path) -> Result<String, PresetError> {
+    let path = preset_path(dir, id)?;
+    fs::create_dir_all(target_dir)?;
+    let new_id = unused_id(target_dir, stem_of(id));
+    fs::rename(path, target_dir.join(&new_id))?;
     Ok(new_id)
 }
 

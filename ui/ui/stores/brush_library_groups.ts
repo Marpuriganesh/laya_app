@@ -8,15 +8,26 @@
 import type { BrushPreset } from "@/types/brush";
 import type { BrushLibraryWire } from "@/ui/stores/brush_library";
 
-export type LibraryGroupKind = "favourites" | "basic" | "mine" | "imported" | "bundle";
+export type LibraryGroupKind = "favourites" | "basic" | "mine" | "imported" | "bundle" | "user";
 
 export interface LibraryGroup {
   /** Folder id. Built-in folders use `favourites`, `basic` or `mine`; stored folders use their own id. */
   id: string;
   name: string;
   kind: LibraryGroupKind;
+  /** The top-level user folder this subfolder sits in. Null for top-level folders. */
+  parentId: string | null;
   presets: BrushPreset[];
 }
+
+/** One row of the folder rail: a top-level folder (depth 0) or a subfolder (depth 1). */
+export interface RailRow {
+  group: LibraryGroup;
+  depth: 0 | 1;
+}
+
+/** The longest folder name, in characters. Matches the limit in Rust (`MAX_FOLDER_NAME_CHARS`). */
+export const MAX_FOLDER_NAME_CHARS = 40;
 
 export const FAVOURITES_GROUP_ID = "favourites";
 export const BASIC_GROUP_ID = "basic";
@@ -38,7 +49,36 @@ export function isGroupOpen(groupId: string, collapsed: readonly string[], isSea
   return isSearching || !collapsed.includes(groupId);
 }
 
-const emptyGroup = (id: string, name: string, kind: LibraryGroupKind): LibraryGroup => ({ id, name, kind, presets: [] });
+const emptyGroup = (id: string, name: string, kind: LibraryGroupKind): LibraryGroup => ({ id, name, kind, parentId: null, presets: [] });
+
+/**
+ * A folder name as the library stores it: trimmed, 1 to 40 characters, no slashes, backslashes or control characters.
+ * Mirrors `validate_folder_name` in rust/app/src/brush_library.rs.
+ */
+export function validateFolderName(name: string): { ok: true; name: string } | { ok: false; error: string } {
+  const trimmed = name.trim();
+  if (trimmed === "") return { ok: false, error: "Type a name" };
+  if ([...trimmed].length > MAX_FOLDER_NAME_CHARS) return { ok: false, error: `Use ${MAX_FOLDER_NAME_CHARS} characters or fewer` };
+  if (/[/\\\p{Cc}]/u.test(trimmed)) return { ok: false, error: "Slashes and control characters are not allowed" };
+  return { ok: true, name: trimmed };
+}
+
+/**
+ * The folder rail in order: each top-level folder, followed by its subfolders. Subfolders are listed only when
+ * their parent is not collapsed. Favourites has no subfolders.
+ */
+export function railRows(groups: readonly LibraryGroup[], collapsed: readonly string[]): RailRow[] {
+  const rows: RailRow[] = [];
+  for (const group of groups) {
+    if (group.parentId !== null) continue;
+    rows.push({ group, depth: 0 });
+    if (collapsed.includes(group.id)) continue;
+    for (const child of groups) {
+      if (child.parentId === group.id) rows.push({ group: child, depth: 1 });
+    }
+  }
+  return rows;
+}
 
 /**
  * The folders to show for the given presets and search text.
@@ -69,7 +109,7 @@ export function groupLibraryPresets(
     const folderId = library.membership[preset.presetId];
     const folder = folderId === undefined ? undefined : folderById.get(folderId);
     if (folder) {
-      addTo(folder.id, folder.name, folder.kind === "bundle" ? "bundle" : "imported", preset);
+      addTo(folder.id, folder.name, folder.kind === "bundle" ? "bundle" : folder.kind === "user" ? "user" : "imported", preset);
     } else if (shipped.has(preset.presetId)) {
       addTo(BASIC_GROUP_ID, "Basic", "basic", preset);
     } else {
@@ -83,8 +123,9 @@ export function groupLibraryPresets(
   ordered.push(groups.get(BASIC_GROUP_ID) ?? emptyGroup(BASIC_GROUP_ID, "Basic", "basic"));
   ordered.push(groups.get(MINE_GROUP_ID) ?? emptyGroup(MINE_GROUP_ID, "My Brushes", "mine"));
   for (const folder of library.folders) {
-    const kind: LibraryGroupKind = folder.kind === "bundle" ? "bundle" : "imported";
-    ordered.push(groups.get(folder.id) ?? emptyGroup(folder.id, folder.name, kind));
+    const kind: LibraryGroupKind = folder.kind === "bundle" ? "bundle" : folder.kind === "user" ? "user" : "imported";
+    const group = groups.get(folder.id) ?? emptyGroup(folder.id, folder.name, kind);
+    ordered.push({ ...group, parentId: folder.parent ?? null });
   }
 
   const isSearching = normalised !== "";

@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type FC } from "react";
 import { useStore } from "zustand";
 import { brushPreviewStore, requestBrushPreview } from "@/ui/stores/brush_preview_cache";
+import { fittedPreviewWidth } from "@/ui/components/brush_library/preview_fit";
 
 export interface BrushLibraryPreviewProps {
   presetId: string;
@@ -26,10 +27,21 @@ export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cs
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isOnScreen, setIsOnScreen] = useState(false);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const revision = useStore(brushPreviewStore, (state) => state.revision);
   const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-  const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
+  const fittedWidth = fittedPreviewWidth(cssWidth, availableWidth);
+  const pixelWidth = Math.max(1, Math.round(fittedWidth * dpr));
   const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
+
+  // Follow the space the row gives the preview, so a narrow popover shrinks the stroke instead of clipping it.
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setAvailableWidth(entry.contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   // Wait until the row is visible; the observer is dropped after the first hit.
   useEffect(() => {
@@ -62,9 +74,9 @@ export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cs
   }, [isOnScreen, presetId, pixelWidth, pixelHeight, revision]);
 
   return (
-    <div ref={containerRef} style={{ width: cssWidth, height: cssHeight }} className="overflow-hidden">
+    <div ref={containerRef} style={{ height: cssHeight }} className="w-full min-w-0 overflow-hidden">
       {/* Transparent background: no box. Ink is dark, so it is inverted to white on dark themes and on the accent row. */}
-      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className={`block ${previewInkClass(onAccent)}`} aria-hidden="true" />
+      <canvas ref={canvasRef} style={{ width: fittedWidth, height: cssHeight }} className={`block ${previewInkClass(onAccent)}`} aria-hidden="true" />
     </div>
   );
 };
