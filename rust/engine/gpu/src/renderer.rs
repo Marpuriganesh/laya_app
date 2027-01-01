@@ -32,6 +32,21 @@ const BUILDUP_CHUNK_BYTES: u64 = 16 << 20;
 pub const LARGE_SUBMISSION_DABS: usize = 2000;
 pub const LARGE_SUBMISSION_COPY_BYTES: u64 = 8 << 20;
 
+/// Diagnostics only: a one-line description of the last submission the renderer made. The device-lost handler in
+/// `present.rs` prints it, so a loss can be matched to the work in flight. Never read by drawing code.
+static LAST_SUBMISSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn set_last_submission(description: String) {
+    if let Ok(mut last) = LAST_SUBMISSION.lock() {
+        *last = description;
+    }
+}
+
+/// The description of the last flush submitted by any renderer, or an empty string before the first one.
+pub fn last_submission() -> String {
+    LAST_SUBMISSION.lock().map(|last| last.clone()).unwrap_or_default()
+}
+
 /// True when one submission carries enough dabs or copied bytes to be worth logging.
 pub fn is_large_submission(dabs: usize, copied_bytes: u64) -> bool {
     dabs > LARGE_SUBMISSION_DABS || copied_bytes > LARGE_SUBMISSION_COPY_BYTES
@@ -579,9 +594,11 @@ impl GpuBrushRenderer {
             self.tail_shown = Some(rect);
         }
         let copied: u64 = if self.buildup { all[..real_count].iter().map(dab_copy_bytes).sum::<u64>() + if tail_dirty.is_some() { self.tail.iter().map(dab_copy_bytes).sum::<u64>() } else { 0 } } else { 0 };
+        let description = format!("dabs {} (real {real_count}, tail {}), copied {copied} B, dirty {real_dirty:?}, tail dirty {tail_dirty:?}, buildup {}, dab buffer {} dabs, inflight {} B", all.len(), self.tail.len(), self.buildup, self.dab_capacity, self.buildup_inflight_bytes());
         if is_large_submission(all.len(), copied) {
-            eprintln!("[GPU submit] large: dabs {} (real {real_count}, tail {}), copied {copied} B, dirty {real_dirty:?}, tail dirty {tail_dirty:?}, buildup {}, dab buffer {} dabs, inflight {} B", all.len(), self.tail.len(), self.buildup, self.dab_capacity, self.buildup_inflight_bytes());
+            eprintln!("[GPU submit] large: {description}");
         }
+        set_last_submission(description);
         self.queue.submit([encoder.finish()]);
         if copied > 0 {
             self.track_inflight(copied);
