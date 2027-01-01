@@ -107,9 +107,6 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
     if layer.is_clipped {
         return Some("clipped layer".into());
     }
-    if layer.alpha_locked {
-        return Some("alpha lock".into());
-    }
     check_supported(&session.engine.config).err()
 }
 
@@ -173,7 +170,7 @@ fn update_tail(session: &BrushSession, paint: &mut GpuPaint, config: &BrushConfi
 }
 
 /// The renderer's settings for one stroke: opacity, colour, paper texture and the image tip (if any), all from `config`.
-fn stroke_settings_for(config: &BrushConfig, seed: u64) -> StrokeSettings<'_> {
+fn stroke_settings_for(config: &BrushConfig, seed: u64, alpha_locked: bool) -> StrokeSettings<'_> {
     let texture = config.texture.as_ref().map(|texture| StrokeTexture {
         pattern: texture.pattern.as_ref(),
         offset: stroke_texture_offset(texture, seed),
@@ -186,7 +183,7 @@ fn stroke_settings_for(config: &BrushConfig, seed: u64) -> StrokeSettings<'_> {
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    StrokeSettings { opacity: config.opacity, color: config.color, painting: config.painting_mode, erase: sketch_gpu::erases(config), blend_mode: config.blend_mode, texture, image_tip }
+    StrokeSettings { opacity: config.opacity, color: config.color, painting: config.painting_mode, erase: sketch_gpu::erases(config), alpha_locked, blend_mode: config.blend_mode, texture, image_tip }
 }
 
 /// Mutable access to a layer's pixels by id.
@@ -239,7 +236,8 @@ fn sync_layer(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), St
 pub fn begin(session: &mut BrushSession, paint: &mut GpuPaint, event: StrokeEvent, seed: u64) -> Result<Option<DirtyRect>, String> {
     let config = session.engine.config.clone();
     sync_layer(session, paint)?;
-    paint.renderer.begin_stroke(&stroke_settings_for(&config, seed))?;
+    let alpha_locked = session.stack.active_layer().is_some_and(|layer| layer.alpha_locked);
+    paint.renderer.begin_stroke(&stroke_settings_for(&config, seed, alpha_locked))?;
     session.engine.set_stroke_seed(seed);
     session.engine.set_geometry_only(true);
     session.engine.enable_dab_log();
@@ -1305,6 +1303,9 @@ mod tests {
         session.engine.config.blend_mode = ColorBlendMode::Normal;
         session.stack.background_visible = false;
         assert_eq!(refusal(&session), None, "any paper colour is composited on GPU");
+        session.stack.layers[0].alpha_locked = true;
+        assert_eq!(refusal(&session), None, "alpha lock is painted on GPU");
+        session.stack.layers[0].alpha_locked = false;
     }
 
     /// White paper, three layers: `bottom` (50%, half filled), `middle` (active, empty), `top` (70%, a translucent patch).
@@ -1646,6 +1647,60 @@ mod tests {
             let expected = expected_display_with_tail(&cpu, SIDE);
             let diff = max_diff(&gpu_display(&mut paint), &expected);
             assert!(diff <= MAX_DIFF, "{painting:?}: mid-stroke Multiply display with the tail differs by {diff}/255");
+        }
+    }
+
+    /// Semi-transparent paint on the left half of the active layer, then Alpha Lock on it. The right half stays transparent,
+    /// so both the locked paint and the transparent skip are tested.
+    fn alpha_locked_over_paint(session: &mut BrushSession) {
+        fill_layer(session, "middle", [0, 0, SIDE / 2, SIDE], [40, 90, 200, 120]);
+        assert!(session.stack.set_layer_alpha_lock("middle", true));
+    }
+
+    /// Alpha Lock on the active layer: wash and buildup, Normal, a colour blend mode and erase, over existing paint.
+    #[test]
+    fn alpha_lock_over_existing_paint_matches_the_cpu_in_wash_and_buildup() {
+        use sketch_core::brush::PaintingMode::{Buildup, Wash};
+        let events = stroke(0.0);
+        for (painting, mode, erase) in [(Wash, ColorBlendMode::Normal, false), (Buildup, ColorBlendMode::Normal, false), (Buildup, ColorBlendMode::Multiply, false), (Wash, ColorBlendMode::Multiply, false), (Wash, ColorBlendMode::Normal, true), (Buildup, ColorBlendMode::Normal, true)] {
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let config = in_mode(BrushConfig { blend_mode: mode, ..sk2_06(100.0) }, painting, erase);
+            let mut cpu = layered_session(config.clone());
+            let mut gpu = layered_session(config);
+            alpha_locked_over_paint(&mut cpu);
+            alpha_locked_over_paint(&mut gpu);
+            cpu_stroke(&mut cpu, &events);
+            gpu_stroke_run(&mut gpu, &mut paint, &events);
+            let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+            let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+            assert!(layer_diff <= MAX_DIFF, "{painting:?} {mode:?} erase={erase} alpha lock: layer differs by {layer_diff}/255");
+            let display_diff = max_diff(&display, cpu.stack.get_display_pixels());
+            assert!(display_diff <= MAX_DIFF, "{painting:?} {mode:?} erase={erase} alpha lock: display differs by {display_diff}/255");
+        }
+    }
+
+    /// Alpha Lock with Moving Average on, mid-stroke: the release tail is painted with the lock too.
+    #[test]
+    fn alpha_lock_mid_stroke_tail_matches_the_cpu_in_wash_and_buildup() {
+        use sketch_core::brush::PaintingMode::{Buildup, Wash};
+        let events = slow_stroke(SIDE);
+        for painting in [Wash, Buildup] {
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let config = with_moving_average(in_mode(sk2_06(100.0), painting, false));
+            let mut cpu = layered_session(config.clone());
+            let mut gpu = layered_session(config);
+            alpha_locked_over_paint(&mut cpu);
+            alpha_locked_over_paint(&mut gpu);
+            cpu_begin(&mut cpu, events[0]);
+            for event in &events[1..60] {
+                let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            }
+            begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+            for event in &events[1..60] {
+                super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            }
+            let mid = max_diff(&composed_display(&mut gpu, &mut paint), &expected_display_with_tail(&cpu, SIDE));
+            assert!(mid <= MAX_DIFF, "{painting:?} alpha lock: mid-stroke display with the tail differs by {mid}/255");
         }
     }
 

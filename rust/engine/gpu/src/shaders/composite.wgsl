@@ -9,6 +9,7 @@ struct Composite {
     color: vec4<f32>,
     paper: vec4<f32>,
     // x = 1 when the stroke erases (wash erase, destination-out), else 0. y = ColorBlendMode discriminant, used when not erasing.
+    // z = 1 when the active layer has Alpha Lock.
     flags: vec4<u32>,
 };
 
@@ -88,12 +89,24 @@ fn paper_over(layer: vec4<f32>, paper: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(vec3<f32>(out_rgb) / 255.0, 1.0);
 }
 
+// Wash, Alpha Lock (core `wash_pixel`): the painted RGB with the pre-stroke alpha. A transparent pre-stroke pixel stays.
+fn alpha_locked_over(before: vec4<f32>, painted: vec4<f32>) -> vec4<f32> {
+    if before.a == 0.0 {
+        return before;
+    }
+    return vec4<f32>(painted.rgb, before.a);
+}
+
 // The layer pixel at `position`, rounded to u8 as the CPU stores it. Shared by both entry points so they agree exactly.
 fn layer_at(position: vec4<f32>) -> vec4<f32> {
     let pixel = vec2<i32>(floor(position.xy));
     let before = textureLoad(original, pixel, 0);
     let amount = textureLoad(coverage, pixel, 0).r;
-    return round(wash_over(before, composite.color, amount) * 255.0) / 255.0;
+    var painted = wash_over(before, composite.color, amount);
+    if composite.flags.z != 0u {
+        painted = alpha_locked_over(before, painted);
+    }
+    return round(painted * 255.0) / 255.0;
 }
 
 @fragment

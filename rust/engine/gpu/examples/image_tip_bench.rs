@@ -80,7 +80,7 @@ fn bench_gpu(config: &BrushConfig, events: &[StrokeEvent]) -> GpuTimes {
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    renderer.begin_stroke(&StrokeSettings { painting: sketch_core::brush::PaintingMode::Wash, erase: false, blend_mode: sketch_core::brush::ColorBlendMode::Normal, opacity: config.opacity, color: config.color, texture: None, image_tip }).expect("begin stroke");
+    renderer.begin_stroke(&StrokeSettings { alpha_locked: false, painting: sketch_core::brush::PaintingMode::Wash, erase: false, blend_mode: sketch_core::brush::ColorBlendMode::Normal, opacity: config.opacity, color: config.color, texture: None, image_tip }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(7);
     engine.enable_dab_log();

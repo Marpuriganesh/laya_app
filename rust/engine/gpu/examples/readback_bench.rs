@@ -75,7 +75,7 @@ fn bench_gpu(config: &BrushConfig, events: &[StrokeEvent], per_unit: usize) -> V
     let lut = config.texture.as_ref().map(texture_mask_lut);
     let offset = config.texture.as_ref().map(|texture| stroke_texture_offset(texture, 7));
     let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, mode: texture.mode, soft: texture.use_soft_texturing, lut });
-    renderer.begin_stroke(&StrokeSettings { painting: sketch_core::brush::PaintingMode::Wash, erase: false, blend_mode: sketch_core::brush::ColorBlendMode::Normal, opacity: config.opacity, color: config.color, texture, image_tip: None }).expect("begin stroke");
+    renderer.begin_stroke(&StrokeSettings { alpha_locked: false, painting: sketch_core::brush::PaintingMode::Wash, erase: false, blend_mode: sketch_core::brush::ColorBlendMode::Normal, opacity: config.opacity, color: config.color, texture, image_tip: None }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(7);
     engine.enable_dab_log();

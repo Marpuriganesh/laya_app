@@ -454,7 +454,7 @@ fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32, base: Opti
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    renderer.begin_stroke(&StrokeSettings { painting: config.painting_mode, erase: sketch_gpu::erases(config), blend_mode: config.blend_mode, opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
+    renderer.begin_stroke(&StrokeSettings { alpha_locked: false, painting: config.painting_mode, erase: sketch_gpu::erases(config), blend_mode: config.blend_mode, opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(STROKE_SEED);
     engine.enable_dab_log();

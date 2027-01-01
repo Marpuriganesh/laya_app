@@ -31,7 +31,7 @@ fn dab_copy_bytes(dab: &GpuDab) -> u64 {
     dab.size_x as u64 * dab.size_y as u64 * 4
 }
 
-/// Uniform for the dab pass. Scalars only, 64 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
+/// Uniform for the dab pass. Scalars only, 68 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
@@ -53,6 +53,8 @@ struct FrameUniform {
     erase: u32,
     /// `ColorBlendMode` discriminant for the colour over the layer (buildup and wash). Read only when not erasing.
     blend: u32,
+    /// 1 when the active layer has Alpha Lock. Read by `fs_buildup`.
+    alpha_lock: u32,
 }
 
 /// Uniform for the composite pass, matching `struct Composite` in `shaders/composite.wgsl`.
@@ -85,6 +87,8 @@ pub struct StrokeSettings<'a> {
     pub painting: PaintingMode,
     /// Erase (destination-out) instead of the colour over the layer.
     pub erase: bool,
+    /// Alpha Lock on the active layer: the colour changes RGB only, and transparent pixels stay as they are.
+    pub alpha_locked: bool,
     /// Colour blend mode for the colour over the layer, as `composite_pixel` applies it. Ignored when `erase` is set.
     pub blend_mode: ColorBlendMode,
     /// Paper texture, if the brush has one. `lut` comes from `dab::texture_mask_lut`.
@@ -326,7 +330,7 @@ impl GpuBrushRenderer {
             composite_bind: groups.composite,
             layer_display_bind: groups.layer_display,
             tail_display_bind: groups.tail_display,
-            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0, color_r: 0, color_g: 0, color_b: 0, color_a: 0, erase: 0, blend: 0 },
+            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0, color_r: 0, color_g: 0, color_b: 0, color_a: 0, erase: 0, blend: 0, alpha_lock: 0 },
         };
         // Paper is opaque white from the start, so a layer upload before any stroke composites over white, as the CPU does.
         let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4], flags: [0; 4] };
@@ -363,7 +367,7 @@ impl GpuBrushRenderer {
         self.queue.submit([encoder.finish()]);
         let color = settings.color.map(|channel| channel as f32 / 255.0);
         let blend = settings.blend_mode as u32;
-        let composite = CompositeUniform { color, paper: [1.0; 4], flags: [settings.erase as u32, blend, 0, 0] };
+        let composite = CompositeUniform { color, paper: [1.0; 4], flags: [settings.erase as u32, blend, settings.alpha_locked as u32, 0] };
         self.queue.write_buffer(&self.composite_buffer, 0, bytemuck::bytes_of(&composite));
         self.frame.color_r = settings.color[0] as u32;
         self.frame.color_g = settings.color[1] as u32;
@@ -371,6 +375,7 @@ impl GpuBrushRenderer {
         self.frame.color_a = settings.color[3] as u32;
         self.frame.erase = settings.erase as u32;
         self.frame.blend = blend;
+        self.frame.alpha_lock = settings.alpha_locked as u32;
         self.frame.cap = settings.opacity.clamp(0.0, 1.0);
         self.frame.pattern_w = 1;
         self.frame.pattern_h = 1;

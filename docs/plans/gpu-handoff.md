@@ -44,7 +44,8 @@ State (as of this commit):
 - Parity: 22 modes x wash/buildup x circle, gauss, Wide image tip over existing coloured paint. Worst 1/255 wash, 3/255 buildup
   (bound 4/255). Also a Multiply erase row, and app-path two-stroke rows and a mid-stroke Multiply release tail.
 - Mutation check: dropping the blend in the composite uniform fails the wash matrix.
-- Parked, cannot match yet: alpha lock (refused, no GPU path) and layer-level blend modes (refused until Layers).
+- Alpha lock on the active layer: done in wash (layer pixel keeps its alpha, transparent stays) and buildup (RGB only, Normal mixes as the CPU's locked mix), tail included. Parity: wash and buildup, Normal, Multiply, erase, over half-transparent paint; mid-stroke tail. Mutation (flag dropped) fails.
+- Parked, cannot match yet: layer-level blend modes (refused until Layers).
 - The preset sweep was not re-run after this change, so its refused counts are stale.
 
 ## Layers on GPU (in progress)
@@ -55,7 +56,7 @@ State (as of this commit):
   edits between strokes.
 - Clipped layers below the active one: done. Below layers fold in runs (a base layer and the clipped layers above it, one call per run), so the clip base stays inside the run. Test vs CPU mid-stroke and at end.
 - Not done: above layers are one texture each (spec allows one texture for Normal, unclipped layers); empty-layer skip;
-  bind groups still created per pass; alpha lock (out of scope).
+  bind groups still created per pass.
 
 ## Next, in order
 1. Layers (finish: clipped below the active layer, above-layer texture merge).

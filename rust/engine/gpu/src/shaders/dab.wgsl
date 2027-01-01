@@ -17,7 +17,7 @@ struct Frame {
     // TextureBlendMode discriminant (0 Multiply .. 8 Parallel) and UseSoftTexturing, for the paper texture.
     texture_mode: u32,
     texture_soft: u32,
-    // Buildup only: the stroke colour as bytes, and 1 when the stroke erases. The size stays at 64 bytes.
+    // Buildup only: the stroke colour as bytes, and 1 when the stroke erases.
     color_r: u32,
     color_g: u32,
     color_b: u32,
@@ -25,6 +25,8 @@ struct Frame {
     erase: u32,
     // ColorBlendMode discriminant for the colour over the layer. Read only when the stroke does not erase.
     blend: u32,
+    // 1 when the active layer has Alpha Lock: buildup keeps each pixel's alpha and never paints a transparent one.
+    alpha_lock: u32,
 };
 
 // Field order and types must match `GpuDab` in src/dab.rs (116 bytes).
@@ -423,6 +425,36 @@ fn buildup_blend(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32> 
     return bm_composite_pixel(dst, src, flow_alpha_scale, frame.blend) / 255.0;
 }
 
+// Buildup, Alpha Lock (core `dab_pixel_out`): the dab's strength `sa` (integer, as the CPU computes it), from the alpha
+// byte and the flow. Erase takes the flow alone; colour modes and Normal also take the colour's alpha.
+fn buildup_strength(alpha: u32, flow_opacity: f32) -> u32 {
+    let flow_alpha_scale = select(f32(frame.color_a) / 255.0, 1.0, frame.erase != 0u) * flow_opacity;
+    let flow_scale_256 = u32(floor(clamp(flow_alpha_scale * 256.0, 0.0, 256.0) + 0.5));
+    return min((alpha * flow_scale_256) >> 8u, 255u);
+}
+
+// Buildup, Alpha Lock: the colour moves RGB and the destination alpha stays. Normal uses the CPU's locked mix
+// `(colour * sa + dst * (255 - sa) + 127) / 255`; erase and colour modes take the unlocked result's RGB. A transparent
+// destination or a zero strength keeps the pixel, as the CPU returns no change there.
+fn buildup_locked(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32> {
+    let sa = buildup_strength(alpha, flow_opacity);
+    let dst = vec4<u32>(unit_to_byte(before.r), unit_to_byte(before.g), unit_to_byte(before.b), unit_to_byte(before.a));
+    if dst.a == 0u || sa == 0u {
+        return before;
+    }
+    var rgb: vec3<f32>;
+    if frame.erase == 0u && frame.blend == 0u {
+        let color = vec3<u32>(frame.color_r, frame.color_g, frame.color_b);
+        let mixed = (color * vec3<u32>(sa) + dst.rgb * vec3<u32>(255u - sa) + vec3<u32>(127u)) / vec3<u32>(255u);
+        rgb = vec3<f32>(min(mixed, vec3<u32>(255u))) / 255.0;
+    } else if frame.erase != 0u {
+        rgb = buildup_erase(before, alpha, flow_opacity).rgb;
+    } else {
+        rgb = buildup_blend(before, alpha, flow_opacity).rgb;
+    }
+    return vec4<f32>(rgb, before.a);
+}
+
 // Buildup fragment: the dab composited onto `before_dab` (this pixel's value after the earlier dabs). Erase, a colour
 // blend mode, or Normal, by the stroke. A zero alpha keeps the pixel, as the CPU skips it.
 @fragment
@@ -437,6 +469,9 @@ fn fs_buildup(input: VsOut) -> @location(0) vec4<f32> {
     let before = textureLoad(before_dab, pixel, 0);
     if alpha == 0u {
         return before;
+    }
+    if frame.alpha_lock != 0u {
+        return buildup_locked(before, alpha, dab.dab_alpha);
     }
     if frame.erase != 0u {
         return buildup_erase(before, alpha, dab.dab_alpha);
