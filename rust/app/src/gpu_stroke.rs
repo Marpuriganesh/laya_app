@@ -179,7 +179,7 @@ fn stroke_settings_for(config: &BrushConfig, seed: u64) -> StrokeSettings<'_> {
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    StrokeSettings { opacity: config.opacity, color: config.color, painting: config.painting_mode, erase: sketch_gpu::erases(config), texture, image_tip }
+    StrokeSettings { opacity: config.opacity, color: config.color, painting: config.painting_mode, erase: sketch_gpu::erases(config), blend_mode: config.blend_mode, texture, image_tip }
 }
 
 /// Mutable access to a layer's pixels by id.
@@ -1109,7 +1109,7 @@ mod tests {
         assert_eq!(refusal(&session), None, "erase is painted on GPU");
         session.engine.config.is_erase = false;
         session.engine.config.blend_mode = ColorBlendMode::Multiply;
-        assert!(refusal(&session).unwrap().contains("blend mode"), "a blend mode other than Normal runs on CPU");
+        assert_eq!(refusal(&session), None, "colour blend modes are painted on GPU");
         session.engine.config.blend_mode = ColorBlendMode::Normal;
         session.stack.background_visible = false;
         assert!(refusal(&session).unwrap().contains("background"), "no white paper");
@@ -1173,6 +1173,57 @@ mod tests {
             let expected = expected_display_with_tail(&cpu, SIDE);
             let diff = max_diff(&gpu_display(&mut paint), &expected);
             assert!(diff <= MAX_DIFF, "{label}: buildup mid-stroke display with the tail differs by {diff}/255");
+        }
+    }
+
+    /// A colour blend mode over existing paint, in wash and buildup, on the app path: layer and display after the end.
+    #[test]
+    fn blend_modes_over_existing_paint_match_the_cpu_in_wash_and_buildup() {
+        use sketch_core::brush::PaintingMode::{Buildup, Wash};
+        for painting in [Wash, Buildup] {
+            for mode in [ColorBlendMode::Multiply, ColorBlendMode::Difference, ColorBlendMode::Behind] {
+                let Some((mut paint, _presenter)) = gpu_paint() else { return };
+                let (painted, blended) = (stroke(-60.0), stroke(40.0));
+                let normal = in_mode(sk2_06(100.0), Buildup, false);
+                let blending = BrushConfig { blend_mode: mode, ..in_mode(sk2_06(100.0), painting, false) };
+                let mut cpu = session_with(normal.clone());
+                cpu_stroke(&mut cpu, &painted);
+                cpu.engine.config = blending.clone();
+                cpu_stroke(&mut cpu, &blended);
+                let mut gpu = session_with(normal);
+                gpu_stroke_run(&mut gpu, &mut paint, &painted);
+                gpu.engine.config = blending;
+                gpu_stroke_run(&mut gpu, &mut paint, &blended);
+                let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+                let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+                assert!(layer_diff <= MAX_DIFF, "{mode:?} {painting:?}: layer differs by {layer_diff}/255");
+                let display_diff = max_diff(&display, cpu.stack.get_display_pixels());
+                assert!(display_diff <= MAX_DIFF, "{mode:?} {painting:?}: display differs by {display_diff}/255");
+            }
+        }
+    }
+
+    /// A colour blend mode mid-stroke with Moving Average on: the display shows the release tail, as the CPU tail preview does.
+    #[test]
+    fn blend_mode_mid_stroke_tail_matches_the_cpu_tail_preview() {
+        use sketch_core::brush::PaintingMode::{Buildup, Wash};
+        for painting in [Wash, Buildup] {
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let events = slow_stroke(SIDE);
+            let config = BrushConfig { blend_mode: ColorBlendMode::Multiply, ..in_mode(with_moving_average(preset(SK2_06, 100.0)), painting, false) };
+            let mut cpu = session_with(config.clone());
+            let mut gpu = session_with(config);
+            cpu_begin(&mut cpu, events[0]);
+            for event in &events[1..60] {
+                let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            }
+            begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+            for event in &events[1..60] {
+                super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            }
+            let expected = expected_display_with_tail(&cpu, SIDE);
+            let diff = max_diff(&gpu_display(&mut paint), &expected);
+            assert!(diff <= MAX_DIFF, "{painting:?}: mid-stroke Multiply display with the tail differs by {diff}/255");
         }
     }
 

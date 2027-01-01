@@ -38,9 +38,17 @@ State (as of this commit):
 - Memory: the parity binary peaked at 14.6 GB, cause = unbounded in-flight copies of dab boxes (no wait between
   events in the harness). Fixed in the harness (wait per event) and in the app (cap). Full parity run now 1.3 GB.
 
+## Colour blend modes: on GPU (wash and buildup)
+- All 22 `ColorBlendMode`s except Erase (the erase path) run on GPU in wash and buildup, with the erase flag taking precedence.
+  Shader: `blend_modes.wgsl` is concatenated in front of `composite.wgsl` (wash) and `dab.wgsl` (buildup).
+- Parity: 22 modes x wash/buildup x circle, gauss, Wide image tip over existing coloured paint. Worst 1/255 wash, 3/255 buildup
+  (bound 4/255). Also a Multiply erase row, and app-path two-stroke rows and a mid-stroke Multiply release tail.
+- Mutation check: dropping the blend in the composite uniform fails the wash matrix.
+- Parked, cannot match yet: alpha lock (refused, no GPU path) and layer-level blend modes (refused until Layers).
+- The preset sweep was not re-run after this change, so its refused counts are stale.
+
 ## Next, in order
-1. Blend modes.
-2. Layers.
+1. Layers.
 3. Delete CPU painting.
 4. Undo (tiles).
 5. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).

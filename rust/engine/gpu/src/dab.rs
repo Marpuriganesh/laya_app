@@ -79,10 +79,7 @@ pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
     if let BrushTipType::Predefined { tip_data, scale, .. } = &config.tip_type {
         check_image_tip(config.diameter, tip_data, *scale)?;
     }
-    // Wash and Buildup are both ported. Erase is ported in either mode. Other blend modes still run on CPU.
-    if !erases(config) && config.blend_mode != ColorBlendMode::Normal {
-        return Err(format!("blend mode {:?} is not ported (only Normal and erase are)", config.blend_mode));
-    }
+    // Wash and Buildup are both ported in every colour blend mode, and erase in either mode.
     if let Some(texture) = &config.texture {
         check_texture(texture)?;
     }
@@ -376,8 +373,10 @@ mod tests {
         assert!(check_supported(&erase).is_ok(), "erase is ported, wash and buildup");
         let erase_buildup = BrushConfig { is_erase: true, ..buildup_config() };
         assert!(check_supported(&erase_buildup).is_ok());
-        let multiply = BrushConfig { blend_mode: ColorBlendMode::Multiply, ..wash_config() };
-        assert!(check_supported(&multiply).unwrap_err().contains("Multiply"), "other blend modes name themselves");
+        for mode in [ColorBlendMode::Multiply, ColorBlendMode::Behind, ColorBlendMode::Parallel] {
+            assert!(check_supported(&BrushConfig { blend_mode: mode, ..wash_config() }).is_ok(), "{mode:?} wash is ported");
+            assert!(check_supported(&BrushConfig { blend_mode: mode, ..buildup_config() }).is_ok(), "{mode:?} buildup is ported");
+        }
         let erase_any_blend = BrushConfig { is_erase: true, blend_mode: ColorBlendMode::Multiply, ..wash_config() };
         assert!(check_supported(&erase_any_blend).is_ok(), "the CPU ignores blend_mode for erase");
         let erase_preset = BrushConfig { blend_mode: ColorBlendMode::Erase, ..wash_config() };

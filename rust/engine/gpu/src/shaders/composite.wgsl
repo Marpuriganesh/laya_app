@@ -1,5 +1,6 @@
 // Composite pass over the dirty rectangle (scissored). Two outputs:
-//  layer:   wash_pixel(original, color, coverage), the layer after this stroke (composite_pixel, Normal).
+//  layer:   wash_pixel(original, color, coverage), the layer after this stroke (composite_pixel, with the stroke's mode).
+//           blend_modes.wgsl is concatenated in front of this file.
 //  display: that layer over opaque paper, using the integer path of composite_pixel_stack.
 //  fs_display: the display output alone, so a transient layer can be shown without changing the layer.
 //  fs_layer_display: buildup, the layer is already final, so only the display is written.
@@ -7,8 +8,8 @@
 struct Composite {
     color: vec4<f32>,
     paper: vec4<f32>,
-    // x = 1 when the stroke erases (wash erase, destination-out), else 0.
-    erase: vec4<u32>,
+    // x = 1 when the stroke erases (wash erase, destination-out), else 0. y = ColorBlendMode discriminant, used when not erasing.
+    flags: vec4<u32>,
 };
 
 // Binding 1 is the wash's pre-stroke layer, or the layer itself for `fs_layer_display` (buildup, which has no coverage).
@@ -41,10 +42,21 @@ fn erase_over(dst: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
     return vec4<f32>(rgb, out_a);
 }
 
+// composite_pixel with the stroke's colour blend mode, source colour `color` at opacity `coverage`. Values are 0..1.
+// The inputs are rounded back to whole bytes first, so the blend's own rounding sees the same values as the CPU.
+fn mode_over(dst: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
+    let dst_bytes = round(dst * 255.0);
+    let src_bytes = round(color * 255.0);
+    return bm_composite_pixel(dst_bytes, src_bytes, coverage, composite.flags.y) / 255.0;
+}
+
 // composite_pixel, Normal mode, source colour `color` at opacity `coverage`. Values are 0..1 (u8 / 255).
 fn wash_over(dst: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
-    if composite.erase.x != 0u {
+    if composite.flags.x != 0u {
         return erase_over(dst, color, coverage);
+    }
+    if composite.flags.y != 0u {
+        return mode_over(dst, color, coverage);
     }
     let src_a = color.a * clamp(coverage, 0.0, 1.0);
     if src_a <= 0.0001 {

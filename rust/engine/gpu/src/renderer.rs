@@ -11,7 +11,7 @@ use std::sync::{mpsc, Arc};
 
 use bytemuck::{Pod, Zeroable};
 use sketch_core::brush::tip::PredefinedTipData;
-use sketch_core::brush::{PaintingMode, PatternData, TextureBlendMode};
+use sketch_core::brush::{ColorBlendMode, PaintingMode, PatternData, TextureBlendMode};
 
 use crate::dab::{check_image_tip_size, GpuDab};
 use sketch_core::brush::krita_gauss_mask::erf_table;
@@ -51,7 +51,8 @@ struct FrameUniform {
     color_b: u32,
     color_a: u32,
     erase: u32,
-    pad: u32,
+    /// `ColorBlendMode` discriminant for the colour over the layer (buildup and wash). Read only when not erasing.
+    blend: u32,
 }
 
 /// Uniform for the composite pass, matching `struct Composite` in `shaders/composite.wgsl`.
@@ -60,8 +61,8 @@ struct FrameUniform {
 struct CompositeUniform {
     color: [f32; 4],
     paper: [f32; 4],
-    /// Only `[0]` is read: 1 when the stroke erases.
-    erase: [u32; 4],
+    /// `[0]`: 1 when the stroke erases. `[1]`: the `ColorBlendMode` discriminant used when not erasing.
+    flags: [u32; 4],
 }
 
 /// Which canvas texture the display is rebuilt from. Wash rebuilds it from coverage over the pre-stroke layer. Buildup
@@ -84,6 +85,8 @@ pub struct StrokeSettings<'a> {
     pub painting: PaintingMode,
     /// Erase (destination-out) instead of the colour over the layer.
     pub erase: bool,
+    /// Colour blend mode for the colour over the layer, as `composite_pixel` applies it. Ignored when `erase` is set.
+    pub blend_mode: ColorBlendMode,
     /// Paper texture, if the brush has one. `lut` comes from `dab::texture_mask_lut`.
     pub texture: Option<StrokeTexture<'a>>,
     /// Image tip mask, if the brush uses a predefined tip. Uploaded once here, read by every dab of the stroke.
@@ -319,10 +322,10 @@ impl GpuBrushRenderer {
             composite_bind: groups.composite,
             layer_display_bind: groups.layer_display,
             tail_display_bind: groups.tail_display,
-            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0, color_r: 0, color_g: 0, color_b: 0, color_a: 0, erase: 0, pad: 0 },
+            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0, color_r: 0, color_g: 0, color_b: 0, color_a: 0, erase: 0, blend: 0 },
         };
         // Paper is opaque white from the start, so a layer upload before any stroke composites over white, as the CPU does.
-        let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4], erase: [0; 4] };
+        let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4], flags: [0; 4] };
         renderer.queue.write_buffer(&renderer.composite_buffer, 0, bytemuck::bytes_of(&paper));
         renderer.reset();
         renderer
@@ -355,13 +358,15 @@ impl GpuBrushRenderer {
         clear_texture(&mut encoder, &self.coverage, [0.0; 4]);
         self.queue.submit([encoder.finish()]);
         let color = settings.color.map(|channel| channel as f32 / 255.0);
-        let composite = CompositeUniform { color, paper: [1.0; 4], erase: [settings.erase as u32, 0, 0, 0] };
+        let blend = settings.blend_mode as u32;
+        let composite = CompositeUniform { color, paper: [1.0; 4], flags: [settings.erase as u32, blend, 0, 0] };
         self.queue.write_buffer(&self.composite_buffer, 0, bytemuck::bytes_of(&composite));
         self.frame.color_r = settings.color[0] as u32;
         self.frame.color_g = settings.color[1] as u32;
         self.frame.color_b = settings.color[2] as u32;
         self.frame.color_a = settings.color[3] as u32;
         self.frame.erase = settings.erase as u32;
+        self.frame.blend = blend;
         self.frame.cap = settings.opacity.clamp(0.0, 1.0);
         self.frame.pattern_w = 1;
         self.frame.pattern_h = 1;
@@ -964,7 +969,8 @@ fn mask_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, width: 
 /// Dab pipeline for one fragment entry of `dab.wgsl`: `fs_dab` writes coverage (wash, with `blend`), `fs_buildup` writes
 /// the canvas format with no blending.
 fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dab"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dab.wgsl").into()) });
+    let source = format!("{}\n{}", include_str!("shaders/blend_modes.wgsl"), include_str!("shaders/dab.wgsl"));
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dab"), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("dab"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),
@@ -986,7 +992,8 @@ fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entry: &s
 
 /// Composite pipeline for one fragment entry point of `composite.wgsl`, writing `targets` in order.
 fn composite_pipeline_for(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entry: &str, targets: &[Option<wgpu::ColorTargetState>]) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composite"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()) });
+    let source = format!("{}\n{}", include_str!("shaders/blend_modes.wgsl"), include_str!("shaders/composite.wgsl"));
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composite"), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composite"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),

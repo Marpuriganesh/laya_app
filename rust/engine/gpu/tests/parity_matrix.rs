@@ -20,7 +20,7 @@ use sketch_core::brush::texture::{TextureConfig, TextureCutoffPolicy};
 use sketch_core::brush::preset_load::decode_tip_file;
 use sketch_core::brush::scatter::ScatterConfig;
 use sketch_core::brush::tip::{BrushTipType, PredefinedTipData};
-use sketch_core::brush::{PaintingMode, PatternData, TextureBlendMode};
+use sketch_core::brush::{ColorBlendMode, PaintingMode, PatternData, TextureBlendMode};
 use sketch_core::{BrushConfig, CompositeStack, PixelBrushEngine, StrokeEvent};
 use sketch_gpu::{check_supported, gpu_dab_from_record, request_device, stroke_texture_offset, texture_mask_lut, GpuBrushRenderer, StrokeSettings, StrokeTexture};
 
@@ -454,7 +454,7 @@ fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32, base: Opti
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    renderer.begin_stroke(&StrokeSettings { painting: config.painting_mode, erase: sketch_gpu::erases(config), opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
+    renderer.begin_stroke(&StrokeSettings { painting: config.painting_mode, erase: sketch_gpu::erases(config), blend_mode: config.blend_mode, opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(STROKE_SEED);
     engine.enable_dab_log();
@@ -948,4 +948,80 @@ fn low_flow_self_overlapping_strokes_match_cpu() {
     let (diff, label) = worst.expect("at least one row");
     eprintln!("[low flow] worst diff {diff}/255 at {label}");
     assert!(failures.is_empty(), "low-flow rows failed:\n{}", failures.join("\n"));
+}
+
+/// Every colour blend mode the CPU composites over the layer: all of `ColorBlendMode` except Erase, which is the erase path.
+const BLEND_MODES: [ColorBlendMode; 22] = [
+    ColorBlendMode::Normal, ColorBlendMode::Multiply, ColorBlendMode::Screen, ColorBlendMode::Overlay,
+    ColorBlendMode::Darken, ColorBlendMode::Lighten, ColorBlendMode::ColorDodge, ColorBlendMode::ColorBurn,
+    ColorBlendMode::Add, ColorBlendMode::LinearBurn, ColorBlendMode::Subtract, ColorBlendMode::HardLight,
+    ColorBlendMode::SoftLight, ColorBlendMode::Difference, ColorBlendMode::Exclusion, ColorBlendMode::Divide,
+    ColorBlendMode::VividLight, ColorBlendMode::LinearLight, ColorBlendMode::PinLight, ColorBlendMode::HardMix,
+    ColorBlendMode::Behind, ColorBlendMode::Parallel,
+];
+
+/// Every blend mode, in wash or buildup, over existing coloured paint (`base_layer`, varied colour and alpha) on the
+/// circle, gauss and one image tip. The paper texture is off, so only the colour blend is under test. Each row must
+/// match within `MAX_CHANNEL_DIFF` and must change the layer.
+fn blend_mode_matrix(paint: Paint) {
+    let case = texture_case();
+    let events = stroke_events(&case);
+    let side = case.side();
+    let mut failures = Vec::new();
+    let mut worst: Option<(u8, String)> = None;
+    for tip in [TipConfig::Auto(AutoMaskShape::Circle), TipConfig::Auto(AutoMaskShape::Gauss), TipConfig::Image(ImageTip::Wide)] {
+        for mode in BLEND_MODES {
+            let mut config = config_for(tip, &case, paint);
+            config.blend_mode = mode;
+            config.texture = None;
+            config.texture_by_pressure = false;
+            let base = Some(base_layer(side));
+            let cpu = cpu_layer(&config, &events, side, base.as_deref());
+            let (gpu, _) = gpu_layer(&config, &events, side, base.as_deref());
+            let mut result = compare_layers(&cpu, &gpu);
+            result.changed = changed_pixels(&cpu, base.as_deref());
+            let label = format!("{} {} {mode:?}", paint.label(), tip.label());
+            if worst.as_ref().is_none_or(|(diff, _)| result.max_diff > *diff) {
+                worst = Some((result.max_diff, label.clone()));
+            }
+            if result.max_diff > MAX_CHANNEL_DIFF {
+                failures.push(format!("{label}: max diff {}/255 (bound {MAX_CHANNEL_DIFF})", result.max_diff));
+            }
+            if result.changed == 0 {
+                failures.push(format!("{label}: expected the stroke to change the layer, it did not"));
+            }
+        }
+    }
+    let (diff, label) = worst.expect("at least one row");
+    eprintln!("[blend modes] {} {} rows; worst diff {diff}/255 at {label}", paint.label(), BLEND_MODES.len() * 3);
+    assert!(failures.is_empty(), "blend-mode rows failed:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn blend_modes_wash_match_cpu() {
+    blend_mode_matrix(Paint::Wash);
+}
+
+#[test]
+fn blend_modes_buildup_match_cpu() {
+    blend_mode_matrix(Paint::Buildup);
+}
+
+/// Erase wins over the colour blend mode: a Multiply erase (`is_erase` with `blend_mode` set) must match the CPU erase.
+#[test]
+fn erase_ignores_the_colour_blend_mode() {
+    let case = texture_case();
+    let events = stroke_events(&case);
+    let side = case.side();
+    for paint in [Paint::EraseWash, Paint::EraseBuildup] {
+        let mut config = config_for(TipConfig::Auto(AutoMaskShape::Circle), &case, paint);
+        config.blend_mode = ColorBlendMode::Multiply;
+        config.texture = None;
+        config.texture_by_pressure = false;
+        let base = paint.base(side);
+        let cpu = cpu_layer(&config, &events, side, base.as_deref());
+        let (gpu, _) = gpu_layer(&config, &events, side, base.as_deref());
+        let result = compare_layers(&cpu, &gpu);
+        assert!(result.max_diff <= MAX_CHANNEL_DIFF, "{}: max diff {}/255", paint.label(), result.max_diff);
+    }
 }

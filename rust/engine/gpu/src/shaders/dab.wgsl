@@ -17,13 +17,14 @@ struct Frame {
     // TextureBlendMode discriminant (0 Multiply .. 8 Parallel) and UseSoftTexturing, for the paper texture.
     texture_mode: u32,
     texture_soft: u32,
-    // Buildup only: the stroke colour as bytes, and 1 when the stroke erases. Pad keeps the size at 64 bytes.
+    // Buildup only: the stroke colour as bytes, and 1 when the stroke erases. The size stays at 64 bytes.
     color_r: u32,
     color_g: u32,
     color_b: u32,
     color_a: u32,
     erase: u32,
-    pad: u32,
+    // ColorBlendMode discriminant for the colour over the layer. Read only when the stroke does not erase.
+    blend: u32,
 };
 
 // Field order and types must match `GpuDab` in src/dab.rs (116 bytes).
@@ -413,8 +414,17 @@ fn buildup_erase(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32> 
     return vec4<f32>(rgb, out_a) / 255.0;
 }
 
-// Buildup fragment: the dab composited onto `before_dab` (this pixel's value after the earlier dabs). Erase or Normal by
-// the stroke. A zero alpha keeps the pixel, as the CPU skips it.
+// Buildup, any colour blend mode (core `composite_pixel`): src = the stroke colour at the dab's alpha, opacity =
+// (colour alpha / 255) x flow_opacity, as `blit_dab_locked` passes `flow_alpha_scale`. Inputs are rounded to bytes first.
+fn buildup_blend(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32> {
+    let flow_alpha_scale = (f32(frame.color_a) / 255.0) * flow_opacity;
+    let dst = round(before * 255.0);
+    let src = vec4<f32>(f32(frame.color_r), f32(frame.color_g), f32(frame.color_b), f32(alpha));
+    return bm_composite_pixel(dst, src, flow_alpha_scale, frame.blend) / 255.0;
+}
+
+// Buildup fragment: the dab composited onto `before_dab` (this pixel's value after the earlier dabs). Erase, a colour
+// blend mode, or Normal, by the stroke. A zero alpha keeps the pixel, as the CPU skips it.
 @fragment
 fn fs_buildup(input: VsOut) -> @location(0) vec4<f32> {
     let dab = dabs[input.dab_index];
@@ -430,6 +440,9 @@ fn fs_buildup(input: VsOut) -> @location(0) vec4<f32> {
     }
     if frame.erase != 0u {
         return buildup_erase(before, alpha, dab.dab_alpha);
+    }
+    if frame.blend != 0u {
+        return buildup_blend(before, alpha, dab.dab_alpha);
     }
     return buildup_normal(before, alpha, dab.dab_alpha);
 }
