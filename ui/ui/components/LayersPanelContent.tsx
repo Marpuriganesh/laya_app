@@ -32,7 +32,7 @@ export const LayersPanelContent: FC = () => {
       className="flex h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-[#1C1C1E] dark:text-[#F2F2F3] select-none"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 flex flex-col gap-1">
+      <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 flex flex-col gap-0.5">
         {layerStack.layers.map((layer) => {
           const isActive = layer.id === activeLayerId;
           const isDrawerOpen = isActive && drawerLayerId === layer.id;
@@ -46,6 +46,7 @@ export const LayersPanelContent: FC = () => {
                 isDrawerOpen={isDrawerOpen}
                 onRowClick={() => handleRowClick(layer.id)}
               />
+              {layer.isBackground && <div aria-hidden="true" className="mx-4 my-1 h-px bg-zinc-200 dark:bg-white/10" />}
               {isDrawerOpen && !layer.isBackground && (
                 <LayerDrawer layer={layer} nonBackgroundCount={nonBackgroundCount} />
               )}

@@ -24,7 +24,7 @@ export const LayerDrawer: FC<{ layer: LayerItem; nonBackgroundCount: number }> =
   };
 
   return (
-    <div className="mx-2 mb-2 flex flex-col gap-2 rounded-2xl bg-zinc-100 p-2.5 dark:bg-white/[0.04]">
+    <div className="mx-4 mb-2 flex flex-col gap-2 rounded-[14px] bg-zinc-100 p-2.5 dark:bg-[#FFFFFF0A]">
       <PillSlider
         label="Opacity"
         value={layer.opacity}
@@ -35,7 +35,7 @@ export const LayerDrawer: FC<{ layer: LayerItem; nonBackgroundCount: number }> =
         type="button"
         onClick={() => setIsBlendOpen((open) => !open)}
         aria-expanded={isBlendOpen}
-        className="flex h-9 items-center justify-between rounded-[10px] bg-zinc-200 px-3 text-xs font-medium text-zinc-700 dark:bg-[#29292D] dark:text-[#F2F2F3]"
+        className="flex h-9 items-center justify-between rounded-[10px] bg-zinc-200 px-3 text-xs font-normal text-zinc-700 dark:bg-[#29292D] dark:text-[#F2F2F3]"
       >
         <span className="text-zinc-500 dark:text-[#8E8E93]">Blend</span>
         <span className="flex items-center gap-1">

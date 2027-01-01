@@ -17,6 +17,8 @@ export interface FloatingWindowPanelProps {
   anchorRight?: number;
   zIndex?: number;
   headerActions?: ReactNode;
+  /** Quiet header: no grip, icon or divider, 20px corners, small close X. Used by the Layers panel. */
+  plainHeader?: boolean;
   children: ReactNode;
 }
 
@@ -37,6 +39,7 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
   anchorRight = 16,
   zIndex = 40,
   headerActions,
+  plainHeader = false,
   children,
 }) => {
   const { headerProps, windowStyle, windowRef } = useDraggableWindow({
@@ -62,7 +65,7 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
       role="dialog"
       data-native-ui="floating-panel"
       onTransitionEnd={triggerNativeUiRectsSync}
-      className={`${anchorClassName} rounded-xl bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-white/5 text-zinc-900 dark:text-zinc-100 shadow-2xl flex flex-col overflow-hidden backdrop-blur-md select-none animate-in fade-in zoom-in-95 duration-100 transition-colors`}
+      className={`${anchorClassName} ${plainHeader ? "rounded-[20px]" : "rounded-xl"} bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-white/5 text-zinc-900 dark:text-zinc-100 shadow-2xl flex flex-col overflow-hidden backdrop-blur-md select-none animate-in fade-in zoom-in-95 duration-100 transition-colors`}
       style={{
         width: `${width}px`,
         zIndex,
@@ -75,13 +78,21 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
       <div
         {...headerProps}
         title="Drag to reposition • Double-click to reset"
-        className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-white/5 cursor-grab active:cursor-grabbing bg-zinc-50/60 hover:bg-zinc-100/60 dark:bg-zinc-800/40 dark:hover:bg-zinc-800/60 transition-colors group"
+        className={
+          plainHeader
+            ? "flex items-center justify-between px-[18px] pt-3.5 pb-2.5 cursor-grab active:cursor-grabbing select-none"
+            : "flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-white/5 cursor-grab active:cursor-grabbing bg-zinc-50/60 hover:bg-zinc-100/60 dark:bg-zinc-800/40 dark:hover:bg-zinc-800/60 transition-colors group"
+        }
       >
-        <div className="flex items-center gap-2 pointer-events-none">
-          <GripHorizontal className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-600 dark:group-hover:text-zinc-400 transition-colors" />
-          {icon}
-          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">{title}</span>
-        </div>
+        {plainHeader ? (
+          <div className="pointer-events-none text-base font-semibold text-zinc-900 dark:text-[#F2F2F3]">{title}</div>
+        ) : (
+          <div className="flex items-center gap-2 pointer-events-none">
+            <GripHorizontal className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-600 dark:group-hover:text-zinc-400 transition-colors" />
+            {icon}
+            <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">{title}</span>
+          </div>
+        )}
 
         {/* Header Action Controls */}
         <div className="flex items-center gap-1">
@@ -93,9 +104,13 @@ export const FloatingWindowPanel: FC<FloatingWindowPanelProps> = ({
             onClick={onClose}
             title="Close panel"
             aria-label={`Close ${title}`}
-            className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800/80 transition-colors cursor-pointer"
+            className={
+              plainHeader
+                ? "p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200 dark:text-zinc-500 dark:hover:text-zinc-200 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                : "p-1 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800/80 transition-colors cursor-pointer"
+            }
           >
-            <X className="w-4 h-4" />
+            <X className={plainHeader ? "w-3.5 h-3.5" : "w-4 h-4"} />
           </button>
         </div>
       </div>

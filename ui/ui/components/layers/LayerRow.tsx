@@ -63,7 +63,6 @@ export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onR
     ? "bg-blue-500/15 dark:bg-[#3B82F6]/20"
     : "hover:bg-zinc-200/60 dark:hover:bg-white/5";
   const indent = layer.isClipped ? "pl-[18px]" : "pl-4";
-  const separator = isBackground ? "mt-2 border-t border-zinc-200 dark:border-white/10" : "";
 
   return (
     <div
@@ -73,7 +72,7 @@ export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onR
       aria-expanded={isActive && !isBackground ? isDrawerOpen : undefined}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
-      className={`flex h-14 w-full cursor-pointer items-center gap-2 rounded-xl pr-3 transition-colors ${indent} ${rowTone} ${separator}`}
+      className={`flex h-14 w-full cursor-pointer items-center gap-2 rounded-xl pr-3 transition-colors ${indent} ${rowTone}`}
     >
       {layer.isClipped && <CornerDownRight aria-label="Clipped to layer below" className="w-3.5 h-3.5 shrink-0 text-blue-500" />}
       {isBackground ? (
@@ -103,7 +102,7 @@ export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onR
         {!isBackground && <LayerMarks layer={layer} />}
       </div>
       {!isBackground && (
-        <span className="w-4 shrink-0 text-center text-[11px] font-medium text-zinc-500 dark:text-[#8E8E93]">
+        <span className="w-4 shrink-0 text-center text-xs font-normal text-zinc-500 dark:text-[#8E8E93]">
           {blendModeCode(layer.blendMode)}
         </span>
       )}

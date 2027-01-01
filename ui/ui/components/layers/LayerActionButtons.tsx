@@ -14,11 +14,12 @@ interface ActionButtonProps {
 }
 
 const ActionButton: FC<ActionButtonProps> = ({ label, icon, onClick, active = false, danger = false, disabled = false }) => {
+  // Every tile shares one background; only the colour of the icon and label changes.
   const tone = danger
-    ? "text-red-500 dark:text-[#FF6961]"
+    ? "bg-zinc-200/70 text-red-500 dark:bg-[#29292D] dark:text-[#FF6961]"
     : active
       ? "bg-blue-500/20 text-blue-700 dark:text-[#3B82F6]"
-      : "bg-zinc-200/70 text-zinc-700 dark:bg-[#1C1C1E] dark:text-[#F2F2F3]";
+      : "bg-zinc-200/70 text-zinc-700 dark:bg-[#29292D] dark:text-[#F2F2F3]";
   return (
     <button
       type="button"
@@ -27,7 +28,7 @@ const ActionButton: FC<ActionButtonProps> = ({ label, icon, onClick, active = fa
       aria-pressed={active}
       aria-label={label}
       title={label}
-      className={`flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${tone}`}
+      className={`flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] text-[9px] font-normal transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${tone}`}
     >
       {icon}
       <span>{label}</span>
