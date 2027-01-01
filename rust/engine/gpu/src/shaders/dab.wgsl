@@ -82,6 +82,18 @@ const ERF_INTERVALS: f32 = 4096.0;
 @group(0) @binding(5) var image_tip: texture_2d<f32>;
 // Buildup only: a copy of the layer box before the current dab, so the dab reads what earlier dabs left.
 @group(0) @binding(6) var before_dab: texture_2d<f32>;
+// Buildup compute only: the chunk's tile grid and box (`BuildupRange` in renderer.rs), the layer it writes, and the
+// per-tile dab lists (`TileBins`): tile t's dabs are tile_dabs[tile_offsets[t]..tile_offsets[t + 1]].
+struct BuildupRange {
+    tiles: vec2<u32>,
+    origin: vec2<i32>,
+    extent: vec2<u32>,
+    _pad: vec2<u32>,
+};
+@group(0) @binding(7) var buildup_out: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(8) var<uniform> buildup_range: BuildupRange;
+@group(0) @binding(9) var<storage, read> tile_offsets: array<u32>;
+@group(0) @binding(10) var<storage, read> tile_dabs: array<u32>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -455,18 +467,17 @@ fn buildup_locked(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32>
     return vec4<f32>(rgb, before.a);
 }
 
-// Buildup fragment: the dab composited onto `before_dab` (this pixel's value after the earlier dabs). Erase, a colour
-// blend mode, or Normal, by the stroke. A zero alpha keeps the pixel, as the CPU skips it.
-@fragment
-fn fs_buildup(input: VsOut) -> @location(0) vec4<f32> {
-    let dab = dabs[input.dab_index];
-    let pixel = vec2<i32>(floor(input.position.xy));
+// Buildup, one dab over `before` at `pixel`: the dab composited onto the pixel's value after the earlier dabs. Erase, a
+// colour blend mode, or Normal, by the stroke. Outside the dab's box or a zero alpha keeps the pixel, as the CPU skips it.
+fn buildup_pixel(dab: Dab, pixel: vec2<i32>, before: vec4<f32>) -> vec4<f32> {
     let local = pixel - vec2<i32>(dab.blit_x, dab.blit_y);
+    if local.x < 0 || local.y < 0 || local.x >= i32(dab.size_x) || local.y >= i32(dab.size_y) {
+        return before;
+    }
     var alpha = dab_mask_alpha(dab, local);
     if (dab.flags & FLAG_TEXTURE) != 0u {
         alpha = textured_alpha(dab, local, alpha);
     }
-    let before = textureLoad(before_dab, pixel, 0);
     if alpha == 0u {
         return before;
     }
@@ -480,6 +491,24 @@ fn fs_buildup(input: VsOut) -> @location(0) vec4<f32> {
         return buildup_blend(before, alpha, dab.dab_alpha);
     }
     return buildup_normal(before, alpha, dab.dab_alpha);
+}
+
+// Buildup compute: one workgroup per 8x8 tile, one invocation per pixel. A pixel's value before the chunk comes from
+// `before_dab` once, then the dabs listed for its tile are applied in order in a register and the result is stored
+// once. Dabs that miss the pixel keep it (`buildup_pixel`), so each pixel sees the same sequence as the CPU.
+@compute @workgroup_size(8, 8)
+fn cs_buildup(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let in_rect = tile.xy * 8u + local.xy;
+    if in_rect.x >= buildup_range.extent.x || in_rect.y >= buildup_range.extent.y {
+        return;
+    }
+    let pixel = buildup_range.origin + vec2<i32>(in_rect);
+    let tile_index = tile.y * buildup_range.tiles.x + tile.x;
+    var value = textureLoad(before_dab, pixel, 0);
+    for (var slot = tile_offsets[tile_index]; slot < tile_offsets[tile_index + 1u]; slot++) {
+        value = buildup_pixel(dabs[tile_dabs[slot]], pixel, value);
+    }
+    textureStore(buildup_out, pixel, value);
 }
 
 @fragment

@@ -42,7 +42,14 @@ fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let folder = PathBuf::from(args.next().ok_or("usage: batch_flush_stress <recording-folder> <batch-dabs>")?);
     let batch: usize = args.next().ok_or("batch size")?.parse().map_err(|error| format!("batch: {error}"))?;
-    let take = recording::load_take(&folder)?;
+    // Optional diameter override in px, to stress large dabs (the recording's own diameter when absent).
+    let diameter: Option<f32> = args.next().map(|text| text.parse().map_err(|error| format!("diameter: {error}"))).transpose()?;
+    let mut take = recording::load_take(&folder)?;
+    if let Some(diameter) = diameter {
+        for stroke in &mut take.strokes {
+            stroke.config.diameter = diameter;
+        }
+    }
     let presenter = CanvasPresenter::new_offscreen()?;
     let (device, queue) = presenter.shared_device();
     let mut renderer = GpuBrushRenderer::new(device.clone(), queue.clone(), take.width, take.height);
