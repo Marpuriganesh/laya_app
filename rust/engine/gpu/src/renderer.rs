@@ -10,7 +10,7 @@ use std::sync::mpsc;
 
 use bytemuck::{Pod, Zeroable};
 use sketch_core::brush::tip::PredefinedTipData;
-use sketch_core::brush::PatternData;
+use sketch_core::brush::{PatternData, TextureBlendMode};
 
 use crate::dab::{check_image_tip_size, GpuDab};
 use sketch_core::brush::krita_gauss_mask::erf_table;
@@ -20,7 +20,7 @@ const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DAB_STRIDE: u64 = std::mem::size_of::<GpuDab>() as u64;
 
-/// Uniform for the dab pass. Scalars only, 32 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
+/// Uniform for the dab pass. Scalars only, 40 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
@@ -32,6 +32,8 @@ struct FrameUniform {
     offset_y: i32,
     inv_scale: f32,
     cap: f32,
+    texture_mode: u32,
+    texture_soft: u32,
 }
 
 /// Uniform for the composite pass, matching `struct Composite` in `shaders/composite.wgsl`.
@@ -59,7 +61,20 @@ pub struct StrokeTexture<'a> {
     pub pattern: &'a PatternData,
     pub offset: (i32, i32),
     pub scale: f32,
+    /// Blend mode and UseSoftTexturing, as `TextureConfig::mode` and `use_soft_texturing`.
+    pub mode: TextureBlendMode,
+    pub soft: bool,
     pub lut: [u32; 256],
+}
+
+/// Pattern scale to the shader's multiplier, as `apply_texture_to_dab` uses it. A scale within 0.001 of 1 takes the
+/// CPU's unit path, which ignores the scale, so it maps to 1 here too.
+fn texture_inv_scale(scale: f32) -> f32 {
+    if (scale - 1.0).abs() < 0.001 {
+        1.0
+    } else {
+        1.0 / scale.max(0.01)
+    }
 }
 
 /// Dirty rectangle in canvas pixels, already clipped to the canvas.
@@ -237,7 +252,7 @@ impl GpuBrushRenderer {
             composite_layout,
             dab_bind,
             composite_bind,
-            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0 },
+            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0 },
         };
         // Paper is opaque white from the start, so a layer upload before any stroke composites over white, as the CPU does.
         let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4] };
@@ -284,7 +299,9 @@ impl GpuBrushRenderer {
             self.frame.pattern_h = texture.pattern.height;
             self.frame.offset_x = texture.offset.0;
             self.frame.offset_y = texture.offset.1;
-            self.frame.inv_scale = 1.0 / texture.scale.max(0.01);
+            self.frame.inv_scale = texture_inv_scale(texture.scale);
+            self.frame.texture_mode = texture.mode as u32;
+            self.frame.texture_soft = texture.soft as u32;
             self.queue.write_buffer(&self.lut_buffer, 0, bytemuck::cast_slice(&texture.lut));
         }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame));

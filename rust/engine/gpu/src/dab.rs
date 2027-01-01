@@ -9,7 +9,7 @@ use sketch_core::brush::krita_gauss_mask::{GaussMaskCoefficients, KritaGaussMask
 use sketch_core::brush::krita_mask::{AutoMaskShape, CircleMaskCoefficients, KritaCircleMask};
 use sketch_core::brush::texture::{mask_value_for_gray, TextureConfig};
 use sketch_core::brush::tip::{BrushTipType, PredefinedTipData};
-use sketch_core::brush::{BrushConfig, ColorBlendMode, DabRecord, FuzzyDab, PaintingMode, TextureBlendMode};
+use sketch_core::brush::{BrushConfig, ColorBlendMode, DabRecord, FuzzyDab, PaintingMode};
 
 /// Same floor as `MIN_MASK_DIAMETER_PX` in the core engine: a dab is never narrower than 1 px.
 const MIN_MASK_DIAMETER_PX: f32 = 1.0;
@@ -86,9 +86,20 @@ pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
         return Err("only Normal blend, not erase, is ported".into());
     }
     if let Some(texture) = &config.texture {
-        if texture.mode != TextureBlendMode::Subtract || texture.use_soft_texturing {
-            return Err("only the non-soft Subtract texture is ported".into());
-        }
+        check_texture(texture)?;
+    }
+    Ok(())
+}
+
+/// Paper texture: every blend mode and soft form is ported, so only inputs the shader cannot read are refused. A
+/// pattern without exactly `width * height` bytes, or a non-finite strength or scale, runs on CPU.
+fn check_texture(texture: &TextureConfig) -> Result<(), String> {
+    let pattern = texture.pattern.as_ref();
+    if pattern.width == 0 || pattern.height == 0 || pattern.bytes.len() != pattern.width as usize * pattern.height as usize {
+        return Err(format!("texture pattern {}x{} has {} bytes", pattern.width, pattern.height, pattern.bytes.len()));
+    }
+    if !texture.strength.is_finite() || !texture.scale.is_finite() {
+        return Err(format!("texture strength {} or scale {} is not finite", texture.strength, texture.scale));
     }
     Ok(())
 }
@@ -264,7 +275,7 @@ pub fn subtract_cut(mask_value: u32, strength: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sketch_core::brush::{PatternData, PaintingMode};
+    use sketch_core::brush::{PatternData, PaintingMode, TextureBlendMode};
     use sketch_core::brush::texture::apply_texture_to_dab;
     use std::sync::Arc;
 
@@ -355,8 +366,16 @@ mod tests {
         assert!(check_supported(&buildup).is_err());
         let erase = BrushConfig { is_erase: true, ..wash_config() };
         assert!(check_supported(&erase).is_err());
-        let multiply = TextureConfig { mode: TextureBlendMode::Multiply, ..TextureConfig::default() };
-        assert!(check_supported(&BrushConfig { texture: Some(multiply), ..wash_config() }).is_err());
+        for mode in [TextureBlendMode::Multiply, TextureBlendMode::Subtract, TextureBlendMode::Parallel] {
+            for soft in [false, true] {
+                let texture = TextureConfig { mode, use_soft_texturing: soft, ..TextureConfig::default() };
+                assert!(check_supported(&BrushConfig { texture: Some(texture), ..wash_config() }).is_ok(), "{mode:?} soft {soft}");
+            }
+        }
+        let empty_pattern = TextureConfig { pattern: Arc::new(PatternData::from_grayscale(2, 2, vec![0; 3])), ..TextureConfig::default() };
+        assert!(check_supported(&BrushConfig { texture: Some(empty_pattern), ..wash_config() }).unwrap_err().contains("3 bytes"));
+        let nan_strength = TextureConfig { strength: f32::NAN, ..TextureConfig::default() };
+        assert!(check_supported(&BrushConfig { texture: Some(nan_strength), ..wash_config() }).is_err());
     }
 
     #[test]

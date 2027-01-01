@@ -171,6 +171,8 @@ fn stroke_settings_for(config: &BrushConfig, seed: u64) -> StrokeSettings<'_> {
         pattern: texture.pattern.as_ref(),
         offset: stroke_texture_offset(texture, seed),
         scale: texture.scale,
+        mode: texture.mode,
+        soft: texture.use_soft_texturing,
         lut: texture_mask_lut(texture),
     });
     let image_tip = match &config.tip_type {

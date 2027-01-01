@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use sketch_core::brush::dynamics::{SensorDynamicsMapping, SensorType};
 use sketch_core::brush::krita_mask::AutoMaskShape;
-use sketch_core::brush::texture::TextureConfig;
+use sketch_core::brush::texture::{TextureConfig, TextureCutoffPolicy};
 use sketch_core::brush::preset_load::decode_tip_file;
 use sketch_core::brush::scatter::ScatterConfig;
 use sketch_core::brush::tip::{BrushTipType, PredefinedTipData};
@@ -382,7 +382,7 @@ fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> (Vec<u8
     let mut renderer = GpuBrushRenderer::new(device, queue, side, side);
     let lut = config.texture.as_ref().map(texture_mask_lut);
     let offset = config.texture.as_ref().map(|texture| stroke_texture_offset(texture, STROKE_SEED));
-    let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, lut });
+    let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, mode: texture.mode, soft: texture.use_soft_texturing, lut });
     let image_tip = match &config.tip_type {
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
@@ -654,3 +654,112 @@ fn image_bundled_png_matrix_matches_cpu() {
     run_matrix(TipConfig::Image(ImageTip::BundledPng));
 }
 
+
+/// Paper texture blend modes, all nine in `TextureBlendMode` order.
+const TEXTURE_MODES: [TextureBlendMode; 9] = [
+    TextureBlendMode::Multiply,
+    TextureBlendMode::Subtract,
+    TextureBlendMode::Add,
+    TextureBlendMode::Screen,
+    TextureBlendMode::Overlay,
+    TextureBlendMode::Divide,
+    TextureBlendMode::Darken,
+    TextureBlendMode::Lighten,
+    TextureBlendMode::Parallel,
+];
+/// Texture strengths: off, a mid value that is not a byte step, and full. Zero erases under the non-soft Multiply and Subtract.
+const TEXTURE_STRENGTHS: [f32; 3] = [0.0, 0.45, 1.0];
+/// One circle, one gauss and one image tip, so the texture runs on every falloff kind the GPU paints.
+const TEXTURE_TIPS: [TipConfig; 3] = [TipConfig::Auto(AutoMaskShape::Circle), TipConfig::Auto(AutoMaskShape::Gauss), TipConfig::Image(ImageTip::Wide)];
+
+/// The texture for one matrix row. `loaded` turns on every other knob: scale, offsets (fixed and random), brightness,
+/// contrast, invert, neutral point and a cutoff. The plain row keeps the defaults.
+fn texture_for(mode: TextureBlendMode, soft: bool, strength: f32, loaded: bool) -> TextureConfig {
+    let bytes: Vec<u8> = (0..16 * 16).map(|i: u32| ((i * 37 + (i / 16) * 91) % 256) as u8).collect();
+    let mut texture = TextureConfig { pattern: Arc::new(PatternData::from_grayscale(16, 16, bytes)), mode, use_soft_texturing: soft, strength, ..TextureConfig::default() };
+    if loaded {
+        texture.scale = 1.7;
+        texture.offset_x = 5;
+        texture.offset_y = -3;
+        texture.random_offset_x = true;
+        texture.brightness = -0.1;
+        texture.contrast = 1.6;
+        texture.invert = true;
+        texture.neutral_point = 0.3;
+        texture.cutoff_left = 0.1;
+        texture.cutoff_right = 0.9;
+        texture.cutoff_policy = TextureCutoffPolicy::Opaque;
+    }
+    texture
+}
+
+/// The stroke every texture row paints: a long, pressure-driven, coloured stroke at 20 px, so strength dynamics act.
+fn texture_case() -> Case {
+    Case {
+        diameter: 20.0,
+        softness: 0.5,
+        aspect: 1.0,
+        angle_deg: 17.0,
+        antialias: true,
+        placement: Placement::Centred,
+        dynamics: true,
+        flow_opacity: false,
+        colour: true,
+        stroke: Stroke::Long,
+        texture: true,
+        scatter: false,
+        input: Input::Normal,
+    }
+}
+
+/// The brush config for one texture row. `loaded` also makes the strength follow pressure, as a texture-strength curve.
+fn texture_config_for(tip: TipConfig, texture: TextureConfig, loaded: bool) -> BrushConfig {
+    let mut config = config_for(tip, &texture_case());
+    config.texture = Some(texture);
+    config.texture_by_pressure = loaded;
+    if loaded {
+        config.dynamics.set_mapping("texture_strength", Some(SensorDynamicsMapping::new(SensorType::Pressure, 0.0, 0.5)));
+    }
+    config
+}
+
+/// Every texture mode x soft x strength x knob set, on the circle, gauss and image tips. Each row must match within
+/// `MAX_CHANNEL_DIFF`, and must paint unless the texture erases everything (non-soft Multiply or Subtract at zero).
+#[test]
+fn texture_modes_match_cpu() {
+    let case = texture_case();
+    let events = stroke_events(&case);
+    let mut failures = Vec::new();
+    let mut rows = 0;
+    let mut worst: Option<(u8, String)> = None;
+    for tip in TEXTURE_TIPS {
+        for mode in TEXTURE_MODES {
+            for soft in [false, true] {
+                for strength in TEXTURE_STRENGTHS {
+                    for loaded in [false, true] {
+                        rows += 1;
+                        let config = texture_config_for(tip, texture_for(mode, soft, strength, loaded), loaded);
+                        let side = case.side();
+                        let cpu = cpu_layer(&config, &events, side);
+                        let (gpu, _) = gpu_layer(&config, &events, side);
+                        let result = compare_layers(&cpu, &gpu);
+                        let label = format!("{} {mode:?} soft={soft} strength={strength} loaded={loaded}", tip.label());
+                        if worst.as_ref().is_none_or(|(diff, _)| result.max_diff > *diff) {
+                            worst = Some((result.max_diff, label.clone()));
+                        }
+                        if result.max_diff > MAX_CHANNEL_DIFF {
+                            failures.push(format!("{label}: max diff {}/255 (bound {MAX_CHANNEL_DIFF})", result.max_diff));
+                        }
+                        let erases_all = !soft && strength == 0.0 && matches!(mode, TextureBlendMode::Multiply | TextureBlendMode::Subtract);
+                        if !erases_all && result.painted == 0 {
+                            failures.push(format!("{label}: expected paint, CPU layer is empty"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (diff, label) = worst.expect("at least one row");
+    eprintln!("[texture matrix] {rows} rows; worst diff {diff}/255 at {label}");
+    assert!(failures.is_empty(), "{} of {rows} texture rows failed:\n{}", failures.len(), failures.join("\n"));
+}

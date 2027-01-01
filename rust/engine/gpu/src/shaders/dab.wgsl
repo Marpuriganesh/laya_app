@@ -1,6 +1,6 @@
 // Dab pass: one instanced quad per dab. Each fragment computes the core's auto circle mask
 // (KritaCircleMask::transparency_at, supersampled) or an image tip sample (render_predefined_tip, bilinear from the
-// stroke's tip texture), applies the Subtract paper texture, and writes the
+// stroke's tip texture), applies the paper texture (every TextureBlendMode, soft or not), and writes the
 // wash coverage step. Blending into the coverage target does the accumulation:
 //   out = src * 1 + dst * (1 - src.a) with src = (step * cap, 0, 0, step)
 //   => coverage' = step * cap + (1 - step) * coverage, which is accumulate_coverage in wash.rs.
@@ -14,9 +14,12 @@ struct Frame {
     offset_y: i32,
     inv_scale: f32,
     cap: f32,
+    // TextureBlendMode discriminant (0 Multiply .. 8 Parallel) and UseSoftTexturing, for the paper texture.
+    texture_mode: u32,
+    texture_soft: u32,
 };
 
-// Field order and types must match `GpuDab` in src/dab.rs (104 bytes).
+// Field order and types must match `GpuDab` in src/dab.rs (116 bytes).
 struct Dab {
     blit_x: i32,
     blit_y: i32,
@@ -199,11 +202,91 @@ fn wrap_index(value: f32, size: u32) -> u32 {
     return u32(index);
 }
 
-// Subtract (non-soft): the cut is mask_value + (1 - s), with s = round(strength * 255) / 255.
-fn subtract_cut(mask_value: u32, strength: f32) -> u32 {
-    let steps = round(strength * 255.0) / 255.0;
-    let value = f32(mask_value) / 255.0 + (1.0 - steps);
-    return u32(clamp(round(value * 255.0), 0.0, 255.0));
+// TextureBlendMode discriminants, as in core blend.rs.
+const MODE_MULTIPLY: u32 = 0u;
+const MODE_SUBTRACT: u32 = 1u;
+const MODE_ADD: u32 = 2u;
+const MODE_SCREEN: u32 = 3u;
+const MODE_OVERLAY: u32 = 4u;
+const MODE_DIVIDE: u32 = 5u;
+const MODE_DARKEN: u32 = 6u;
+const MODE_LIGHTEN: u32 = 7u;
+const MODE_PARALLEL: u32 = 8u;
+
+// The per-gray table value, as core texture.rs `mode_lut`: Multiply and Subtract fold the strength into the table
+// (non-soft and soft forms); the other modes use the mask byte itself. `mask_byte` is the 8-bit mask value for the
+// pattern gray, `strength` the dab's texture strength. Returns a byte as f32.
+fn texture_table_byte(mode: u32, soft: bool, mask_byte: f32, strength: f32) -> f32 {
+    let m = mask_byte / 255.0;
+    let s = round(strength * 255.0) / 255.0;
+    var value = m;
+    if mode == MODE_MULTIPLY {
+        if soft {
+            value = m + (1.0 - s) - m * (1.0 - s);
+        } else {
+            value = m * s;
+        }
+    } else if mode == MODE_SUBTRACT {
+        if soft {
+            value = m * s;
+        } else {
+            value = m + (1.0 - s);
+        }
+    }
+    return round(clamp(value * 255.0, 0.0, 255.0));
+}
+
+// Krita channel blends, as core blend.rs (dst = dab alpha, src = table byte).
+fn overlay_blend(dst: f32, src: f32) -> f32 {
+    if dst < 128.0 {
+        return (2.0 * dst * src) / 255.0;
+    }
+    return 255.0 - (2.0 * (255.0 - dst) * (255.0 - src)) / 255.0;
+}
+
+fn divide_blend(dst: f32, src: f32) -> f32 {
+    if src <= 0.0 {
+        return 255.0;
+    }
+    return min((dst * 255.0) / src, 255.0);
+}
+
+fn parallel_blend(dst: f32, src: f32) -> f32 {
+    let sum = dst + src;
+    if sum <= 0.0 {
+        return 0.0;
+    }
+    return clamp((2.0 * dst * src) / sum, 0.0, 255.0);
+}
+
+// Core `modulate_texture_alpha` for a non-zero dab alpha, before rounding. Multiply and Subtract read the table
+// byte; Add..Parallel blend the alpha with it, weighted by the dab's strength.
+fn modulate_alpha(mode: u32, alpha: f32, sample: f32, strength: f32) -> f32 {
+    if mode == MODE_MULTIPLY {
+        return alpha * sample / 255.0;
+    }
+    if mode == MODE_SUBTRACT {
+        return max(alpha - sample, 0.0);
+    }
+    if mode == MODE_ADD {
+        return min(alpha + sample * strength, 255.0);
+    }
+    if mode == MODE_SCREEN {
+        return 255.0 - (255.0 - alpha) * (1.0 - strength * (sample / 255.0));
+    }
+    var blended = sample;
+    if mode == MODE_OVERLAY {
+        blended = overlay_blend(alpha, sample);
+    } else if mode == MODE_DIVIDE {
+        blended = divide_blend(alpha, sample);
+    } else if mode == MODE_DARKEN {
+        blended = min(alpha, sample);
+    } else if mode == MODE_LIGHTEN {
+        blended = max(alpha, sample);
+    } else if mode == MODE_PARALLEL {
+        blended = parallel_blend(alpha, sample);
+    }
+    return alpha + (blended - alpha) * strength;
 }
 
 // One tip byte. R8Unorm reads back as byte / 255, so scaling by 255 and rounding recovers the byte exactly.
@@ -262,7 +345,7 @@ fn image_alpha(dab: Dab, local: vec2<i32>) -> u32 {
     return u32(clamp(floor(sample * weight + 0.5), 0.0, 255.0));
 }
 
-// Dab alpha after the Subtract texture: max(0, alpha - cut(pattern sample)).
+// Dab alpha after the paper texture (core apply_texture_to_dab): pattern gray -> table byte -> modulate.
 fn textured_alpha(dab: Dab, local: vec2<i32>, alpha: u32) -> u32 {
     if alpha == 0u {
         return 0u;
@@ -271,8 +354,9 @@ fn textured_alpha(dab: Dab, local: vec2<i32>, alpha: u32) -> u32 {
     let u = wrap_index(floor(f32(world.x - frame.offset_x) * frame.inv_scale), frame.pattern_w);
     let v = wrap_index(floor(f32(world.y - frame.offset_y) * frame.inv_scale), frame.pattern_h);
     let gray = u32(round(textureLoad(pattern, vec2<i32>(i32(u), i32(v)), 0).r * 255.0));
-    let cut = subtract_cut(mask_lut[gray], dab.texture_strength);
-    return u32(max(i32(alpha) - i32(cut), 0));
+    let sample = texture_table_byte(frame.texture_mode, frame.texture_soft != 0u, f32(mask_lut[gray]), dab.texture_strength);
+    let value = modulate_alpha(frame.texture_mode, f32(alpha), sample, dab.texture_strength);
+    return u32(clamp(round(value), 0.0, 255.0));
 }
 
 @fragment

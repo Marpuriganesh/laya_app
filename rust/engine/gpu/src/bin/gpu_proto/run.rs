@@ -121,7 +121,7 @@ fn paint_frame_cpu(engine: &mut PixelBrushEngine, stack: &mut CompositeStack, ev
 pub fn run_gpu(stroke: &StrokeInput, renderer: &mut GpuBrushRenderer, readback: bool, batching: Batching, geometry_only: bool) -> Result<(StrokeRun, Option<Vec<u8>>), String> {
     check_supported(&stroke.config)?;
     let texture_data = stroke.config.texture.as_ref().map(|texture| (texture, texture_mask_lut(texture), stroke_texture_offset(texture, stroke.seed)));
-    let texture = texture_data.as_ref().map(|(texture, lut, offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset: *offset, scale: texture.scale, lut: *lut });
+    let texture = texture_data.as_ref().map(|(texture, lut, offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset: *offset, scale: texture.scale, mode: texture.mode, soft: texture.use_soft_texturing, lut: *lut });
     let settings = StrokeSettings { opacity: stroke.config.opacity, color: stroke.config.color, texture, image_tip: None };
     let mut engine = PixelBrushEngine::new(stroke.config.clone());
     engine.set_stroke_seed(stroke.seed);

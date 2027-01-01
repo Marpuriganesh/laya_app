@@ -75,7 +75,7 @@ fn gpu_output(config: &BrushConfig, events: &[StrokeEvent], side: u32, events_pe
     let mut renderer = GpuBrushRenderer::new(device, queue, side, side);
     let lut = config.texture.as_ref().map(texture_mask_lut);
     let offset = config.texture.as_ref().map(|texture| stroke_texture_offset(texture, STROKE_SEED));
-    let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, lut });
+    let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, mode: texture.mode, soft: texture.use_soft_texturing, lut });
     renderer.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture, image_tip: None }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(STROKE_SEED);
