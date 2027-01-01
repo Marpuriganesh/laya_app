@@ -5,8 +5,10 @@
             "command": "/Users/ganeshmarpuri/bin/figcraft-cli",
             "args": [
                 "mcp",
-                "--attach",
-                "47800"
+                "--automation-read-root",
+                "/Users/ganeshmarpuri/development/sketch_app/docs/designs",
+                "--automation-write-root",
+                "/Users/ganeshmarpuri/development/sketch_app/docs/designs"
             ]
         },
         "vectorcraft": {
