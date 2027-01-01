@@ -65,18 +65,76 @@ fn dab_copy_bytes(dab: &GpuDab) -> u64 {
     dab.size_x as u64 * dab.size_y as u64 * 4
 }
 
-/// Uniform for one buildup dispatch: the chunk's dab range and its box on the canvas. 32 bytes, matching `BuildupRange`
+/// Buildup tile edge in pixels: one workgroup per tile, so each tile's dab list is read by 8x8 invocations.
+pub const BUILDUP_TILE: u32 = 8;
+
+/// Uniform for one buildup dispatch: the chunk's box on the canvas and its tile grid. 32 bytes, matching `BuildupRange`
 /// in `shaders/dab.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct BuildupRangeUniform {
-    first: u32,
-    count: u32,
+    tiles_x: u32,
+    tiles_y: u32,
     origin_x: i32,
     origin_y: i32,
     extent_x: u32,
     extent_y: u32,
     _pad: [u32; 2],
+}
+
+/// Per-tile lists of the dabs that touch each tile of one chunk's box, in dab order. `offsets` has one entry per tile
+/// plus one: tile `t` owns `dabs[offsets[t]..offsets[t + 1]]`, which holds absolute dab-buffer indices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TileBins {
+    offsets: Vec<u32>,
+    dabs: Vec<u32>,
+}
+
+/// The tile columns and rows (inclusive) a dab's box covers inside `rect`, or `None` when it misses `rect`.
+fn dab_tile_span(dab: &GpuDab, rect: DirtyRect) -> Option<[usize; 4]> {
+    let x0 = (dab.blit_x as i64).max(rect.x as i64);
+    let y0 = (dab.blit_y as i64).max(rect.y as i64);
+    let x1 = (dab.blit_x as i64 + dab.size_x as i64).min(rect.x as i64 + rect.w as i64);
+    let y1 = (dab.blit_y as i64 + dab.size_y as i64).min(rect.y as i64 + rect.h as i64);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let tile = BUILDUP_TILE as i64;
+    let (lx0, ly0) = (x0 - rect.x as i64, y0 - rect.y as i64);
+    let (lx1, ly1) = (x1 - 1 - rect.x as i64, y1 - 1 - rect.y as i64);
+    Some([(lx0 / tile) as usize, (lx1 / tile) as usize, (ly0 / tile) as usize, (ly1 / tile) as usize])
+}
+
+/// Bins the dabs of `range` by the tiles of `rect`, in one counting pass and one fill pass. Dabs that miss `rect` are
+/// left out. Each tile's list keeps dab order, which is what makes the per-pixel result match the CPU.
+fn tile_bins(dabs: &[GpuDab], range: Range<usize>, rect: DirtyRect) -> TileBins {
+    let tiles_x = rect.w.div_ceil(BUILDUP_TILE) as usize;
+    let tiles_y = rect.h.div_ceil(BUILDUP_TILE) as usize;
+    let tile_count = tiles_x * tiles_y;
+    let spans: Vec<(usize, [usize; 4])> = range.filter_map(|index| dab_tile_span(&dabs[index], rect).map(|span| (index, span))).collect();
+    let mut offsets = vec![0u32; tile_count + 1];
+    for (_, [x0, x1, y0, y1]) in &spans {
+        for ty in *y0..=*y1 {
+            for tx in *x0..=*x1 {
+                offsets[ty * tiles_x + tx + 1] += 1;
+            }
+        }
+    }
+    for tile in 0..tile_count {
+        offsets[tile + 1] += offsets[tile];
+    }
+    let mut cursor = offsets.clone();
+    let mut tile_dabs = vec![0u32; offsets[tile_count] as usize];
+    for (index, [x0, x1, y0, y1]) in &spans {
+        for ty in *y0..=*y1 {
+            for tx in *x0..=*x1 {
+                let tile = ty * tiles_x + tx;
+                tile_dabs[cursor[tile] as usize] = *index as u32;
+                cursor[tile] += 1;
+            }
+        }
+    }
+    TileBins { offsets, dabs: tile_dabs }
 }
 
 /// Uniform for the dab pass. Scalars only, 68 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
@@ -215,8 +273,13 @@ pub struct GpuBrushRenderer {
     /// Buildup: a chunk of dabs applied in order per pixel, from `before_dab` into the layer or the tail layer (`cs_buildup`).
     buildup_pipeline: wgpu::ComputePipeline,
     buildup_layout: wgpu::BindGroupLayout,
-    /// The chunk's dab range and box, rewritten before each buildup dispatch.
+    /// Buildup per-dispatch resources, persistent so a chunk costs two writes and a submit, not new objects: the range
+    /// uniform, the tile offsets (sized for a full-canvas tile grid), the tile dab lists (grown by doubling), and the
+    /// bind groups over them, one per target.
     buildup_range: wgpu::Buffer,
+    buildup_offsets: wgpu::Buffer,
+    buildup_tile_dabs: wgpu::Buffer,
+    buildup_tile_dab_capacity: u64,
     buildup_layer_bind: wgpu::BindGroup,
     buildup_tail_bind: wgpu::BindGroup,
     /// Buildup display: a finished canvas texture over paper (`fs_layer_display`).
@@ -349,11 +412,17 @@ impl GpuBrushRenderer {
                 texture_entry(6, wgpu::ShaderStages::COMPUTE),
                 wgpu::BindGroupLayoutEntry { binding: 7, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: CANVAS_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
                 buffer_entry(8, wgpu::ShaderStages::COMPUTE, wgpu::BufferBindingType::Uniform),
+                buffer_entry(9, wgpu::ShaderStages::COMPUTE, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer_entry(10, wgpu::ShaderStages::COMPUTE, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let wash_pipeline = dab_pipeline(&device, &dab_layout, "fs_dab", COVERAGE_FORMAT, Some(blend_over()));
         let buildup_pipeline = buildup_compute_pipeline(&device, &buildup_layout);
         let buildup_range = uniform_buffer(&device, std::mem::size_of::<BuildupRangeUniform>() as u64, "buildup range");
+        let tile_count = width.div_ceil(BUILDUP_TILE) as u64 * height.div_ceil(BUILDUP_TILE) as u64;
+        let buildup_offsets = u32_storage_with_capacity(&device, "buildup tile offsets", tile_count + 1);
+        let buildup_tile_dab_capacity = BUILDUP_TILE_DAB_CAPACITY;
+        let buildup_tile_dabs = u32_storage_with_capacity(&device, "buildup tile dabs", buildup_tile_dab_capacity);
         let layer_and_display = [Some(canvas_target()), Some(canvas_target())];
         let composite_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_composite", &layer_and_display);
         let display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_display", &[Some(canvas_target())]);
@@ -361,7 +430,7 @@ impl GpuBrushRenderer {
         let tail_layer_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_tail_layer", &[Some(canvas_target())]);
         let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, image_tip: &image_tip, original: &original, coverage: &coverage, before_dab: &before_dab, layer: &layer, tail_layer: &tail_layer };
         let groups = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
-        let (buildup_layer_bind, buildup_tail_bind) = make_buildup_binds(&device, &buildup_layout, &bindings, &buildup_range);
+        let (buildup_layer_bind, buildup_tail_bind) = make_buildup_binds(&device, &buildup_layout, &bindings, &buildup_range, &buildup_offsets, &buildup_tile_dabs);
         let mut renderer = Self {
             device,
             queue,
@@ -403,6 +472,9 @@ impl GpuBrushRenderer {
             tail_display_bind: groups.tail_display,
             buildup_layout,
             buildup_range,
+            buildup_offsets,
+            buildup_tile_dabs,
+            buildup_tile_dab_capacity,
             buildup_layer_bind,
             buildup_tail_bind,
             frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0, color_r: 0, color_g: 0, color_b: 0, color_a: 0, erase: 0, blend: 0, alpha_lock: 0 },
@@ -787,7 +859,25 @@ impl GpuBrushRenderer {
         self.composite_bind = groups.composite;
         self.layer_display_bind = groups.layer_display;
         self.tail_display_bind = groups.tail_display;
-        (self.buildup_layer_bind, self.buildup_tail_bind) = make_buildup_binds(&self.device, &self.buildup_layout, &bindings, &self.buildup_range);
+        self.rebuild_buildup_binds();
+    }
+
+    /// Rebuilds the buildup bind groups after a resource they point at was replaced (the dab buffer, the tile dab list).
+    fn rebuild_buildup_binds(&mut self) {
+        let (layer, tail) = make_buildup_binds(&self.device, &self.buildup_layout, &self.bindings(), &self.buildup_range, &self.buildup_offsets, &self.buildup_tile_dabs);
+        self.buildup_layer_bind = layer;
+        self.buildup_tail_bind = tail;
+    }
+
+    /// Grows the tile dab list to hold `count` entries, doubling, and rebinds it. Nothing is allocated when it fits.
+    fn ensure_tile_dab_capacity(&mut self, count: usize) {
+        let needed = (count as u64).max(1);
+        if needed <= self.buildup_tile_dab_capacity {
+            return;
+        }
+        self.buildup_tile_dab_capacity = needed.next_power_of_two();
+        self.buildup_tile_dabs = u32_storage_with_capacity(&self.device, "buildup tile dabs", self.buildup_tile_dab_capacity);
+        self.rebuild_buildup_binds();
     }
 
     /// Which texture the display is rebuilt from for the real (non-tail) dabs of the current stroke.
@@ -796,15 +886,23 @@ impl GpuBrushRenderer {
     }
 
     /// Buildup: paints `dabs[range]` into `target`, in order, one dispatch per chunk. The chunk's box is copied from
-    /// `target` into `before_dab` once, then the compute pass applies every dab of the chunk per pixel, in order, with
-    /// the CPU's rounding. Chunks with no dab on the canvas are skipped.
-    fn buildup_dabs(&self, dabs: &[GpuDab], range: Range<usize>, target: &wgpu::Texture, bind: &wgpu::BindGroup) {
+    /// `target` into `before_dab` once. Each tile of the box gets the list of dabs touching it (`tile_bins`), and one
+    /// workgroup per tile applies those dabs in order to each of its pixels, with the CPU's rounding. Chunks with no dab
+    /// on the canvas are skipped.
+    fn buildup_dabs(&mut self, dabs: &[GpuDab], range: Range<usize>, tail: bool) {
         for chunk in buildup_submission_ranges(range) {
             let Some(rect) = self.dirty_rect(&dabs[chunk.clone()]) else {
                 continue;
             };
-            let uniform = BuildupRangeUniform { first: chunk.start as u32, count: chunk.len() as u32, origin_x: rect.x as i32, origin_y: rect.y as i32, extent_x: rect.w, extent_y: rect.h, _pad: [0; 2] };
+            let bins = tile_bins(dabs, chunk, rect);
+            self.ensure_tile_dab_capacity(bins.dabs.len());
+            let uniform = BuildupRangeUniform { tiles_x: rect.w.div_ceil(BUILDUP_TILE), tiles_y: rect.h.div_ceil(BUILDUP_TILE), origin_x: rect.x as i32, origin_y: rect.y as i32, extent_x: rect.w, extent_y: rect.h, _pad: [0; 2] };
             self.queue.write_buffer(&self.buildup_range, 0, bytemuck::bytes_of(&uniform));
+            self.queue.write_buffer(&self.buildup_offsets, 0, bytemuck::cast_slice(&bins.offsets));
+            if !bins.dabs.is_empty() {
+                self.queue.write_buffer(&self.buildup_tile_dabs, 0, bytemuck::cast_slice(&bins.dabs));
+            }
+            let (target, bind) = if tail { (&self.tail_layer, &self.buildup_tail_bind) } else { (&self.layer, &self.buildup_layer_bind) };
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("buildup dabs") });
             copy_rect(&mut encoder, target, &self.before_dab, rect);
             self.buildup_dispatch(&mut encoder, bind, rect);
@@ -812,12 +910,17 @@ impl GpuBrushRenderer {
         }
     }
 
-    /// One buildup dispatch over `rect`: a workgroup per 8x8 pixels, each pixel running the chunk's dabs in order.
+    /// One buildup dispatch over `rect`: one workgroup per tile, each pixel running its tile's dabs in order.
     fn buildup_dispatch(&self, encoder: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, rect: DirtyRect) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("buildup dabs pass"), timestamp_writes: None });
         pass.set_pipeline(&self.buildup_pipeline);
         pass.set_bind_group(0, bind, &[]);
-        pass.dispatch_workgroups(rect.w.div_ceil(8), rect.h.div_ceil(8), 1);
+        pass.dispatch_workgroups(rect.w.div_ceil(BUILDUP_TILE), rect.h.div_ceil(BUILDUP_TILE), 1);
+    }
+
+    /// The resources the bind groups point at, borrowed from this renderer.
+    fn bindings(&self) -> Bindings<'_> {
+        Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, erf: &self.erf_buffer, composite: &self.composite_buffer, pattern: &self.pattern, image_tip: &self.image_tip, original: &self.original, coverage: &self.coverage, before_dab: &self.before_dab, layer: &self.layer, tail_layer: &self.tail_layer }
     }
 
     /// Wash: the frame's dabs, the recomposite, the stale tail's removal and the tail, in one submission.
@@ -839,9 +942,9 @@ impl GpuBrushRenderer {
     /// Buildup: the real dabs go in chunked submissions, then the display of the real dabs and the stale tail's removal,
     /// then the release tail: its copy of the layer, its dabs (chunked), and its display. Each step is ordered after
     /// the one before it on the queue, so the pixels match a single submission.
-    fn submit_buildup_frame(&self, all: &[GpuDab], real_count: usize, real_dirty: Option<DirtyRect>, stale_tail: Option<DirtyRect>, tail_dirty: Option<DirtyRect>) {
+    fn submit_buildup_frame(&mut self, all: &[GpuDab], real_count: usize, real_dirty: Option<DirtyRect>, stale_tail: Option<DirtyRect>, tail_dirty: Option<DirtyRect>) {
         if real_dirty.is_some() {
-            self.buildup_dabs(all, 0..real_count, &self.layer, &self.buildup_layer_bind);
+            self.buildup_dabs(all, 0..real_count, false);
         }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("buildup display") });
         if let Some(dirty) = real_dirty {
@@ -855,7 +958,7 @@ impl GpuBrushRenderer {
         }
         self.queue.submit([encoder.finish()]);
         if let Some(rect) = tail_dirty {
-            self.buildup_dabs(all, real_count..all.len(), &self.tail_layer, &self.buildup_tail_bind);
+            self.buildup_dabs(all, real_count..all.len(), true);
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("buildup tail display") });
             self.display_pass(&mut encoder, rect, DisplaySource::Tail);
             self.queue.submit([encoder.finish()]);
@@ -1020,8 +1123,8 @@ impl PendingReadback {
 }
 
 /// Buildup bind groups, one per target (the layer and the tail layer). Same resources as the dab group, plus the target
-/// as storage and the range uniform.
-fn make_buildup_binds(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, bindings: &Bindings, range: &wgpu::Buffer) -> (wgpu::BindGroup, wgpu::BindGroup) {
+/// as storage, the range uniform and the tile lists.
+fn make_buildup_binds(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, bindings: &Bindings, range: &wgpu::Buffer, offsets: &wgpu::Buffer, tile_dabs: &wgpu::Buffer) -> (wgpu::BindGroup, wgpu::BindGroup) {
     let pattern_view = bindings.pattern.create_view(&Default::default());
     let tip_view = bindings.image_tip.create_view(&Default::default());
     let before_view = bindings.before_dab.create_view(&Default::default());
@@ -1041,10 +1144,20 @@ fn make_buildup_binds(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, bin
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&before_view) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(target) },
                 wgpu::BindGroupEntry { binding: 8, resource: range.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: offsets.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: tile_dabs.as_entire_binding() },
             ],
         })
     };
     (make(&layer_view, "buildup layer bind"), make(&tail_view, "buildup tail bind"))
+}
+
+/// Tile dab list capacity at the start, in entries. It doubles when a chunk needs more.
+const BUILDUP_TILE_DAB_CAPACITY: u64 = 4096;
+
+/// A read-only storage buffer of `capacity` u32 entries, written with `queue.write_buffer`.
+fn u32_storage_with_capacity(device: &wgpu::Device, label: &str, capacity: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: capacity.max(1) * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
 fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, composite_layout: &wgpu::BindGroupLayout, bindings: &Bindings) -> BindGroups {
@@ -1235,6 +1348,36 @@ fn union_rects(a: DirtyRect, b: DirtyRect) -> DirtyRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_dab(x: i32, y: i32, size: u32) -> GpuDab {
+        let mut dab = GpuDab::zeroed();
+        dab.blit_x = x;
+        dab.blit_y = y;
+        dab.size_x = size;
+        dab.size_y = size;
+        dab
+    }
+
+    #[test]
+    fn tile_bins_list_each_dab_in_every_tile_it_touches_in_order() {
+        let rect = DirtyRect { x: 0, y: 0, w: 16, h: 8 };
+        // Dab 0 covers both tiles of the row, dab 1 only the right tile, dab 2 misses the rect entirely.
+        let dabs = [test_dab(2, 0, 10), test_dab(9, 0, 4), test_dab(40, 0, 4)];
+        let bins = tile_bins(&dabs, 0..3, rect);
+        assert_eq!(bins.offsets, vec![0, 1, 3]);
+        assert_eq!(bins.dabs, vec![0, 0, 1]);
+    }
+
+    #[test]
+    fn tile_bins_clip_to_the_rect_and_handle_empty_input() {
+        let rect = DirtyRect { x: 8, y: 8, w: 8, h: 8 };
+        // Starts before the rect and covers one tile; the zero-size dab covers nothing.
+        let dabs = [test_dab(0, 0, 10), test_dab(12, 12, 0)];
+        let bins = tile_bins(&dabs, 0..2, rect);
+        assert_eq!(bins.offsets, vec![0, 1]);
+        assert_eq!(bins.dabs, vec![0]);
+        assert_eq!(tile_bins(&dabs, 1..1, rect), TileBins { offsets: vec![0, 0], dabs: vec![] });
+    }
 
     #[test]
     fn buildup_range_uniform_matches_the_wgsl_struct() {

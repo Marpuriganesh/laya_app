@@ -82,16 +82,18 @@ const ERF_INTERVALS: f32 = 4096.0;
 @group(0) @binding(5) var image_tip: texture_2d<f32>;
 // Buildup only: a copy of the layer box before the current dab, so the dab reads what earlier dabs left.
 @group(0) @binding(6) var before_dab: texture_2d<f32>;
-// Buildup compute only: the chunk's dab range and box (`BuildupRange` in renderer.rs), and the layer it writes.
+// Buildup compute only: the chunk's tile grid and box (`BuildupRange` in renderer.rs), the layer it writes, and the
+// per-tile dab lists (`TileBins`): tile t's dabs are tile_dabs[tile_offsets[t]..tile_offsets[t + 1]].
 struct BuildupRange {
-    first: u32,
-    count: u32,
+    tiles: vec2<u32>,
     origin: vec2<i32>,
     extent: vec2<u32>,
     _pad: vec2<u32>,
 };
 @group(0) @binding(7) var buildup_out: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var<uniform> buildup_range: BuildupRange;
+@group(0) @binding(9) var<storage, read> tile_offsets: array<u32>;
+@group(0) @binding(10) var<storage, read> tile_dabs: array<u32>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -491,18 +493,20 @@ fn buildup_pixel(dab: Dab, pixel: vec2<i32>, before: vec4<f32>) -> vec4<f32> {
     return buildup_normal(before, alpha, dab.dab_alpha);
 }
 
-// Buildup compute: one invocation per pixel of the chunk's box. The pixel's value before the chunk comes from
-// `before_dab` once, then every dab of the chunk is applied in order in a register and the result is stored once. So
-// the dabs of a chunk never need a copy or a pass of their own, and each pixel sees the same sequence as the CPU.
+// Buildup compute: one workgroup per 8x8 tile, one invocation per pixel. A pixel's value before the chunk comes from
+// `before_dab` once, then the dabs listed for its tile are applied in order in a register and the result is stored
+// once. Dabs that miss the pixel keep it (`buildup_pixel`), so each pixel sees the same sequence as the CPU.
 @compute @workgroup_size(8, 8)
-fn cs_buildup(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= buildup_range.extent.x || id.y >= buildup_range.extent.y {
+fn cs_buildup(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let in_rect = tile.xy * 8u + local.xy;
+    if in_rect.x >= buildup_range.extent.x || in_rect.y >= buildup_range.extent.y {
         return;
     }
-    let pixel = buildup_range.origin + vec2<i32>(i32(id.x), i32(id.y));
+    let pixel = buildup_range.origin + vec2<i32>(in_rect);
+    let tile_index = tile.y * buildup_range.tiles.x + tile.x;
     var value = textureLoad(before_dab, pixel, 0);
-    for (var index = buildup_range.first; index < buildup_range.first + buildup_range.count; index++) {
-        value = buildup_pixel(dabs[index], pixel, value);
+    for (var slot = tile_offsets[tile_index]; slot < tile_offsets[tile_index + 1u]; slot++) {
+        value = buildup_pixel(dabs[tile_dabs[slot]], pixel, value);
     }
     textureStore(buildup_out, pixel, value);
 }

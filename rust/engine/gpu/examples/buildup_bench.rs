@@ -224,8 +224,9 @@ fn sweep(first: &BrushConfig, width: u32, height: u32) -> Result<(), String> {
         for spacing in [0.15_f32, 0.5, 1.0] {
             let config = BrushConfig { painting_mode: PaintingMode::Buildup, diameter, spacing, ..first.clone() };
             let (_, cpu_total) = cpu_frames(&config, &events, width, height);
-            let (_, gpu_total, dabs) = gpu_frames(&config, &events, width, height)?;
-            println!("sweep d={diameter:6.1} s={spacing:4.2}: dabs {dabs:8}  CPU {cpu_total:9.2} ms  GPU {gpu_total:9.2} ms  ratio GPU/CPU {:6.1}", gpu_total / cpu_total.max(1e-6));
+            let (gpu_frames_ms, gpu_total, dabs) = gpu_frames(&config, &events, width, height)?;
+            let (gpu_median, _, _) = stats(gpu_frames_ms);
+            println!("sweep d={diameter:6.1} s={spacing:4.2}: dabs {dabs:8}  CPU {cpu_total:9.2} ms  GPU {gpu_total:9.2} ms  GPU frame median {gpu_median:7.3} ms  ratio GPU/CPU {:6.1}", gpu_total / cpu_total.max(1e-6));
         }
     }
     Ok(())
