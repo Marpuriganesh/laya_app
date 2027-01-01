@@ -348,14 +348,16 @@ pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), St
     paint.frame_dirty = union_rect(paint.frame_dirty, flushed);
     let device = paint.renderer.device().clone();
     while let Some(readback) = paint.readbacks.front_mut() {
-        let bytes = loop {
+        let result = loop {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             if let Some(result) = readback.pending.try_take(&device) {
-                break result?;
+                break result;
             }
         };
+        // Popped before the result is read, so a failed readback is dropped, not retried forever (a retry would fail
+        // the same way and leave the CPU layer marked stale for good).
         let readback = paint.readbacks.pop_front().expect("front was just seen");
-        apply_readback(session, readback, &bytes)?;
+        apply_readback(session, readback, &result?)?;
     }
     Ok(())
 }
@@ -584,6 +586,8 @@ pub fn fall_back_to_cpu(session: &mut BrushSession, paint: &mut GpuPaint, reason
     if let Err(error) = settle(session, paint) {
         eprintln!("[GPU stroke] pending readback lost: {error}");
     }
+    // The CPU layer changes here (a replayed stroke, or a lost readback), so thumbnails must refetch it.
+    crate::layer_thumbnails::note_layers_changed();
     paint.frame_dirty = None;
     paint.stack_cache = None;
     paint.renderer.queue_tail_dabs(&[]);

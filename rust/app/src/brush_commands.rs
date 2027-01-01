@@ -357,7 +357,6 @@ pub extern "C" fn rust_overlay_end_stroke_dirty(
     out_h: *mut i32,
 ) -> bool {
     crate::frame_timing::stroke_end();
-    crate::layer_thumbnails::note_layers_changed();
     if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {
         if let Some(t) = telem_guard.as_mut() {
             t.is_drawing = false;
@@ -367,10 +366,13 @@ pub extern "C" fn rust_overlay_end_stroke_dirty(
     if let Some(session) = guard.as_mut() {
         #[cfg(target_os = "macos")]
         if let Some(gpu_dirty) = crate::gpu_stroke::end_stroke(session) {
+            // The readback may still be in flight; the thumbnail fetch refuses until it lands, so noting now is safe.
+            crate::layer_thumbnails::note_layer_changed(&session.stack.active_layer_id);
             return gpu_dirty.is_some_and(|r| write_dirty_out([r.x as i32, r.y as i32, r.w as i32, r.h as i32], out_x, out_y, out_w, out_h));
         }
         let dirty = session.engine.finish_stroke_on_stack(&mut session.stack);
         session.engine.end_stroke();
+        crate::layer_thumbnails::note_layer_changed(&session.stack.active_layer_id);
         if let Some(r) = dirty {
             if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
                 unsafe {
@@ -659,10 +661,11 @@ pub async fn rust_layer_vector_erase_at(
     radius: f32,
     erase_to_intersection: bool,
 ) -> Result<Option<[i32; 4]>, String> {
-    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let dirty = if let Some(session) = guard.as_mut() {
-        session.stack.vector_erase_at(&id, x, y, radius, erase_to_intersection)
+        let dirty = session.stack.vector_erase_at(&id, x, y, radius, erase_to_intersection);
+        crate::layer_thumbnails::note_layer_changed(&id);
+        dirty
     } else {
         None
     };
@@ -678,10 +681,11 @@ pub async fn rust_layer_adjust_vector_line_width(
     id: String,
     factor: f32,
 ) -> Result<Option<[i32; 4]>, String> {
-    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let dirty = if let Some(session) = guard.as_mut() {
-        session.stack.adjust_vector_line_width(&id, factor)
+        let dirty = session.stack.adjust_vector_line_width(&id, factor);
+        crate::layer_thumbnails::note_layer_changed(&id);
+        dirty
     } else {
         None
     };
@@ -888,7 +892,6 @@ pub async fn rust_layer_reorder(ordered_ids: Vec<String>) -> Result<(), String> 
 
 #[tauri::command]
 pub async fn rust_layer_clear_active() -> Result<(), String> {
-    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         // A GPU stroke ends and its readback lands before the CPU layer is cleared, so the clear is the last write.
@@ -900,6 +903,7 @@ pub async fn rust_layer_clear_active() -> Result<(), String> {
         // Refused (no-op) for locked, hidden, alpha-locked, or non-raster active layers.
         session.stack.clear_active_layer_if_editable();
         session.engine.end_stroke();
+        crate::layer_thumbnails::note_layer_changed(&session.stack.active_layer_id);
         #[cfg(target_os = "macos")]
         if crate::gpu_canvas::requested() {
             let _ = upload_display_locked(session, None);
@@ -1429,7 +1433,6 @@ pub async fn rust_brush_set_modal_open(is_open: bool) -> Result<(), String> {
 pub async fn rust_brush_clear(
     _fill_color: Option<[u8; 4]>,
 ) -> Result<(), String> {
-    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         // A GPU stroke ends and its readback lands before the clear, so the clear is the last write to the CPU layer.
@@ -1438,6 +1441,7 @@ pub async fn rust_brush_clear(
         settle_cpu_pixels(session);
         session.stack.clear_active_layer();
         session.engine.end_stroke();
+        crate::layer_thumbnails::note_layer_changed(&session.stack.active_layer_id);
     }
     #[cfg(target_os = "macos")]
     unsafe {

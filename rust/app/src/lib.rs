@@ -242,7 +242,7 @@ pub fn run() {
             rust_brush_library_remove_bundle,
             rust_brush_preview,
             layer_thumbnails::rust_layer_thumbnail,
-            layer_thumbnails::rust_layer_thumbnail_revision,
+            layer_thumbnails::rust_layer_thumbnail_revisions,
             // Settings Commands
             rust_settings_load,
             rust_settings_save,
