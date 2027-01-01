@@ -34,9 +34,30 @@ const uint8_t* rust_overlay_get_tail_preview(int32_t* out_x, int32_t* out_y, int
 const uint8_t* rust_overlay_get_last_tail_preview(int32_t* out_x, int32_t* out_y, int32_t* out_w, int32_t* out_h);
 void rust_overlay_get_brush_color(uint8_t* out_rgba);
 
-// Exported by Rust, GPU canvas stage 1. Only called when SKETCH_GPU=1.
+// Exported by Rust, GPU canvas. Only called when SKETCH_GPU=1. Field order and types match GpuFrameState in gpu_canvas.rs.
+typedef struct {
+    float view_width_pt;
+    float view_height_pt;
+    float px_per_pt;
+    float artboard_x_pt;
+    float artboard_y_pt;
+    float artboard_w_pt;
+    float artboard_h_pt;
+    uint8_t dark;
+    uint8_t cursor_visible;
+    float cursor_x_pt;
+    float cursor_y_pt;
+    float cursor_ring_radius_pt;
+    float cursor_pt_per_canvas_px;
+    float dab_angle;
+    uint8_t cursor_style;
+    double input_age_ms;
+} GpuFrameState;
+
 bool rust_gpu_canvas_start(void *ns_view, float width_pt, float height_pt, float scale);
-bool rust_gpu_canvas_present_view(float width_pt, float height_pt, float scale, float origin_x_px, float origin_y_px, float size_w_px, float size_h_px, float radius_px, double input_age_ms);
+bool rust_gpu_canvas_present(const GpuFrameState *state);
+// Canvas size without settling pending GPU readbacks (safe per event on the GPU path).
+void rust_overlay_get_canvas_size(int32_t *out_width, int32_t *out_height);
 void rust_timing_record(uint8_t kind, double value_ms);
 void rust_gpu_canvas_disable(void);
 bool rust_gpu_stroke_frame(void);

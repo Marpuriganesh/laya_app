@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <string.h>
 #import <stdio.h>
+#import <stdlib.h>
 #import "native_overlay.h"
 #import "ui_blocking_rects.h"
 
@@ -47,7 +48,7 @@ static float g_tip_outline_radius = 0.0f;
 - (void)endStrokeWithLostUp;
 - (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY;
 - (NSRect)cursorRectAtX:(float)x y:(float)y;
-- (void)setNeedsOverlayDisplayInRect:(NSRect)rect;
+- (void)invalidateDisplayInRect:(NSRect)rect;
 - (void)setNeedsRedrawAroundArtboardFrom:(NSRect)oldArtboardRect;
 - (void)setNeedsFullRedraw;
 - (void)drawTailInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx;
@@ -56,13 +57,16 @@ static float g_tip_outline_radius = 0.0f;
 
 static NativeBackgroundWorkspaceView *g_active_workspace_view = nil;
 // Stage 0 GPU canvas spike (SKETCH_GPU=1). Both stay nil when the spike is off, and every call below then behaves as before.
-// The Metal view sits over the artboard only. The cursor overlay sits above it and takes the cursor and tail.
+// With the GPU canvas on, the Metal view covers the window content and draws the whole frame: backdrop, paper shadow,
+// paper, canvas and cursor. The CoreGraphics workspace is hidden then, so it draws nothing and gets no invalidations.
 static NSView *g_gpu_canvas_view = nil;
-static NSView *g_cursor_overlay_view = nil;
 static BOOL g_gpu_present_pending = NO;
 // GPU stroke frame loop (SKETCH_GPU=1): a timer keeps frames coming while a stroke paints or a readback is in flight.
 static BOOL g_gpu_tick_pending = NO;
 static void sync_gpu_canvas_frame(void);
+static GpuFrameState gpu_frame_state(NSView *contentView, CGFloat scale);
+static void fill_gpu_cursor(GpuFrameState *state, NSView *contentView);
+static void gpu_request_present(void);
 static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h);
 static void gpu_canvas_fallback(const char *reason);
 
@@ -267,7 +271,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (NSPoint)canvasPointFromWindowPoint:(NSPoint)windowLocation {
     int32_t bufW = 0;
     int32_t bufH = 0;
-    rust_overlay_get_pixels(&bufW, &bufH);
+    rust_overlay_get_canvas_size(&bufW, &bufH);
 
     float scaleX = (g_artboard_rect.size.width > 0 && bufW > 0) ? ((float)bufW / g_artboard_rect.size.width) : 1.0f;
     float scaleY = (g_artboard_rect.size.height > 0 && bufH > 0) ? ((float)bufH / g_artboard_rect.size.height) : 1.0f;
@@ -288,7 +292,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (NSPoint)windowPointFromCanvasPoint:(NSPoint)canvasPoint {
     int32_t bufW = 0;
     int32_t bufH = 0;
-    rust_overlay_get_pixels(&bufW, &bufH);
+    rust_overlay_get_canvas_size(&bufW, &bufH);
 
     float scaleX = (g_artboard_rect.size.width > 0 && bufW > 0) ? ((float)bufW / g_artboard_rect.size.width) : 1.0f;
     float scaleY = (g_artboard_rect.size.height > 0 && bufH > 0) ? ((float)bufH / g_artboard_rect.size.height) : 1.0f;
@@ -329,8 +333,8 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 // redraw in drawTailPreviewInPaperPath, which then invalidates the new rect itself.
 - (void)invalidateTailPreviewWithDirtyRect:(NSRect)dirtyRect {
     g_tail_redraw_pending = NO;
-    [self setNeedsDisplayInRect:dirtyRect];
-    if (!NSIsEmptyRect(g_tail_preview_rect)) [self setNeedsOverlayDisplayInRect:g_tail_preview_rect];
+    [self invalidateDisplayInRect:dirtyRect];
+    if (!NSIsEmptyRect(g_tail_preview_rect)) [self invalidateDisplayInRect:g_tail_preview_rect];
     g_tail_preview_rect = NSZeroRect;
 }
 
@@ -347,7 +351,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (float)canvasToWindowScaleX {
     int32_t bufW = 0;
     int32_t bufH = 0;
-    rust_overlay_get_pixels(&bufW, &bufH);
+    rust_overlay_get_canvas_size(&bufW, &bufH);
     return (bufW > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufW) : 1.0f;
 }
 
@@ -356,10 +360,10 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 - (void)invalidateCursorFromX:(float)oldX y:(float)oldY toX:(float)newX y:(float)newY {
     NSRect newRect = [self cursorRectAtX:newX y:newY];
     if (oldX < 0 && oldY < 0) {
-        [self setNeedsOverlayDisplayInRect:newRect];
+        [self invalidateDisplayInRect:newRect];
         return;
     }
-    [self setNeedsOverlayDisplayInRect:NSUnionRect([self cursorRectAtX:oldX y:oldY], newRect)];
+    [self invalidateDisplayInRect:NSUnionRect([self cursorRectAtX:oldX y:oldY], newRect)];
 }
 
 // Closes a stroke whose mouse-up never arrived (focus change, up delivered to another window). The stroke keeps
@@ -494,7 +498,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
         [self invalidateCursorFromX:oldX y:oldY toX:g_cursor_x y:g_cursor_y];
     } else {
         if (g_cursor_x >= 0 || g_cursor_y >= 0) {
-            [self setNeedsOverlayDisplayInRect:[self cursorRectAtX:g_cursor_x y:g_cursor_y]];
+            [self invalidateDisplayInRect:[self cursorRectAtX:g_cursor_x y:g_cursor_y]];
             g_cursor_x = -100.0f;
             g_cursor_y = -100.0f;
         }
@@ -524,7 +528,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     g_tail_preview_rect = tailRect;
     if (!NSContainsRect(dirtyRect, tailRect)) {
         g_tail_redraw_pending = YES;
-        [self setNeedsOverlayDisplayInRect:tailRect];
+        [self invalidateDisplayInRect:tailRect];
     }
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
@@ -543,13 +547,14 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     }
 }
 
-// Cursor is drawn by the overlay when the GPU spike is on, so its invalidation goes there. With the spike off there is
-// no overlay and this is the workspace's own setNeedsDisplayInRect, as before.
-// The overlay is transparent and does not clear what it drew, so the old ring stays on screen unless the workspace
-// repaints the same rect beneath it. Without that, a fast move leaves a second, offset ring behind (SKETCH_GPU=1).
-- (void)setNeedsOverlayDisplayInRect:(NSRect)rect {
+// Invalidates a canvas rect. With the GPU canvas on, the Metal surface draws the whole frame each time, so this is one
+// present request and the workspace is not touched. With it off, this is the workspace's own setNeedsDisplayInRect.
+- (void)invalidateDisplayInRect:(NSRect)rect {
+    if (g_gpu_canvas_view) {
+        gpu_request_present();
+        return;
+    }
     [self setNeedsDisplayInRect:rect];
-    [g_cursor_overlay_view setNeedsDisplayInRect:rect];
 }
 
 // Repaints only where the artboard was and where it is now, plus the shadow margin. A pan or zoom frame then
@@ -558,14 +563,16 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     NSRect changedArea = NSUnionRect(oldArtboardRect, g_artboard_rect);
     if (NSIsEmptyRect(changedArea)) return;
     NSRect dirtyRect = NSInsetRect(changedArea, -PAPER_SHADOW_MARGIN_PX, -PAPER_SHADOW_MARGIN_PX);
-    [self setNeedsDisplayInRect:dirtyRect];
-    [g_cursor_overlay_view setNeedsDisplayInRect:dirtyRect];
+    [self invalidateDisplayInRect:dirtyRect];
 }
 
-// Full repaint of the canvas and, when present, the cursor overlay.
+// Full repaint: one present with the GPU canvas on, else a display of the workspace.
 - (void)setNeedsFullRedraw {
+    if (g_gpu_canvas_view) {
+        gpu_request_present();
+        return;
+    }
     [self setNeedsDisplay:YES];
-    [g_cursor_overlay_view setNeedsDisplay:YES];
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -626,8 +633,8 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     if (!g_gpu_canvas_view) {
         [self drawTailInDirtyRect:dirtyRect context:ctx];
     }
-    // 4. Brush cursor. With the GPU canvas on, the overlay view draws it above the Metal view.
-    if (!g_cursor_overlay_view) {
+    // 4. Brush cursor. With the GPU canvas on, the present draws it, so the workspace does not.
+    if (!g_gpu_canvas_view) {
         [self drawCursorInDirtyRect:dirtyRect context:ctx];
     }
     rust_timing_record(0, (timing_now() - drawT0) * 1000.0);
@@ -646,8 +653,8 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     }
 }
 
-// Draws the release tail. With the GPU canvas off the workspace draws it over the canvas pixels. With it on, the overlay
-// draws it above the Metal canvas, because the tail is an opaque composite that must cover the canvas beneath it.
+// Draws the release tail over the canvas pixels. With the GPU canvas on the tail is already in the canvas texture (the
+// stroke's display copy), so the workspace does not draw it.
 - (void)drawTailInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
     if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) return;
     NSBezierPath *paperPath = [NSBezierPath bezierPathWithRoundedRect:g_artboard_rect xRadius:2.0f yRadius:2.0f];
@@ -658,7 +665,7 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     }
 }
 
-// Draws the brush cursor. With the GPU spike on, the cursor overlay draws it above the tint; with it off, the workspace.
+// Draws the brush cursor on the CoreGraphics path. With the GPU canvas on, the present draws it instead.
 - (void)drawCursorInDirtyRect:(NSRect)dirtyRect context:(CGContextRef)ctx {
     if (g_artboard_rect.size.width <= 0 || g_artboard_rect.size.height <= 0) return;
     int32_t bufferWidth = 0;
@@ -704,9 +711,10 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
 
 @end
 
-// GPU canvas (SKETCH_GPU=1): a CAMetalLayer view over the visible part of the artboard only. It never takes clicks, so
-// input keeps going to the canvas monitor and the webview. Its size changes with the visible part; the presenter only
-// reconfigures its swapchain when the pixel size changes.
+// GPU canvas (SKETCH_GPU=1): a CAMetalLayer view over the whole window content, below the webview. It draws the whole frame
+// (backdrop, paper shadow, paper, canvas and cursor), so the CoreGraphics workspace is hidden while it runs. It never takes
+// clicks, so input keeps going to the canvas monitor and the webview. Its size follows the window. A resize or a backing
+// scale change only requests a present: syncing inline would re-enter setFrame.
 @interface NativeGpuCanvasView : NSView
 @end
 
@@ -732,47 +740,20 @@ static void draw_tip_outline(CGContextRef ctx, float x, float y, float scale) {
     return NO;
 }
 
-@end
-
-// GPU canvas: transparent view above the Metal view and below the webview. It draws the release tail and the brush
-// cursor, so both stay above the canvas. It also re-syncs the Metal view when the window size or backing scale changes.
-// hitTest returns nil, so it takes no clicks.
-@interface NativeCursorOverlayView : NSView
-@end
-
-@implementation NativeCursorOverlayView
-
-- (BOOL)isOpaque {
-    return NO;
-}
-
-- (NSView *)hitTest:(NSPoint)point {
-    return nil;
-}
-
 - (void)setFrameSize:(NSSize)newSize {
     [super setFrameSize:newSize];
-    sync_gpu_canvas_frame();
+    gpu_request_present();
 }
 
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
-    sync_gpu_canvas_frame();
-}
-
-- (void)drawRect:(NSRect)dirtyRect {
-    double drawT0 = timing_now();
-    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
-    if (!ctx) return;
-    [g_active_workspace_view drawTailInDirtyRect:dirtyRect context:ctx];
-    [g_active_workspace_view drawCursorInDirtyRect:dirtyRect context:ctx];
-    rust_timing_record(1, (timing_now() - drawT0) * 1000.0);
+    gpu_request_present();
 }
 
 @end
 
-// Places the Metal view over the visible part of the artboard (artboard clipped to the window) and presents, with the
-// artboard's top-left given in device px relative to that view. Called on every artboard, window, or backing change.
+// Presents one frame of the one-surface scene. The Metal view covers the window, so this gathers the state (view size,
+// artboard, theme and cursor) and queues it for the render thread, which draws the newest one. It never waits for the GPU.
 static void sync_gpu_canvas_frame(void) {
     if (!g_gpu_canvas_view || !g_active_workspace_view.superview) return;
     // One frame of GPU stroke work (flush, display copy, readback). A failure drops the GPU canvas; Rust already replayed
@@ -784,27 +765,16 @@ static void sync_gpu_canvas_frame(void) {
     NSView *contentView = g_active_workspace_view.superview;
     CGFloat scale = contentView.window.backingScaleFactor;
     if (scale <= 0) scale = 1.0;
-    NSRect visible = NSIntersectionRect(g_artboard_rect, contentView.bounds);
-    if (visible.size.width <= 0 || visible.size.height <= 0) {
-        g_gpu_canvas_view.hidden = YES;
-        return;
-    }
-    g_gpu_canvas_view.hidden = NO;
     g_gpu_canvas_view.layer.contentsScale = scale;
-    [g_gpu_canvas_view setFrame:visible];
-    // Drawable row 0 is the view's top edge (the view is not flipped, so the top edge is maxY).
-    float originX = (float)((NSMinX(g_artboard_rect) - NSMinX(visible)) * scale);
-    float originY = (float)((NSMaxY(visible) - NSMaxY(g_artboard_rect)) * scale);
-    // Corner radius is 2 pt, the same as the CG paper path.
+    if (!NSEqualRects(g_gpu_canvas_view.frame, contentView.bounds)) {
+        [g_gpu_canvas_view setFrame:contentView.bounds];
+    }
     // The call only queues the frame for the render thread, which never waits on the main thread. The newest input's age
     // goes with it, and the render thread records input_to_present once that frame is presented.
+    GpuFrameState state = gpu_frame_state(contentView, scale);
     double presentT0 = timing_now();
-    double inputAgeMs = g_last_input_time > 0.0 ? (presentT0 - g_last_input_time) * 1000.0 : -1.0;
-    BOOL presented = rust_gpu_canvas_present_view((float)visible.size.width, (float)visible.size.height, (float)scale,
-                                                  originX, originY,
-                                                  (float)(g_artboard_rect.size.width * scale),
-                                                  (float)(g_artboard_rect.size.height * scale),
-                                                  (float)(2.0 * scale), inputAgeMs);
+    state.input_age_ms = g_last_input_time > 0.0 ? (presentT0 - g_last_input_time) * 1000.0 : -1.0;
+    BOOL presented = rust_gpu_canvas_present(&state);
     rust_timing_record(3, (timing_now() - presentT0) * 1000.0);
     g_last_input_time = 0.0;
     if (!presented) {
@@ -821,15 +791,48 @@ static void sync_gpu_canvas_frame(void) {
     }
 }
 
-// Uploads a CPU dirty rect (w or h <= 0 means the whole canvas) and schedules one present for the end of the current
-// event. Several events in one turn share one present. Runs on the main thread. With the GPU canvas off, does nothing.
-static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h) {
-    if (!g_gpu_canvas_view) return;
-    if (!rust_overlay_gpu_upload(x, y, w, h)) {
-        gpu_canvas_fallback("texture upload failed");
-        return;
-    }
-    if (g_gpu_present_pending) return;
+// Gathers the native state for one present. Main thread only. It reads the brush through the session lock and the canvas
+// size, never the canvas pixels, so it cannot block on a GPU readback.
+static GpuFrameState gpu_frame_state(NSView *contentView, CGFloat scale) {
+    GpuFrameState state;
+    memset(&state, 0, sizeof(state));
+    state.view_width_pt = (float)contentView.bounds.size.width;
+    state.view_height_pt = (float)contentView.bounds.size.height;
+    state.px_per_pt = (float)scale;
+    state.artboard_x_pt = (float)g_artboard_rect.origin.x;
+    state.artboard_y_pt = (float)g_artboard_rect.origin.y;
+    state.artboard_w_pt = (float)g_artboard_rect.size.width;
+    state.artboard_h_pt = (float)g_artboard_rect.size.height;
+    state.dark = g_is_dark_theme ? 1 : 0;
+    state.dab_angle = rust_overlay_get_dab_angle();
+    state.cursor_style = rust_overlay_get_cursor_style();
+    fill_gpu_cursor(&state, contentView);
+    return state;
+}
+
+// The cursor for this present, with the rules of drawCursorInDirtyRect: shown over the artboard and not over a panel. The
+// ring radius and the outline scale follow the canvas scale and the pressure.
+static void fill_gpu_cursor(GpuFrameState *state, NSView *contentView) {
+    NSPoint cursor = NSMakePoint(g_cursor_x, g_cursor_y);
+    float winHeight = (float)contentView.bounds.size.height;
+    BOOL visible = g_cursor_x >= 0 && g_cursor_y >= 0 && NSPointInRect(cursor, g_artboard_rect) && !is_point_in_ui(cursor, winHeight);
+    state->cursor_visible = visible ? 1 : 0;
+    if (!visible) return;
+    int32_t bufferWidth = 0;
+    int32_t bufferHeight = 0;
+    rust_overlay_get_canvas_size(&bufferWidth, &bufferHeight);
+    float scaleX = (bufferWidth > 0 && g_artboard_rect.size.width > 0) ? (g_artboard_rect.size.width / (float)bufferWidth) : 1.0f;
+    float pressureScale = (rust_overlay_get_size_dynamics() && g_last_pressure > 0.001f) ? fmaxf(0.08f, g_last_pressure) : 1.0f;
+    state->cursor_x_pt = g_cursor_x;
+    state->cursor_y_pt = g_cursor_y;
+    state->cursor_ring_radius_pt = fmaxf((rust_overlay_get_diameter() * 0.5f) * scaleX * pressureScale, 2.0f);
+    state->cursor_pt_per_canvas_px = scaleX * pressureScale;
+}
+
+// Asks for one present at the end of the current event. Several requests in one turn share one present. With the GPU
+// canvas off this does nothing.
+static void gpu_request_present(void) {
+    if (!g_gpu_canvas_view || g_gpu_present_pending) return;
     g_gpu_present_pending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         g_gpu_present_pending = NO;
@@ -837,50 +840,56 @@ static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int3
     });
 }
 
-// Drops the GPU canvas after a failure. The Metal and overlay views go, and the workspace paints the canvas and tail
-// and cursor as it does with SKETCH_GPU off. The reason is logged to stderr.
+// Uploads a CPU dirty rect (w or h <= 0 means the whole canvas) and schedules one present. Runs on the main thread. With the
+// GPU canvas off, does nothing.
+static void gpu_canvas_upload_and_schedule(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!g_gpu_canvas_view) return;
+    if (!rust_overlay_gpu_upload(x, y, w, h)) {
+        gpu_canvas_fallback("texture upload failed");
+        return;
+    }
+    gpu_request_present();
+}
+
+// Drops the GPU canvas after a failure. The Metal view goes and the CoreGraphics workspace is shown again, so it paints the
+// canvas, tail and cursor as it does with SKETCH_GPU off. The reason is logged to stderr.
 static void gpu_canvas_fallback(const char *reason) {
     fprintf(stderr, "[GPU canvas] falling back to CPU paint: %s\n", reason);
     rust_gpu_stroke_abandon();
     rust_gpu_canvas_disable();
     [g_gpu_canvas_view removeFromSuperview];
-    [g_cursor_overlay_view removeFromSuperview];
     g_gpu_canvas_view = nil;
-    g_cursor_overlay_view = nil;
     g_gpu_present_pending = NO;
+    g_active_workspace_view.hidden = NO;
     [g_active_workspace_view setNeedsFullRedraw];
 }
 
-// Adds the Metal view and overlay between the workspace view and the webview, then starts the presenter. If it cannot
-// start, both views are removed and the app keeps today's CPU path.
+// Adds the Metal view over the window content, below the webview and above the CoreGraphics workspace, then starts the
+// presenter. The workspace is hidden while the GPU path runs. If the presenter cannot start, the Metal view is removed and
+// the app keeps today's CPU path.
 void attach_gpu_canvas_spike(void) {
     if (!g_active_workspace_view || g_gpu_canvas_view) return;
     NSView *contentView = g_active_workspace_view.superview;
     if (!contentView) return;
 
-    NativeGpuCanvasView *metalView = [[NativeGpuCanvasView alloc] initWithFrame:g_artboard_rect];
+    NativeGpuCanvasView *metalView = [[NativeGpuCanvasView alloc] initWithFrame:contentView.bounds];
+    metalView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [contentView addSubview:metalView positioned:NSWindowAbove relativeTo:g_active_workspace_view];
-
-    NSView *overlayView = [[NativeCursorOverlayView alloc] initWithFrame:contentView.bounds];
-    overlayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [contentView addSubview:overlayView positioned:NSWindowAbove relativeTo:metalView];
 
     CGFloat scale = contentView.window.backingScaleFactor;
     if (scale <= 0) scale = 1.0;
     BOOL started = rust_gpu_canvas_start((__bridge void *)metalView,
-                                         (float)g_artboard_rect.size.width,
-                                         (float)g_artboard_rect.size.height,
+                                         (float)contentView.bounds.size.width,
+                                         (float)contentView.bounds.size.height,
                                          (float)scale);
     if (!started) {
         [metalView removeFromSuperview];
-        [overlayView removeFromSuperview];
         return;
     }
     g_gpu_canvas_view = metalView;
-    g_cursor_overlay_view = overlayView;
+    g_active_workspace_view.hidden = YES;
     gpu_canvas_upload_and_schedule(0, 0, 0, 0);
     sync_gpu_canvas_frame();
-    [g_active_workspace_view setNeedsFullRedraw];
 }
 
 void set_native_overlay_modal_open(bool is_open) {
@@ -958,7 +967,7 @@ void set_workspace_theme(bool is_dark) {
     g_is_dark_theme = is_dark;
     if (g_active_workspace_view) {
         void (^applyBlock)(void) = ^{
-            [g_active_workspace_view setNeedsDisplay:YES];
+            [g_active_workspace_view setNeedsFullRedraw];
         };
         if ([NSThread isMainThread]) {
             applyBlock();
@@ -1008,6 +1017,17 @@ void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr) {
                     [(id)webView performSelector:@selector(setUnderPageBackgroundColor:) withObject:[NSColor clearColor]];
                 }
             } @catch (id ex) {}
+
+            // Diagnostic (SKETCH_HIDE_WEBVIEW=1): hides the WKWebView two seconds after startup, to see whether the web layer
+            // adds delay. Drawing input is unaffected: the event monitor below sees each event in this window before AppKit
+            // hit-tests it, and a stroke it consumes never reaches the webview.
+            const char *hideWebView = getenv("SKETCH_HIDE_WEBVIEW");
+            if (hideWebView && strcmp(hideWebView, "1") == 0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    webView.hidden = YES;
+                    NSLog(@"[NativeOverlay] SKETCH_HIDE_WEBVIEW: WKWebView hidden");
+                });
+            }
 
             // Immediate initial repaint to paint workspace theme backdrop right on launch
             [workspaceView setNeedsDisplay:YES];
@@ -1059,7 +1079,7 @@ void setup_native_canvas_overlay(void *ns_window_ptr, void *ns_view_ptr) {
                                 g_cursor_y = (float)loc.y;
                                 [g_active_workspace_view invalidateCursorFromX:oldCursorX y:oldCursorY toX:g_cursor_x y:g_cursor_y];
                             } else if (g_cursor_x >= 0) {
-                                [g_active_workspace_view setNeedsOverlayDisplayInRect:[g_active_workspace_view cursorRectAtX:g_cursor_x y:g_cursor_y]];
+                                [g_active_workspace_view invalidateDisplayInRect:[g_active_workspace_view cursorRectAtX:g_cursor_x y:g_cursor_y]];
                                 g_cursor_x = -100.0f;
                                 g_cursor_y = -100.0f;
                             }

@@ -7,6 +7,9 @@
 //! as CoreGraphics draws them. Filtering: trilinear mips. Each mip is a 2x2 box average of the level above, so a zoomed-out
 //! page averages source pixels like CG's high-quality downscale. Upscaling is bilinear.
 
+use crate::cursor::{capsule_vertices, cursor_strokes, CursorFrame};
+use crate::scene::SceneFrame;
+use crate::scene_pass::{scene_pipeline, ScenePasses};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,7 +83,7 @@ impl ViewUniform {
 //     average. Mips are not used here, so a fine hatch does not blur differently from CG.
 //   - reduced further: trilinear from the mip chain (the taps would be too many, and the mips are box averages).
 // The corner coverage is an anti-aliased rounded-rect distance.
-const PRESENT_SHADER: &str = r#"
+pub(crate) const PRESENT_SHADER: &str = r#"
 const MAX_TAPS: f32 = 16.0;
 
 struct View {
@@ -261,6 +264,9 @@ pub struct CanvasPresenter {
     present_pipeline: wgpu::RenderPipeline,
     downsample_layout: wgpu::BindGroupLayout,
     downsample_pipeline: wgpu::RenderPipeline,
+    /// Canvas pass for the one-surface scene: the present shader, alpha-blended over the background.
+    canvas_over: wgpu::RenderPipeline,
+    scene: ScenePasses,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     canvas: Option<CanvasTexture>,
@@ -286,7 +292,7 @@ fn bind_layout_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayo
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None }
 }
 
-fn present_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+pub(crate) fn present_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let entries = [
         bind_layout_entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
         bind_layout_entry(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
@@ -360,6 +366,16 @@ impl CanvasPresenter {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let canvas_over = scene_pipeline(
+            &device,
+            "canvas_over",
+            &present_layout,
+            PRESENT_SHADER,
+            ("vs_main", "fs_main"),
+            &[],
+            wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL },
+        );
+        let scene = ScenePasses::new(&device, format);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("canvas_view_uniform"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -376,6 +392,8 @@ impl CanvasPresenter {
             present_pipeline,
             downsample_layout,
             downsample_pipeline,
+            canvas_over,
+            scene,
             sampler,
             uniform,
             canvas: None,
@@ -605,22 +623,85 @@ impl CanvasPresenter {
         self.target.take()
     }
 
-    /// Records the canvas draw with `view` into `frame` and submits it. Only the submit and the uniform write touch
-    /// this presenter; the caller presents the frame afterwards, outside any lock.
-    pub fn draw_frame(&self, frame: &AcquiredFrame, view: &ViewUniform) -> Result<(), String> {
+    /// Records the whole scene (backdrop, shadow, paper, canvas, cursor) into `frame` and submits it. Only the submit
+    /// and the uniform and vertex writes touch this presenter; the caller presents the frame afterwards, outside any lock.
+    pub fn draw_frame(&mut self, frame: &AcquiredFrame, scene: &SceneFrame) -> Result<(), String> {
         self.check_healthy()?;
-        self.write_uniform(view);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas_present") });
-        self.draw_canvas(&mut encoder, &frame.view);
+        let cursor = self.prepare_scene(scene, frame.size());
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scene_present") });
+        self.record_scene(&mut encoder, &frame.view, cursor);
         self.queue.submit(Some(encoder.finish()));
         Ok(())
     }
 
-    /// Encodes and submits one draw into a new `width` x `height` BGRA8 texture, without waiting. Benches time this.
-    pub fn draw_to_texture(&mut self, width: u32, height: u32, view: &ViewUniform) -> Result<wgpu::Texture, String> {
+    /// Writes this frame's uniforms and cursor vertices. Returns the cursor's vertex counts (dark, total) when a cursor
+    /// is drawn, else None.
+    fn prepare_scene(&mut self, scene: &SceneFrame, size: (u32, u32)) -> Option<(u32, u32)> {
+        self.scene.write_uniform(&self.queue, &scene.layout.uniform());
+        self.write_uniform(&scene.layout.canvas_view());
+        self.upload_cursor(scene.cursor.as_ref(), size)
+    }
+
+    /// Builds the cursor's capsules for this frame and uploads them. Dark capsules come first in the buffer.
+    fn upload_cursor(&mut self, cursor: Option<&CursorFrame>, size: (u32, u32)) -> Option<(u32, u32)> {
+        let strokes = cursor_strokes(cursor?);
+        let mut vertices = capsule_vertices(&strokes.dark);
+        let dark_count = vertices.len() as u32;
+        vertices.extend(capsule_vertices(&strokes.light));
+        if vertices.is_empty() {
+            return None;
+        }
+        self.scene.ensure_mask(&self.device, size.0, size.1);
+        self.scene.upload_vertices(&self.device, &self.queue, &vertices);
+        Some((dark_count, vertices.len() as u32))
+    }
+
+    /// Records the cursor mask (when there is a cursor) and the frame pass: backdrop, canvas, then cursor.
+    fn record_scene(&self, encoder: &mut wgpu::CommandEncoder, target_view: &wgpu::TextureView, cursor: Option<(u32, u32)>) {
+        if let Some((dark_count, total)) = cursor {
+            self.scene.record_mask(encoder, dark_count, total);
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene_frame_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.scene.draw_background(&mut pass);
+        if let Some(canvas) = &self.canvas {
+            pass.set_pipeline(&self.canvas_over);
+            pass.set_bind_group(0, &canvas.present_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        if cursor.is_some() {
+            self.scene.draw_cursor(&mut pass);
+        }
+    }
+
+    /// Renders the whole scene into an offscreen BGRA8 target the size of `scene.layout.surface_px` and reads it back.
+    /// Blocks on the GPU, so it is for tests and the PNG example only.
+    pub fn render_scene_offscreen(&mut self, scene: &SceneFrame) -> Result<Vec<u8>, String> {
         self.check_healthy()?;
-        self.write_uniform(view);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let [width, height] = scene.layout.surface_px;
+        let texture = self.create_target(width, height);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let cursor = self.prepare_scene(scene, (width, height));
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scene_offscreen") });
+        self.record_scene(&mut encoder, &view, cursor);
+        self.queue.submit(Some(encoder.finish()));
+        self.read_back(&texture, width, height)
+    }
+
+    /// A `width` x `height` BGRA8 render target that can be copied out of.
+    fn create_target(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("canvas_offscreen_target"),
             size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -630,7 +711,14 @@ impl CanvasPresenter {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
-        });
+        })
+    }
+
+    /// Encodes and submits one draw into a new `width` x `height` BGRA8 texture, without waiting. Benches time this.
+    pub fn draw_to_texture(&mut self, width: u32, height: u32, view: &ViewUniform) -> Result<wgpu::Texture, String> {
+        self.check_healthy()?;
+        self.write_uniform(view);
+        let texture = self.create_target(width, height);
         let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas_offscreen_draw") });
         self.draw_canvas(&mut encoder, &target_view);
@@ -642,6 +730,11 @@ impl CanvasPresenter {
     /// for tests and benches only, never the app's present path.
     pub fn render_offscreen(&mut self, width: u32, height: u32, view: &ViewUniform) -> Result<Vec<u8>, String> {
         let texture = self.draw_to_texture(width, height, view)?;
+        self.read_back(&texture, width, height)
+    }
+
+    /// Copies `texture` (BGRA8, `width` x `height`) to the CPU and returns its rows tightly packed. Blocks on the GPU.
+    fn read_back(&self, texture: &wgpu::Texture, width: u32, height: u32) -> Result<Vec<u8>, String> {
         let row_bytes = width as usize * 4;
         let padded_row = row_bytes.div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

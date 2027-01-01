@@ -11,9 +11,12 @@
 //! draw encode and submit, never while it waits for a drawable, and never while it holds the slot lock.
 
 use crate::frame_timing::{self, Kind};
-use sketch_gpu::surface::surface_pixels;
+use crate::settings::CursorStyle;
+use crate::tip_outline_overlay::shared_outline;
+use sketch_gpu::cursor::{CursorFrame, CursorShape};
 use sketch_gpu::present::clamp_rect;
-use sketch_gpu::{AcquiredFrame, CanvasPresenter, Swapchain, ViewUniform};
+use sketch_gpu::surface::surface_pixels;
+use sketch_gpu::{AcquiredFrame, CanvasPresenter, SceneFrame, SceneLayout, Swapchain};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, Condvar, Mutex};
@@ -30,12 +33,44 @@ const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(4);
 /// the render thread could present once per input event. 8 ms is about 120 Hz, the same rate as the stroke timer.
 const IMMEDIATE_MIN_INTERVAL: Duration = Duration::from_millis(8);
 
+/// The native side's state for one frame, in AppKit units (points, window space with y up). Filled on the main thread and
+/// read only during `rust_gpu_canvas_present`. `scene_from_state` turns it into device px. Field order and types match
+/// `GpuFrameState` in native_overlay.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuFrameState {
+    /// Drawable (content view) size in points.
+    pub view_width_pt: f32,
+    pub view_height_pt: f32,
+    /// Backing scale: device px per point.
+    pub px_per_pt: f32,
+    /// Artboard rect in window points, y up.
+    pub artboard_x_pt: f32,
+    pub artboard_y_pt: f32,
+    pub artboard_w_pt: f32,
+    pub artboard_h_pt: f32,
+    /// Non-zero for the dark theme.
+    pub dark: u8,
+    /// Non-zero when the cursor is drawn (over the artboard and not over a panel).
+    pub cursor_visible: u8,
+    pub cursor_x_pt: f32,
+    pub cursor_y_pt: f32,
+    /// Ring radius in points with pressure applied. Used when no outline is shown.
+    pub cursor_ring_radius_pt: f32,
+    /// Points per canvas px for the outline: zoom times pressure.
+    pub cursor_pt_per_canvas_px: f32,
+    /// Live dab angle in radians.
+    pub dab_angle: f32,
+    /// `CursorStyle` discriminant.
+    pub cursor_style: u8,
+    /// Age of the newest input event in ms. Negative when this frame carries no input.
+    pub input_age_ms: f64,
+}
+
 /// One frame's state from the main thread. The render thread draws the newest one only.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PresentRequest {
-    pub view: ViewUniform,
-    /// Swapchain size in pixels the view was laid out for.
-    pub surface_px: [u32; 2],
+    pub scene: SceneFrame,
     /// When the newest input event that this frame shows arrived. `None` for repaints that carry no input.
     pub input_at: Option<Instant>,
     pub handed_off: Instant,
@@ -70,7 +105,7 @@ impl PresentSlot {
         if let Some(error) = &state.failed {
             return Err(error.clone());
         }
-        let input_at = newer_input(state.pending.and_then(|older| older.input_at), request.input_at);
+        let input_at = newer_input(state.pending.as_ref().and_then(|older| older.input_at), request.input_at);
         state.pending = Some(PresentRequest { input_at, ..request });
         self.wake.notify_one();
         Ok(())
@@ -99,7 +134,7 @@ impl PresentSlot {
     fn requeue(&self, request: PresentRequest) {
         if let Ok(mut state) = self.state.lock() {
             let newer = state.pending.take();
-            let input_at = newer_input(request.input_at, newer.and_then(|r| r.input_at));
+            let input_at = newer_input(request.input_at, newer.as_ref().and_then(|r| r.input_at));
             state.pending = Some(PresentRequest { input_at, ..newer.unwrap_or(request) });
             self.wake.notify_one();
         }
@@ -233,9 +268,10 @@ fn render_once(slot: &PresentSlot, swapchain: &mut Swapchain) -> Result<(), Stri
     let Some(request) = slot.take_request() else {
         return Ok(());
     };
-    if request.surface_px != [swapchain.size().0, swapchain.size().1] {
+    let surface_px = request.scene.layout.surface_px;
+    if surface_px != [swapchain.size().0, swapchain.size().1] {
         drop(frame);
-        swapchain.resize(request.surface_px[0], request.surface_px[1]);
+        swapchain.resize(surface_px[0], surface_px[1]);
         slot.requeue(request);
         return Ok(());
     }
@@ -250,7 +286,7 @@ fn draw_and_present(swapchain: &Swapchain, frame: AcquiredFrame, request: &Prese
     if let Some(input_at) = request.input_at {
         frame_timing::record(Kind::FrameInputAge, input_at.elapsed().as_secs_f64() * 1000.0);
     }
-    let drawn = with_presenter(|presenter| presenter.draw_frame(&frame, &request.view));
+    let drawn = with_presenter(|presenter| presenter.draw_frame(&frame, &request.scene));
     match drawn {
         None => return Ok(()),
         Some(Err(error)) => return Err(error),
@@ -264,35 +300,69 @@ fn draw_and_present(swapchain: &Swapchain, frame: AcquiredFrame, request: &Prese
     Ok(())
 }
 
-/// Places the artboard in the visible view and queues a present on the render thread, then returns without waiting for
-/// the GPU. The origin and size are in device px, with the origin at the artboard's top-left relative to the view (y
-/// down). `input_age_ms` is how old the newest input event is at this call (`< 0` when this call carries no input).
-/// The swapchain is resized on the render thread when the view's pixel size changes. Returns false when the GPU path
-/// failed and must be dropped.
+/// Converts the native frame state to the scene to draw. Runs on the main thread: reading the tip outline takes the
+/// session lock, which the render thread never holds. The render thread gets only the finished scene.
+pub fn scene_from_state(state: &GpuFrameState) -> SceneFrame {
+    let layout = SceneLayout::from_points(
+        [state.view_width_pt, state.view_height_pt],
+        state.px_per_pt,
+        [state.artboard_x_pt, state.artboard_y_pt, state.artboard_w_pt, state.artboard_h_pt],
+        state.dark != 0,
+    );
+    let cursor = (state.cursor_visible != 0).then(|| cursor_frame(state, &layout, outline_for_style(state.cursor_style)));
+    SceneFrame { layout, cursor }
+}
+
+/// The brush's outline when the tip-outline style is chosen and the brush has one. Reads the session, so main thread only.
+fn outline_for_style(cursor_style: u8) -> Option<Arc<[(f32, f32)]>> {
+    if cursor_style == CursorStyle::TipOutline as u8 { shared_outline() } else { None }
+}
+
+fn cursor_frame(state: &GpuFrameState, layout: &SceneLayout, outline: Option<Arc<[(f32, f32)]>>) -> CursorFrame {
+    CursorFrame {
+        centre_px: layout.point_px([state.cursor_x_pt, state.cursor_y_pt]),
+        px_per_pt: layout.px_per_pt,
+        shape: cursor_shape(state, outline),
+    }
+}
+
+/// Crosshair when chosen. Otherwise the outline when there is one, else the ring, as the CG path falls back.
+fn cursor_shape(state: &GpuFrameState, outline: Option<Arc<[(f32, f32)]>>) -> CursorShape {
+    if state.cursor_style == CursorStyle::CrosshairDot as u8 {
+        return CursorShape::Crosshair;
+    }
+    match outline {
+        Some(points) => CursorShape::Outline { points, angle: state.dab_angle, pt_per_canvas_px: state.cursor_pt_per_canvas_px },
+        None => CursorShape::Ring { radius_pt: state.cursor_ring_radius_pt },
+    }
+}
+
+/// The input time for an age in ms. `None` for a negative or non-finite age, which means no input in this frame.
+fn input_time(age_ms: f64, now: Instant) -> Option<Instant> {
+    if !(age_ms.is_finite() && age_ms >= 0.0) {
+        return None;
+    }
+    Duration::try_from_secs_f64(age_ms / 1000.0).ok().and_then(|age| now.checked_sub(age))
+}
+
+/// Queues the whole scene (backdrop, paper shadow, paper, canvas, cursor) for the render thread to draw and present, then
+/// returns without waiting for the GPU. `state` is read during the call only. Returns false when the GPU path failed and
+/// the caller must drop it.
+///
+/// # Safety
+/// `state` must be null or point to a valid `GpuFrameState`.
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_gpu_canvas_present_view(
-    width_pt: f32,
-    height_pt: f32,
-    scale: f32,
-    origin_x_px: f32,
-    origin_y_px: f32,
-    size_w_px: f32,
-    size_h_px: f32,
-    radius_px: f32,
-    input_age_ms: f64,
-) -> bool {
+pub unsafe extern "C" fn rust_gpu_canvas_present(state: *const GpuFrameState) -> bool {
+    let Some(state) = (unsafe { state.as_ref() }) else {
+        return false;
+    };
     let Some(slot) = PRESENT_SLOT.lock().ok().and_then(|guard| guard.clone()) else {
         return false;
     };
     let handed_off = Instant::now();
-    let input_at = (input_age_ms >= 0.0)
-        .then(|| Duration::try_from_secs_f64(input_age_ms / 1000.0).ok())
-        .flatten()
-        .and_then(|age| handed_off.checked_sub(age));
     let request = PresentRequest {
-        view: ViewUniform::new([origin_x_px, origin_y_px], [size_w_px, size_h_px], radius_px),
-        surface_px: [surface_pixels(width_pt, scale), surface_pixels(height_pt, scale)],
-        input_at,
+        scene: scene_from_state(state),
+        input_at: input_time(state.input_age_ms, handed_off),
         handed_off,
     };
     match slot.submit(request) {
@@ -398,7 +468,8 @@ mod tests {
     #[test]
     fn disable_without_a_presenter_does_nothing() {
         rust_gpu_canvas_disable();
-        assert!(!rust_gpu_canvas_present_view(10.0, 10.0, 1.0, 0.0, 0.0, 10.0, 10.0, 0.0, -1.0));
+        assert!(!unsafe { rust_gpu_canvas_present(std::ptr::null()) });
+        assert!(!unsafe { rust_gpu_canvas_present(&GpuFrameState::default()) });
     }
 
     #[test]
@@ -419,12 +490,8 @@ mod tests {
     }
 
     fn request_at(x: f32, input_at: Option<Instant>) -> PresentRequest {
-        PresentRequest {
-            view: ViewUniform::new([x, 0.0], [10.0, 10.0], 0.0),
-            surface_px: [10, 10],
-            input_at,
-            handed_off: Instant::now(),
-        }
+        let layout = SceneLayout { surface_px: [10, 10], px_per_pt: 1.0, view_height_pt: 10.0, artboard_px: [x, 0.0, 10.0, 10.0], dark: false };
+        PresentRequest { scene: SceneFrame { layout, cursor: None }, input_at, handed_off: Instant::now() }
     }
 
     #[test]
@@ -434,7 +501,7 @@ mod tests {
         slot.submit(request_at(1.0, older_input)).unwrap();
         slot.submit(request_at(2.0, None)).unwrap();
         let taken = slot.take_request().expect("one request pending");
-        assert_eq!(taken.view.origin_px, [2.0, 0.0]);
+        assert_eq!(taken.scene.layout.artboard_px[0], 2.0);
         assert_eq!(taken.input_at, older_input, "a repaint without input keeps the earlier input time");
         assert!(slot.take_request().is_none());
     }
@@ -456,7 +523,7 @@ mod tests {
         let taken = slot.take_request().unwrap();
         slot.submit(request_at(4.0, None)).unwrap();
         slot.requeue(taken);
-        assert_eq!(slot.take_request().unwrap().view.origin_px, [4.0, 0.0]);
+        assert_eq!(slot.take_request().unwrap().scene.layout.artboard_px[0], 4.0);
     }
 
     #[test]
@@ -466,5 +533,82 @@ mod tests {
         assert_eq!(slot.submit(request_at(0.0, None)).unwrap_err(), "device lost");
         slot.request_shutdown();
         assert!(!slot.wait_for_request(), "shutdown returns without blocking");
+    }
+
+    fn visible_state() -> GpuFrameState {
+        GpuFrameState {
+            view_width_pt: 200.0,
+            view_height_pt: 100.0,
+            px_per_pt: 2.0,
+            artboard_x_pt: 10.0,
+            artboard_y_pt: 20.0,
+            artboard_w_pt: 100.0,
+            artboard_h_pt: 50.0,
+            cursor_visible: 1,
+            cursor_x_pt: 30.0,
+            cursor_y_pt: 40.0,
+            cursor_ring_radius_pt: 5.0,
+            cursor_pt_per_canvas_px: 0.5,
+            cursor_style: CursorStyle::Circle as u8,
+            ..GpuFrameState::default()
+        }
+    }
+
+    #[test]
+    fn scene_from_state_places_the_artboard_top_left_in_device_px() {
+        let scene = scene_from_state(&visible_state());
+        assert_eq!(scene.layout.surface_px, [400, 200]);
+        // Top edge is 100 - (20 + 50) = 30 pt down, at 2 px per pt.
+        assert_eq!(scene.layout.artboard_px, [20.0, 60.0, 200.0, 100.0]);
+    }
+
+    #[test]
+    fn cursor_is_placed_with_y_flipped_and_is_a_ring_for_the_circle_style() {
+        let scene = scene_from_state(&visible_state());
+        let cursor = scene.cursor.expect("cursor shown");
+        assert_eq!(cursor.centre_px, [60.0, 120.0]);
+        assert_eq!(cursor.shape, CursorShape::Ring { radius_pt: 5.0 });
+    }
+
+    #[test]
+    fn hidden_cursor_and_zero_state_draw_no_cursor() {
+        let hidden = GpuFrameState { cursor_visible: 0, ..visible_state() };
+        assert!(scene_from_state(&hidden).cursor.is_none());
+        let zero = scene_from_state(&GpuFrameState::default());
+        assert_eq!(zero.layout.surface_px, [1, 1]);
+        assert!(zero.cursor.is_none());
+    }
+
+    #[test]
+    fn crosshair_style_selects_the_crosshair_even_with_an_outline() {
+        let state = GpuFrameState { cursor_style: CursorStyle::CrosshairDot as u8, ..visible_state() };
+        let outline: Arc<[(f32, f32)]> = Arc::from(vec![(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]);
+        assert_eq!(cursor_shape(&state, Some(outline)), CursorShape::Crosshair);
+    }
+
+    #[test]
+    fn outline_is_used_when_present_and_the_ring_when_not() {
+        let state = GpuFrameState { cursor_style: CursorStyle::TipOutline as u8, ..visible_state() };
+        assert_eq!(cursor_shape(&state, None), CursorShape::Ring { radius_pt: 5.0 });
+        let outline: Arc<[(f32, f32)]> = Arc::from(vec![(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]);
+        let shape = cursor_shape(&state, Some(Arc::clone(&outline)));
+        assert_eq!(shape, CursorShape::Outline { points: outline, angle: 0.0, pt_per_canvas_px: 0.5 });
+    }
+
+    #[test]
+    fn only_the_tip_outline_style_reads_the_outline() {
+        assert!(outline_for_style(CursorStyle::Circle as u8).is_none());
+        assert!(outline_for_style(CursorStyle::CrosshairDot as u8).is_none());
+    }
+
+    #[test]
+    fn input_time_rejects_negative_and_non_finite_ages() {
+        let now = Instant::now();
+        assert!(input_time(-1.0, now).is_none());
+        assert!(input_time(f64::NAN, now).is_none());
+        assert!(input_time(f64::INFINITY, now).is_none());
+        assert_eq!(input_time(0.0, now), Some(now));
+        let five_ms_ago = input_time(5.0, now).expect("valid age");
+        assert_eq!(now.duration_since(five_ms_ago), Duration::from_millis(5));
     }
 }

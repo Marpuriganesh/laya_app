@@ -393,6 +393,21 @@ pub extern "C" fn rust_overlay_get_pixels(out_width: *mut i32, out_height: *mut 
     }
 }
 
+/// Canvas size in px, read without settling pending GPU readbacks. Per-event code on the GPU path uses this in place of
+/// `rust_overlay_get_pixels`, which can block. Writes nothing when no session exists or a pointer is null.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_overlay_get_canvas_size(out_width: *mut i32, out_height: *mut i32) {
+    let guard = GLOBAL_SESSION.lock().unwrap();
+    if let Some(session) = guard.as_ref() {
+        if !out_width.is_null() {
+            unsafe { *out_width = session.stack.width as i32 };
+        }
+        if !out_height.is_null() {
+            unsafe { *out_height = session.stack.height as i32 };
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_overlay_get_diameter() -> f32 {
     let guard = GLOBAL_SESSION.lock().unwrap();
@@ -1574,6 +1589,16 @@ pub fn rust_brush_get_telemetry() -> Option<StrokeTelemetryDto> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canvas_size_getter_accepts_null_pointers_and_never_reports_a_negative_size() {
+        // Tests share one global session, so only the contract is checked: null is safe and a written size is not negative.
+        rust_overlay_get_canvas_size(std::ptr::null_mut(), std::ptr::null_mut());
+        let (mut width, mut height) = (-7_i32, -9_i32);
+        rust_overlay_get_canvas_size(&mut width, &mut height);
+        assert!(width == -7 || width > 0, "width {width}");
+        assert!(height == -9 || height > 0, "height {height}");
+    }
+
     use super::*;
 
     /// A stroke started now reports whether the native engine painted it. Uses the shared session, so only one test does this.

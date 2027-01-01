@@ -105,6 +105,28 @@ pub extern "C" fn rust_overlay_sync_tip_outline(out_radius: *mut f32) -> u32 {
     cache.generation
 }
 
+/// Outline points shared with the GPU cursor, as `(generation, points)`. Copied only when the generation changes.
+static SHARED_OUTLINE: Mutex<Option<(u32, Option<Arc<[(f32, f32)]>>)>> = Mutex::new(None);
+
+/// The cached outline as shared points, synced with the active brush first. `None` when there is no outline (a tiny brush,
+/// no tip, or fewer than three points), so the caller draws the ring. Takes the session lock, so call it on the main
+/// thread only, never from the render thread.
+pub fn shared_outline() -> Option<Arc<[(f32, f32)]>> {
+    let generation = rust_overlay_sync_tip_outline(std::ptr::null_mut());
+    let mut shared = SHARED_OUTLINE.lock().ok()?;
+    if let Some((cached, points)) = shared.as_ref() {
+        if *cached == generation {
+            return points.clone();
+        }
+    }
+    let points = {
+        let cache = TIP_OUTLINE.lock().ok()?;
+        (cache.points.len() >= 3).then(|| Arc::from(cache.points.as_slice()))
+    };
+    *shared = Some((generation, points.clone()));
+    points
+}
+
 /// Copies the cached outline as interleaved x, y pairs into `dst` (up to `capacity` pairs). Returns the pair count.
 /// Pass null `dst` to get the count only.
 #[unsafe(no_mangle)]
