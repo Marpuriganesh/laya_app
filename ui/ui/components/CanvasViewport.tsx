@@ -511,8 +511,9 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       return;
     }
 
-    // 2. Viewport pan if Middle Click, Hand tool, Spacebar hold, Alt key, or primary drag on container
-    if (e.button === 1 || (e.buttons & 4) !== 0 || e.button === 0 || activeTool === "hand" || isSpaceDownRef.current || e.altKey) {
+    // 2. Viewport pan if Middle Click, Hand tool, Spacebar hold, or Alt key.
+    // A plain primary-button drag outside the paper does not pan (it is a no-op).
+    if (e.button === 1 || (e.buttons & 4) !== 0 || activeTool === "hand" || isSpaceDownRef.current || e.altKey) {
       if (e.button === 1 || (e.buttons & 4) !== 0) {
         e.preventDefault();
       }
