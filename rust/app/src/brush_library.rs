@@ -836,3 +836,115 @@ mod tests {
         assert!(loaded.folders[0].brush_tags.is_empty());
     }
 }
+
+/// A bundle imported before tags were stored, then imported again with its manifest, and a delete in between.
+#[cfg(test)]
+mod bundle_reimport_tests {
+    use super::*;
+    use crate::brush_library_delete::delete_folders;
+    use crate::preset_import::{import_file, ImportTargets};
+    use crate::preset_store::test_support::{sample, TestDir};
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    /// The folders the importer writes to, as in `preset_import.rs`.
+    const PRESET_FOLDER: &str = "paintoppresets";
+    const BRUSH_FOLDER: &str = "brushes";
+    const PATTERN_FOLDER: &str = "patterns";
+
+    const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+ <manifest:file-entry manifest:media-type="application/x-krita-resourcebundle" manifest:full-path="/"/>
+ <manifest:file-entry manifest:media-type="paintoppresets" manifest:full-path="paintoppresets/Ink.kpp"><manifest:tags><manifest:tag>Ink</manifest:tag></manifest:tags></manifest:file-entry>
+ <manifest:file-entry manifest:media-type="paintoppresets" manifest:full-path="paintoppresets/Pen.kpp"><manifest:tags><manifest:tag>Ink</manifest:tag><manifest:tag>Pen</manifest:tag></manifest:tags></manifest:file-entry>
+</manifest:manifest>"#;
+
+    /// A real-shaped `.bundle` zip: `META-INF/manifest.xml` (optional) plus two presets.
+    fn bundle_file(dir: &Path, with_manifest: bool) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let mut entries: Vec<(&str, Vec<u8>)> = vec![("paintoppresets/Ink.kpp", sample()), ("paintoppresets/Pen.kpp", sample())];
+        if with_manifest {
+            entries.push(("META-INF/manifest.xml", MANIFEST.as_bytes().to_vec()));
+        }
+        for (name, bytes) in &entries {
+            writer.start_file(*name, SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        let path = dir.join("Ink Set.bundle");
+        fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    /// Imports the bundle the way the app does and records it. Returns the report for assertions.
+    fn import(root: &TestDir, source: &Path, presets: &Path) -> ImportReport {
+        let brushes = root.path().join(BRUSH_FOLDER);
+        let patterns = root.path().join(PATTERN_FOLDER);
+        for dir in [presets, brushes.as_path(), patterns.as_path()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let targets = ImportTargets { presets, brushes: &brushes, patterns: &patterns };
+        let report = import_file(source, targets).unwrap();
+        let name = source.file_name().unwrap().to_string_lossy().into_owned();
+        record_import(root.path(), &name, &report);
+        report
+    }
+
+    fn bundle_folders(state: &LibraryState) -> Vec<&LibraryFolder> {
+        state.folders.iter().filter(|folder| folder.kind == FolderKind::Bundle).collect()
+    }
+
+    #[test]
+    fn reimporting_a_bundle_from_before_tags_adds_tags_without_duplicates() {
+        let root = TestDir::new("bundle_reimport_tags");
+        let presets = root.path().join(PRESET_FOLDER);
+        let old_file = bundle_file(&root.path().join("before"), false);
+        let new_file = bundle_file(&root.path().join("after"), true);
+
+        import(&root, &old_file, &presets);
+        let before = load(root.path());
+        assert_eq!(bundle_folders(&before).len(), 1);
+        assert!(before.folders[0].tags.is_empty());
+
+        let report = import(&root, &new_file, &presets);
+        assert!(report.added.is_empty(), "identical presets must not be added again");
+        let after = load(root.path());
+        assert_eq!(bundle_folders(&after).len(), 1, "no second bundle folder");
+        assert_eq!(after.folders.len(), 1);
+        let folder = &after.folders[0];
+        assert_eq!(folder.id, before.folders[0].id);
+        assert_eq!(folder.tags, ["Ink", "Pen"]);
+        assert_eq!(folder.brush_tags["Ink.kpp"], ["Ink"]);
+        assert_eq!(folder.brush_tags["Pen.kpp"], ["Ink", "Pen"]);
+        assert_eq!(after.membership["Ink.kpp"], folder.id);
+        assert_eq!(after.membership["Pen.kpp"], folder.id);
+
+        // A third import changes nothing.
+        import(&root, &new_file, &presets);
+        assert_eq!(load(root.path()), after);
+    }
+
+    #[test]
+    fn a_deleted_bundle_can_be_imported_again_and_gets_its_tags() {
+        let root = TestDir::new("bundle_delete_reimport");
+        let presets = root.path().join(PRESET_FOLDER);
+        let bundle = bundle_file(&root.path().join("source"), true);
+        import(&root, &bundle, &presets);
+        let bundle_id = load(root.path()).folders[0].id.clone();
+
+        update(root.path(), |state| delete_folders(state, &presets, &bundle_id, "2024-05-01", 1_714_521_600).map(|_| ())).unwrap();
+        let deleted = load(root.path());
+        assert!(bundle_folders(&deleted).is_empty());
+        assert!(deleted.membership.is_empty());
+        assert!(!presets.join("Ink.kpp").exists(), "brush files left the presets folder");
+
+        let report = import(&root, &bundle, &presets);
+        assert_eq!(report.added.len(), 2, "the deleted presets are imported again");
+        let again = load(root.path());
+        assert_eq!(bundle_folders(&again).len(), 1);
+        let folder = &again.folders[0];
+        assert_eq!(folder.tags, ["Ink", "Pen"]);
+        assert_eq!(folder.brush_tags["Pen.kpp"], ["Ink", "Pen"]);
+        assert_eq!(again.membership["Pen.kpp"], folder.id);
+    }
+}

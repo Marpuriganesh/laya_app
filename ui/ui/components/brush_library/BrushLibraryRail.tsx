@@ -5,7 +5,7 @@
  * While searching the rail is disabled, because the list then shows matches from every folder.
  */
 
-import { useEffect, useState, type FC, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FC, type KeyboardEvent, type PointerEvent } from "react";
 import { Brush, ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, Star, Tag, Trash2 } from "lucide-react";
 import type { LibraryGroup, LibraryGroupKind, RailRow } from "@/ui/stores/brush_library_groups";
 import { validateFolderName } from "@/ui/stores/brush_library_groups";
@@ -27,6 +27,17 @@ const GROUP_ICONS: Record<LibraryGroupKind, typeof Folder> = {
 
 /** The inline name field: a new folder (top level or under `parentId`) or a rename of `folderId`. */
 export type FolderEdit = { mode: "new"; parentId: string | null } | { mode: "rename"; folderId: string };
+
+/** A pen or touch press this long opens the folder menu (touch and pen have no right click). */
+const PRESS_HOLD_MS = 500;
+/** A press that moves farther than this is a drag or a scroll, not a long press. */
+const PRESS_SLOP_PX = 8;
+
+interface PendingPress {
+  timer: number;
+  x: number;
+  y: number;
+}
 
 interface FolderMenu {
   group: LibraryGroup;
@@ -71,6 +82,7 @@ export const BrushLibraryRail: FC<BrushLibraryRailProps> = ({
   const [draft, setDraft] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
   const [menu, setMenu] = useState<FolderMenu | null>(null);
+  const pressRef = useRef<PendingPress | null>(null);
 
   // Keep the native overlay's hit rects in step with the menu.
   useEffect(() => {
@@ -155,6 +167,31 @@ export const BrushLibraryRail: FC<BrushLibraryRailProps> = ({
     setMenu({ group, x, y });
   };
 
+  const cancelPress = () => {
+    if (!pressRef.current) return;
+    window.clearTimeout(pressRef.current.timer);
+    pressRef.current = null;
+  };
+
+  // A pen or touch press held still opens the menu. Mouse users have the right click and the "..." button.
+  const startPress = (event: PointerEvent<HTMLDivElement>, group: LibraryGroup) => {
+    if (event.pointerType === "mouse" || (group.kind !== "user" && group.kind !== "bundle")) return;
+    cancelPress();
+    const { clientX: x, clientY: y } = event;
+    const timer = window.setTimeout(() => {
+      pressRef.current = null;
+      openMenu(group, x, y);
+    }, PRESS_HOLD_MS);
+    pressRef.current = { timer, x, y };
+  };
+
+  const moveWhilePressed = (event: PointerEvent<HTMLDivElement>) => {
+    const press = pressRef.current;
+    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > PRESS_SLOP_PX) cancelPress();
+  };
+
+  useEffect(() => cancelPress, []);
+
   const renderRow = ({ group, depth }: RailRow) => {
     const isSelected = !disabled && group.id === selectedId;
     const Icon = GROUP_ICONS[group.kind];
@@ -172,8 +209,13 @@ export const BrushLibraryRail: FC<BrushLibraryRailProps> = ({
           onContextMenu={(event) => {
             if (!hasMenu) return;
             event.preventDefault();
+            cancelPress();
             openMenu(group, event.clientX, event.clientY);
           }}
+          onPointerDown={(event) => startPress(event, group)}
+          onPointerMove={moveWhilePressed}
+          onPointerUp={cancelPress}
+          onPointerCancel={cancelPress}
           className={`group relative flex items-center min-w-0 rounded-lg ${depth === 1 ? "pl-5" : ""} ${isDropTarget ? "ring-2 ring-blue-500 bg-blue-500/10" : ""}`}
         >
           {canCollapse ? (
@@ -222,7 +264,7 @@ export const BrushLibraryRail: FC<BrushLibraryRailProps> = ({
               aria-label={`Folder actions for ${group.name}`}
               aria-haspopup="menu"
               title="Folder actions"
-              className="absolute right-0.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-zinc-400 hover:text-zinc-700 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+              className="absolute right-0.5 top-1/2 -translate-y-1/2 p-0.5 rounded bg-white/80 dark:bg-zinc-900/80 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-100 cursor-pointer"
             >
               <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             </button>

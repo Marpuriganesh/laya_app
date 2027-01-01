@@ -19,6 +19,7 @@ Minor items are fixed later. Compatibility gaps are being worked on. Krita compa
 | Texture modes 2, 3, 6-15 unsupported; DARKEN and OVERLAY formulas not verified | Use a texture with a Krita mode 2, 3 or 6-15 and compare with Krita. Numbering is verified (`KisTextureOptionData.h:29-45`). | Partly fixed. |
 | Rotation curve unit verified only at strength 1 with one sensor | Compare a rotation curve at strength below 1 and with two sensors against Krita. Strength is now the constant of the whole result (`KisCurveOption.cpp:70`), unit-tested, not image-compared. | Partly fixed. |
 | Add combine mode clamps the scaling result to [0, 1] | Krita does not clamp the sum; it clamps only to the strength min/max (default 0 to 1, `KisCurveOptionDataCommon.h:56-57`), which the loader does not carry. Matches Krita only while the sum stays at or below 1. | Open, minor. |
+| Moving average still jitters on fast circular motion and feels odd on sharp turns (parked) | Draw fast circles, then sharp corners, with Moving Average on. The average lags the pen, so circles wobble and corners feel late. Parked: no fix planned yet. | Parked. |
 | Undo (parked: needs proper planning) | Undo is not designed yet. Do not start it without a plan. | Parked. |
 | Non-square image tips sized differently from Krita | Use a non-square image tip and compare the dab size with Krita. | Open, being worked. |
 | Never image-compared with Krita | Headless Krita scripting failed. HOME override is not honoured by Krita on macOS, so do not run Krita against the real profile. | Not done. |
