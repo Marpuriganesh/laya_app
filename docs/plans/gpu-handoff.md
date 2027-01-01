@@ -23,16 +23,29 @@ State (as of this commit):
   cutoff, fixed and random offsets, scale. Parity matrix: 324 texture rows, worst 2/255 (bound 4/255).
 - Preset sweep (`gpu_preset_sweep`, output `/tmp/laya_gpu_sweep.txt`): 222 eligible, 106 refused (82 engine not supported by the loader, 14 Buildup, 10 erase).
 
+## Build-up and eraser: on GPU
+- Buildup: every dab is composited onto the layer in order (copy of the dab's box, then one pass). Integer Normal
+  math matches the CPU blitter. Works with circle, gauss and image tips, all texture modes, the release tail (with texture on)
+  and batched frames (same layer as one flush per event).
+- Erase: wash (destination-out in the composite) and buildup, over existing paint. The display shows the paper through erased pixels.
+- Parity: buildup and both erases on all 12 tips (pairwise rows), texture matrices for buildup and erase (324 rows each),
+  low-flow self-overlapping strokes. Worst 3/255 (bound 4/255). Never loosened.
+- Preset sweep: 246 eligible, 82 refused (all "engine not supported" by the loader). Erase presets set `blend_mode = Erase`
+  and leave `is_erase` off; `sketch_gpu::erases` mirrors the engine's choice.
+- Cap: buildup copies dab boxes, and copied bytes in flight are capped at 64 MB (`BUILDUP_INFLIGHT_CAP`). Over the cap, dabs and the
+  tail wait for a later frame. Nothing blocks on the GPU in the frame path. Stroke end and settle drain every dab.
+  A 2048 px buildup stroke with 1000 px dabs peaks at 61 MB in flight and matches the CPU.
+- Memory: the parity binary peaked at 14.6 GB, cause = unbounded in-flight copies of dab boxes (no wait between
+  events in the harness). Fixed in the harness (wait per event) and in the app (cap). Full parity run now 1.3 GB.
+
 ## Next, in order
-1. Build-up.
-2. Eraser.
-3. Blend modes.
-4. Layers.
-5. Delete CPU painting.
-6. Undo (tiles).
-7. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).
-8. Vector layers.
-9. Then Brush Studio.
+1. Blend modes.
+2. Layers.
+3. Delete CPU painting.
+4. Undo (tiles).
+5. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).
+6. Vector layers.
+7. Then Brush Studio.
 
 ## Open
 - Drawing tablet: untested.
