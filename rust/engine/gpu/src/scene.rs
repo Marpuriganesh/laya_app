@@ -41,14 +41,21 @@ pub fn non_negative(value: f32) -> f32 {
     if value.is_finite() { value.max(0.0) } else { 0.0 }
 }
 
+/// Keeps a position as it is, negative included: the artboard can sit left of or above the window when zoomed in.
+/// Only a non-finite value becomes 0.
+pub fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
 impl SceneLayout {
     /// Builds the layout from AppKit units. `view_pt` is the drawable size in points. `artboard_pt` is [x, y, w, h] in
     /// window points with y up, so the artboard's top edge sits at `y + h`.
     pub fn from_points(view_pt: [f32; 2], px_per_pt: f32, artboard_pt: [f32; 4], dark: bool) -> Self {
         let scale = positive_scale(px_per_pt);
         let view = view_pt.map(non_negative);
-        let [x, y, w, h] = artboard_pt.map(non_negative);
-        let top_from_view_top = non_negative(view[1] - (y + h));
+        // Origin and top edge are positions, so they may be negative. Only the size is clamped.
+        let [x, y, w, h] = [finite_or_zero(artboard_pt[0]), finite_or_zero(artboard_pt[1]), non_negative(artboard_pt[2]), non_negative(artboard_pt[3])];
+        let top_from_view_top = finite_or_zero(view[1] - (y + h));
         Self {
             surface_px: [surface_pixels(view[0], scale), surface_pixels(view[1], scale)],
             px_per_pt: scale,
@@ -189,6 +196,17 @@ mod tests {
     #[test]
     fn scene_uniform_is_seven_vec4s() {
         assert_eq!(std::mem::size_of::<SceneUniform>(), 112);
+    }
+
+    #[test]
+    fn artboard_origin_left_of_or_above_the_window_is_kept() {
+        // View 100x100 pt at 1x. Origin x -30 pt; the artboard top (y 90 + h 40 = 130) is 30 pt above the view top.
+        let layout = SceneLayout::from_points([100.0, 100.0], 1.0, [-30.0, 90.0, 50.0, 40.0], false);
+        assert_eq!(layout.artboard_px, [-30.0, -30.0, 50.0, 40.0]);
+        // Only non-finite positions are zeroed.
+        let layout = SceneLayout::from_points([100.0, 100.0], 1.0, [f32::NAN, f32::NEG_INFINITY, 10.0, 10.0], false);
+        // y = -inf becomes 0, so the top edge is 100 - (0 + 10) = 90.
+        assert_eq!(layout.artboard_px, [0.0, 90.0, 10.0, 10.0]);
     }
 
     #[test]
