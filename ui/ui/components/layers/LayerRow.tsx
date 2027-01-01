@@ -5,6 +5,7 @@ import type { LayerItem } from "@/types/layer";
 import { LayerThumbnail } from "@/ui/components/layers/LayerThumbnail";
 import { LayerNameField } from "@/ui/components/layers/LayerNameField";
 import { blendModeCode } from "@/ui/components/layers/layerRowModel";
+import type { ThumbnailImage } from "@/ui/components/layers/layerThumbnailModel";
 
 export interface LayerRowProps {
   layer: LayerItem;
@@ -12,6 +13,10 @@ export interface LayerRowProps {
   isDrawerOpen: boolean;
   /** Called on a single click; the parent decides between select and drawer toggle. */
   onRowClick: () => void;
+  /** Layer content from Rust, when fetched. */
+  thumbnail?: ThumbnailImage;
+  /** Mask from Rust, when the layer has a mask and it is fetched. */
+  maskThumbnail?: ThumbnailImage;
 }
 
 /** Row marks: alpha lock, locked, vector. Shown in a fixed order, muted. */
@@ -23,7 +28,7 @@ const LayerMarks: FC<{ layer: LayerItem }> = ({ layer }) => (
   </>
 );
 
-export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onRowClick }) => {
+export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onRowClick, thumbnail, maskThumbnail }) => {
   const { toggleLayerVisibility, renameLayer, setLayerEditTarget, setActiveLayerId } = useDocumentStore();
   const isBackground = layer.isBackground === true;
   const isMaskTarget = layer.mask !== undefined && layer.activeTarget === "mask";
@@ -72,9 +77,9 @@ export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onR
     >
       {layer.isClipped && <CornerDownRight aria-label="Clipped to layer below" className="w-3.5 h-3.5 shrink-0 text-blue-500" />}
       {isBackground ? (
-        <LayerThumbnail fill={layer.backgroundColor ?? "#FFFFFF"} />
+        <LayerThumbnail fill={layer.backgroundColor ?? "#FFFFFF"} image={thumbnail} />
       ) : (
-        <LayerThumbnail ringed={isActive && !isMaskTarget} />
+        <LayerThumbnail ringed={isActive && !isMaskTarget} image={thumbnail} />
       )}
       {layer.mask && !isBackground && (
         <button
@@ -85,7 +90,7 @@ export const LayerRow: FC<LayerRowProps> = ({ layer, isActive, isDrawerOpen, onR
           title={isMaskTarget ? "Editing mask (click to edit pixels)" : "Editing pixels (click to edit mask)"}
           className="shrink-0 rounded-lg"
         >
-          <LayerThumbnail variant="mask" ringed={isActive && isMaskTarget} />
+          <LayerThumbnail variant="mask" ringed={isActive && isMaskTarget} image={maskThumbnail} />
         </button>
       )}
       <div className="flex min-w-0 flex-1 items-center gap-1.5">

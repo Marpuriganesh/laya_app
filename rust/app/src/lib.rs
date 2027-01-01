@@ -8,6 +8,7 @@ pub mod gpu_canvas;
 #[cfg(target_os = "macos")]
 pub mod gpu_stroke;
 pub mod brush_library;
+pub mod layer_thumbnails;
 pub mod initial_brush;
 pub mod brush_preview;
 pub mod preset_apply;
@@ -240,6 +241,8 @@ pub fn run() {
             rust_brush_library_set_collapsed,
             rust_brush_library_remove_bundle,
             rust_brush_preview,
+            layer_thumbnails::rust_layer_thumbnail,
+            layer_thumbnails::rust_layer_thumbnail_revision,
             // Settings Commands
             rust_settings_load,
             rust_settings_save,

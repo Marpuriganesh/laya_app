@@ -129,6 +129,7 @@ fn settle_cpu_pixels(session: &mut BrushSession) {
 
 /// Tells the GPU display that a layer edit changed what is shown (no stroke is involved). Flag off: no-op.
 fn layers_changed(session: &mut BrushSession) {
+    crate::layer_thumbnails::note_layers_changed();
     #[cfg(target_os = "macos")]
     crate::gpu_stroke::layers_changed_session(session);
     #[cfg(not(target_os = "macos"))]
@@ -356,6 +357,7 @@ pub extern "C" fn rust_overlay_end_stroke_dirty(
     out_h: *mut i32,
 ) -> bool {
     crate::frame_timing::stroke_end();
+    crate::layer_thumbnails::note_layers_changed();
     if let Ok(mut telem_guard) = LAST_TELEMETRY.lock() {
         if let Some(t) = telem_guard.as_mut() {
             t.is_drawing = false;
@@ -607,6 +609,7 @@ pub async fn rust_brush_set_pan_active(is_panning: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn rust_set_document_size(width: u32, height: u32) -> Result<(), String> {
     rust_overlay_init(width, height);
+    crate::layer_thumbnails::note_layers_changed();
     // The renderer is sized to the canvas, so rebuild it now, before the next stroke. Flag off: no-op.
     #[cfg(target_os = "macos")]
     crate::gpu_stroke::warm_up();
@@ -656,6 +659,7 @@ pub async fn rust_layer_vector_erase_at(
     radius: f32,
     erase_to_intersection: bool,
 ) -> Result<Option<[i32; 4]>, String> {
+    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let dirty = if let Some(session) = guard.as_mut() {
         session.stack.vector_erase_at(&id, x, y, radius, erase_to_intersection)
@@ -674,6 +678,7 @@ pub async fn rust_layer_adjust_vector_line_width(
     id: String,
     factor: f32,
 ) -> Result<Option<[i32; 4]>, String> {
+    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     let dirty = if let Some(session) = guard.as_mut() {
         session.stack.adjust_vector_line_width(&id, factor)
@@ -883,6 +888,7 @@ pub async fn rust_layer_reorder(ordered_ids: Vec<String>) -> Result<(), String> 
 
 #[tauri::command]
 pub async fn rust_layer_clear_active() -> Result<(), String> {
+    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         // A GPU stroke ends and its readback lands before the CPU layer is cleared, so the clear is the last write.
@@ -1423,6 +1429,7 @@ pub async fn rust_brush_set_modal_open(is_open: bool) -> Result<(), String> {
 pub async fn rust_brush_clear(
     _fill_color: Option<[u8; 4]>,
 ) -> Result<(), String> {
+    crate::layer_thumbnails::note_layers_changed();
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         // A GPU stroke ends and its readback lands before the clear, so the clear is the last write to the CPU layer.

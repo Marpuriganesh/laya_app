@@ -4,6 +4,7 @@ import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
 import { LayerRow } from "@/ui/components/layers/LayerRow";
 import { LayerDrawer } from "@/ui/components/layers/LayerDrawer";
 import { countNonBackgroundLayers } from "@/ui/components/layers/layerRowModel";
+import { useLayerThumbnails } from "@/ui/hooks/useLayerThumbnails";
 
 /** Layers list. Clicking the active row toggles its options drawer. */
 export const LayersPanelContent: FC = () => {
@@ -11,6 +12,7 @@ export const LayersPanelContent: FC = () => {
   const [drawerLayerId, setDrawerLayerId] = useState<string | null>(null);
   const activeLayerId = layerStack.activeLayerId;
   const nonBackgroundCount = countNonBackgroundLayers(layerStack.layers);
+  const thumbnails = useLayerThumbnails(layerStack.layers);
 
   useEffect(() => {
     triggerNativeUiRectsSync();
@@ -38,6 +40,8 @@ export const LayersPanelContent: FC = () => {
             <div key={layer.id} className="flex flex-col">
               <LayerRow
                 layer={layer}
+                thumbnail={thumbnails.pixels[layer.id]}
+                maskThumbnail={thumbnails.masks[layer.id]}
                 isActive={isActive}
                 isDrawerOpen={isDrawerOpen}
                 onRowClick={() => handleRowClick(layer.id)}
