@@ -17,7 +17,7 @@ use sketch_core::brush::tip::BrushTipType;
 use sketch_core::{BrushConfig, ColorBlendMode, CompositeStack, EditTarget, LayerKind, StrokeEvent};
 use sketch_gpu::{
     check_supported, check_tip_fits, gpu_dab_from_record, stroke_texture_offset, texture_mask_lut, CanvasPresenter, DirtyRect, GpuBrushRenderer,
-    GpuDab, PendingReadback, StackCompositor, StackLayer, StrokeSettings, StrokeTexture, TileRect, stack_texture, stack_texture_from_rgba,
+    GpuDab, PendingReadback, StackCompositor, StackLayer, StackMask, StrokeSettings, StrokeTexture, TileRect, stack_mask_texture, stack_texture, stack_texture_from_rgba,
 };
 
 use crate::brush_commands::BrushSession;
@@ -43,12 +43,20 @@ pub struct GpuPaint {
 }
 
 /// Layers the display composites around the active layer, built from the CPU layers for one stroke.
-/// `below` is the paper with the visible layers under the active one, composited bottom to top. `above` has one view
-/// per visible layer over the active one (`None` for the rest). A view keeps its texture alive.
+/// `below` is the paper with the visible layers under the active one, composited bottom to top (masks applied). `above`
+/// has one entry per visible layer over the active one (`None` for the rest). Views keep their textures alive.
 pub struct StackCache {
     below: wgpu::TextureView,
-    above: Vec<Option<wgpu::TextureView>>,
+    above: Vec<Option<CachedLayer>>,
+    /// The active layer's enabled mask, if any. Its pixels are the renderer's layer, not cached here.
+    active_mask: Option<wgpu::TextureView>,
     active: usize,
+}
+
+/// A layer over the active one, as the display reads it: its pixels and its enabled mask.
+pub struct CachedLayer {
+    pixels: wgpu::TextureView,
+    mask: Option<wgpu::TextureView>,
 }
 
 /// One GPU stroke in progress: the settings it started with and every event, for a CPU replay on failure.
@@ -96,18 +104,17 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
     if layer.locked || !layer.visible {
         return Some("layer is hidden or locked".into());
     }
-    if layer.mask.is_some() {
-        return Some("layer has a mask".into());
-    }
     if layer.is_clipped {
         return Some("clipped layer".into());
     }
     if layer.alpha_locked {
         return Some("alpha lock".into());
     }
-    // The stack display composites the other visible layers. It takes unmasked, unclipped layers for now.
-    if stack.layers.iter().any(|other| other.id != layer.id && other.visible && (other.mask.is_some() || other.is_clipped)) {
-        return Some("another visible layer has a mask or clip".into());
+    // A clipped layer takes its clip base from the layers under it. The below layers are folded one at a time, which does
+    // not carry that base across the fold, so a clipped layer below the active one is refused for now.
+    let active_index = stack.layers.iter().position(|other| other.id == layer.id).unwrap_or(0);
+    if stack.layers.iter().take(active_index).any(|other| other.visible && other.is_clipped) {
+        return Some("a clipped layer below the active layer".into());
     }
     check_supported(&session.engine.config).err()
 }
@@ -346,17 +353,39 @@ pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), St
     Ok(())
 }
 
-/// True when the renderer's own display is exact: one visible layer, the active one, Normal at full opacity, over white paper.
+/// True when the renderer's own display is exact: one visible layer, the active one, Normal at full opacity, unclipped and
+/// unmasked, over white paper.
 fn renderer_shows_stack(stack: &CompositeStack) -> bool {
     let mut visible = stack.layers.iter().filter(|layer| layer.visible);
     let only = visible.next();
-    let single = only.is_some_and(|layer| layer.id == stack.active_layer_id && layer.opacity == 1.0 && layer.blend_mode == ColorBlendMode::Normal) && visible.next().is_none();
+    let single = only.is_some_and(|layer| {
+        layer.id == stack.active_layer_id && layer.opacity == 1.0 && layer.blend_mode == ColorBlendMode::Normal && !layer.is_clipped && layer.mask.as_ref().is_none_or(|mask| !mask.enabled)
+    }) && visible.next().is_none();
     single && stack.background_visible && stack.background_color == [255, 255, 255, 255]
 }
 
-/// One layer as the stack compositor reads it. Only Normal, unmasked, unclipped layers reach here (see `refusal`).
-fn stack_layer_for<'a>(layer: &sketch_core::Layer, pixels: &'a wgpu::TextureView) -> StackLayer<'a> {
-    StackLayer { pixels, opacity: layer.opacity, blend_mode: layer.blend_mode, visible: layer.visible, clipped: layer.is_clipped, mask: None }
+/// One layer as the stack compositor reads it. `mask` is the layer's enabled mask view from `layer_mask_view`.
+fn stack_layer_for<'a>(layer: &sketch_core::Layer, pixels: &'a wgpu::TextureView, mask: Option<&'a wgpu::TextureView>) -> StackLayer<'a> {
+    let inverted = layer.mask.as_ref().is_some_and(|mask| mask.inverted);
+    StackLayer {
+        pixels,
+        opacity: layer.opacity,
+        blend_mode: layer.blend_mode,
+        visible: layer.visible,
+        clipped: layer.is_clipped,
+        mask: mask.map(|view| StackMask { view, inverted }),
+    }
+}
+
+/// The layer's enabled mask as an R8 texture view, from the red byte of each mask pixel (as the CPU reads it). `None`
+/// when the layer has no enabled mask.
+fn layer_mask_view(device: &wgpu::Device, queue: &wgpu::Queue, layer: &sketch_core::Layer, width: u32, height: u32) -> Result<Option<wgpu::TextureView>, String> {
+    let Some(mask) = layer.mask.as_ref().filter(|mask| mask.enabled) else {
+        return Ok(None);
+    };
+    let red: Vec<u8> = (0..height as usize).flat_map(|row| (0..width as usize).map(move |column| (row, column))).map(|(row, column)| mask.buffer.buffer[row * mask.buffer.stride + column * 4]).collect();
+    let texture = stack_mask_texture(device, queue, width, height, &red)?;
+    Ok(Some(texture.create_view(&Default::default())))
 }
 
 /// Builds the layers around the active one from the CPU layers. Each visible layer below is uploaded on its own into one
@@ -382,8 +411,9 @@ fn build_stack_cache(session: &BrushSession, paint: &GpuPaint) -> Result<StackCa
         let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
         let running_view = running.create_view(&Default::default());
         let upload_view = upload.create_view(&Default::default());
+        let mask = layer_mask_view(device, queue, layer, width, height)?;
         let base = StackLayer { pixels: &running_view, opacity: 1.0, blend_mode: ColorBlendMode::Normal, visible: true, clipped: false, mask: None };
-        compositor.composite_rect(&next, full, paper, paper_visible, &[base, stack_layer_for(layer, &upload_view)]).map_err(|error| error.to_string())?;
+        compositor.composite_rect(&next, full, paper, paper_visible, &[base, stack_layer_for(layer, &upload_view, mask.as_ref())]).map_err(|error| error.to_string())?;
         std::mem::swap(&mut running, &mut next);
     }
     let below = running.create_view(&Default::default());
@@ -395,9 +425,11 @@ fn build_stack_cache(session: &BrushSession, paint: &GpuPaint) -> Result<StackCa
         }
         let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
         let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
-        above.push(Some(upload.create_view(&Default::default())));
+        let mask = layer_mask_view(device, queue, layer, width, height)?;
+        above.push(Some(CachedLayer { pixels: upload.create_view(&Default::default()), mask }));
     }
-    Ok(StackCache { below, above, active })
+    let active_mask = layer_mask_view(device, queue, &stack.layers[active], width, height)?;
+    Ok(StackCache { below, above, active_mask, active })
 }
 
 /// Composites `rect` of the display: the cached layers around `active_pixels` (the renderer's layer, or its tail layer),
@@ -414,9 +446,9 @@ fn compose_display_rect(paint: &GpuPaint, stack: &CompositeStack, active_pixels:
             continue;
         }
         if index == cache.active {
-            layers.push(stack_layer_for(layer, &active_view));
-        } else if let Some(Some(view)) = cache.above.get(index).filter(|_| index > cache.active) {
-            layers.push(stack_layer_for(layer, view));
+            layers.push(stack_layer_for(layer, &active_view, cache.active_mask.as_ref()));
+        } else if let Some(Some(cached)) = cache.above.get(index).filter(|_| index > cache.active) {
+            layers.push(stack_layer_for(layer, &cached.pixels, cached.mask.as_ref()));
         }
     }
     let target = TileRect { x: rect.x as i32, y: rect.y as i32, width: rect.w, height: rect.h };
@@ -1220,7 +1252,7 @@ mod tests {
         assert_eq!(refusal(&session), None, "a second visible Normal layer is composited on GPU");
         let second_id = session.stack.layers[1].id.clone();
         assert!(session.stack.add_layer_mask(&second_id));
-        assert!(refusal(&session).unwrap().contains("another visible layer"), "a masked layer below or above is refused for now");
+        assert_eq!(refusal(&session), None, "a masked layer above the active one is composited on GPU");
         session.stack.layers[1].mask = None;
         session.stack.layers[1].blend_mode = ColorBlendMode::Screen;
         assert_eq!(refusal(&session), None, "a blended layer below or above is composited on GPU");
@@ -1228,6 +1260,12 @@ mod tests {
         session.stack.layers[0].blend_mode = ColorBlendMode::Multiply;
         assert_eq!(refusal(&session), None, "a blended active layer is composited on GPU");
         session.stack.layers[0].blend_mode = ColorBlendMode::Normal;
+        let (first, second) = (session.stack.layers[0].id.clone(), session.stack.layers[1].id.clone());
+        session.stack.set_active_layer(&second);
+        session.stack.layers[0].is_clipped = true;
+        assert!(refusal(&session).unwrap().contains("clipped layer below"), "a clipped layer under the active one is refused for now");
+        session.stack.layers[0].is_clipped = false;
+        session.stack.set_active_layer(&first);
         session.stack.layers.pop();
         session.engine.config.is_erase = true;
         assert_eq!(refusal(&session), None, "erase is painted on GPU");
@@ -1270,6 +1308,36 @@ mod tests {
         session.stack.set_layer_opacity(&bottom, 0.25);
         session.stack.set_layer_visibility("top", false);
         session.stack.set_active_layer(&bottom);
+    }
+
+    /// Gives a layer a mask: a left-to-right grey ramp, enabled, inverted as asked. Recomposites the CPU display.
+    fn ramp_mask(session: &mut BrushSession, layer_id: &str, inverted: bool) {
+        assert!(session.stack.add_layer_mask(layer_id));
+        assert!(session.stack.set_layer_mask_inverted(layer_id, inverted));
+        let layer = layer_mut(session, layer_id).expect("layer");
+        let mask = layer.mask.as_mut().expect("mask");
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let value = (x * 255 / (SIDE - 1)) as u8;
+                mask.buffer.set_pixel(x, y, [value, value, value, 255]);
+            }
+        }
+        recomposite(session);
+    }
+
+    /// Masks on all three layers (the bottom one inverted) and `top` clipped to the active layer, so the clip spans it.
+    fn masked_and_clipped(session: &mut BrushSession) {
+        let bottom = session.stack.layers[0].id.clone();
+        ramp_mask(session, &bottom, true);
+        ramp_mask(session, "middle", false);
+        ramp_mask(session, "top", false);
+        assert!(session.stack.set_layer_clipped("top", true));
+        recomposite(session);
+    }
+
+    /// Recomposites the whole CPU display (the CPU only recomposites the rects a stroke or edit touched).
+    fn recomposite(session: &mut BrushSession) {
+        session.stack.composite_rect(&Rect { x: 0, y: 0, w: SIDE as i32, h: SIDE as i32 });
     }
 
     /// One display frame's flush and composite, then the display read back (waits; tests only).
@@ -1337,6 +1405,44 @@ mod tests {
             let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
             assert!(layer_diff <= MAX_DIFF, "the layer under a blend mode differs by {layer_diff}/255");
         }
+    }
+
+    #[test]
+    fn stack_mask_and_clip_match_cpu_display_and_layer() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = stroke(0.0);
+        let mut cpu = layered_session(sk2_06(100.0));
+        let mut gpu = layered_session(sk2_06(100.0));
+        masked_and_clipped(&mut cpu);
+        masked_and_clipped(&mut gpu);
+        cpu_stroke(&mut cpu, &events);
+        gpu_stroke_run(&mut gpu, &mut paint, &events);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display with masks and a clip over the active layer differs by {diff}/255");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "the masked active layer differs from a pure CPU stroke by {layer_diff}/255");
+    }
+
+    #[test]
+    fn stack_mask_edit_between_strokes_is_seen() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let mut cpu = layered_session(sk2_06(100.0));
+        let mut gpu = layered_session(sk2_06(100.0));
+        let first = stroke(0.0);
+        cpu_stroke(&mut cpu, &first);
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        let _ = composed_display(&mut gpu, &mut paint);
+        settle(&mut gpu, &mut paint).expect("settle");
+        ramp_mask(&mut cpu, "top", true);
+        ramp_mask(&mut gpu, "top", true);
+        let second = stroke(40.0);
+        cpu_stroke(&mut cpu, &second);
+        gpu_stroke_run(&mut gpu, &mut paint, &second);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "second stroke after a mask edit differs by {diff}/255 (stale mask?)");
     }
 
     #[test]

@@ -344,6 +344,33 @@ pub fn stack_texture_from_rgba(device: &wgpu::Device, queue: &wgpu::Queue, width
     Ok(texture)
 }
 
+/// An R8 mask texture from one value per pixel, row-major, `width` bytes per row (the mask's red channel). Queued, not
+/// waited for. Sampled as `StackMask::view`.
+pub fn stack_mask_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, values: &[u8]) -> Result<wgpu::Texture, String> {
+    let needed = width as usize * height as usize;
+    if values.len() != needed {
+        return Err(format!("mask upload needs {needed} bytes, got {}", values.len()));
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("stack_mask_upload"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: BASE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        values,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height) },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    Ok(texture)
+}
+
 /// Creates a canvas-sized RGBA8 layer texture filled from `store` on the GPU. Absent tiles read as transparent.
 pub fn layer_texture_from_tiles(device: &wgpu::Device, store: &TileStore, width: u32, height: u32) -> Result<wgpu::Texture, TileStoreError> {
     let texture = device.create_texture(&wgpu::TextureDescriptor {

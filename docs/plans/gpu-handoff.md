@@ -47,8 +47,18 @@ State (as of this commit):
 - Parked, cannot match yet: alpha lock (refused, no GPU path) and layer-level blend modes (refused until Layers).
 - The preset sweep was not re-run after this change, so its refused counts are stale.
 
+## Layers on GPU (in progress)
+- Done: the display composites the layers around the active one over any paper colour (opacity, visibility, blend modes,
+  masks, clipping spanning the active layer). Per stroke: below layers folded one at a time into a cache, layers above
+  kept as views. Renderer display stays the fast path for one visible white Normal layer at full opacity.
+- Tests: mid-stroke with tail and final layer pixels vs CPU (max 4/255), blend modes, masks and clip, restyle and mask
+  edits between strokes.
+- Parked: a clipped layer below the active one (the clip base does not carry across the one-layer-at-a-time fold).
+- Not done: above layers are one texture each (spec allows one texture for Normal, unclipped layers); empty-layer skip;
+  bind groups still created per pass; alpha lock (out of scope).
+
 ## Next, in order
-1. Layers.
+1. Layers (finish: clipped below the active layer, above-layer texture merge).
 2. Delete CPU painting.
 3. Undo (tiles).
 4. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).
