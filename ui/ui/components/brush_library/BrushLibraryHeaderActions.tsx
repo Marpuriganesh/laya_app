@@ -4,7 +4,7 @@
  */
 
 import { useRef, type ChangeEvent, type FC } from "react";
-import { Plus, Search } from "lucide-react";
+import { Download, Search } from "lucide-react";
 import { importBrushFiles } from "@/ui/stores/saved_brushes";
 
 export interface BrushLibraryHeaderActionsProps {
@@ -55,7 +55,7 @@ export const BrushLibraryHeaderActions: FC<BrushLibraryHeaderActionsProps> = ({ 
         title="Import brushes (.kpp, .bundle, .abr)"
         className="rounded-md p-1 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900 dark:text-[#F2F2F3] dark:hover:bg-white/10 transition-colors cursor-pointer"
       >
-        <Plus className="w-4 h-4" />
+        <Download className="w-4 h-4" />
       </button>
     </div>
   );

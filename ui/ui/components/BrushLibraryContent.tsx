@@ -9,7 +9,8 @@ import { useState, useEffect, useMemo, type FC } from "react";
 import { useStore } from "zustand";
 import { brushPresetStore, refreshBrushLibrary, revertBrush } from "@/ui/stores/saved_brushes";
 import { brushLibraryStore, loadBrushLibrary, type LibraryFolderWire } from "@/ui/stores/brush_library";
-import { groupLibraryPresets, matchesQuery, normaliseQuery, BASIC_GROUP_ID } from "@/ui/stores/brush_library_groups";
+import { groupLibraryPresets, BASIC_GROUP_ID, FAVOURITES_GROUP_ID } from "@/ui/stores/brush_library_groups";
+import { createBrushSearchIndex, queryWords, type SearchableBrush } from "@/ui/stores/brush_fuzzy_search";
 import { globalDrawingEngine } from "@/engine/drawing_engine_instance";
 import { useDocumentStore } from "@/ui/hooks/useDocumentStore";
 import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
@@ -78,12 +79,20 @@ export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
     triggerNativeUiRectsSync();
   }, [pendingRemoveId, isSearchOpen]);
 
-  const normalisedQuery = normaliseQuery(query);
-  const isSearching = normalisedQuery !== "";
   const groups = useMemo(() => groupLibraryPresets(presets, library, ""), [presets, library]);
+  // Each brush is searched by name and by the folder it is shown in (its non-favourite group).
+  const searchIndex = useMemo(() => {
+    const searchable: SearchableBrush[] = [];
+    for (const group of groups) {
+      if (group.id === FAVOURITES_GROUP_ID) continue;
+      for (const preset of group.presets) searchable.push({ preset, folderName: group.name });
+    }
+    return createBrushSearchIndex(searchable);
+  }, [groups]);
+  const isSearching = queryWords(query).length > 0;
   // If the selected folder vanished (last favourite removed, bundle removed), fall back to the first folder.
   const selectedGroup = groups.find((group) => group.id === selectedGroupId) ?? groups[0];
-  const listPresets = isSearching ? presets.filter((preset) => matchesQuery(preset, normalisedQuery)) : selectedGroup.presets;
+  const listPresets = isSearching ? searchIndex.search(query) : selectedGroup.presets;
   const selectedFolder: LibraryFolderWire | undefined = library.folders.find((folder) => folder.id === selectedGroup.id);
   const isBundleSelected = !isSearching && selectedFolder?.kind === "bundle";
 

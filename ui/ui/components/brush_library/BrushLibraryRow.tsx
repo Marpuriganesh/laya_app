@@ -1,12 +1,13 @@
 /**
- * One brush row: name, modified dot, favourite star, revert and Brush Studio buttons, and the stroke
- * preview. The selected row is accent filled with a white stroke; other rows reveal their star and
+ * One brush row: the brush's own icon on the left, then the name (one line, full name in the tooltip),
+ * modified dot, favourite star, revert and Brush Studio buttons, and the stroke preview. The selected row is accent filled with a white stroke; other rows reveal their star and
  * settings buttons on hover or focus. A favourite keeps its gold star visible.
  */
 
 import type { FC, KeyboardEvent } from "react";
 import { RotateCcw, Settings2, Star } from "lucide-react";
 import { BrushLibraryPreview } from "@/ui/components/BrushLibraryPreview";
+import { BrushLibraryThumbnail } from "@/ui/components/brush_library/BrushLibraryThumbnail";
 import type { BrushPreset } from "@/types/brush";
 
 /** Stroke preview size in CSS pixels. The row is 78px tall: name on top, stroke below. */
@@ -69,12 +70,32 @@ export const BrushLibraryRow: FC<BrushLibraryRowProps> = ({
       onClick={() => onSelect(preset)}
       onKeyDown={handleKeyDown}
       style={{ height: 78 }}
-      className={`group relative flex flex-col justify-center gap-1 min-w-0 px-3 rounded-xl cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 transition-colors ${rowClass}`}
+      className={`group relative flex items-center gap-2.5 min-w-0 px-3 rounded-xl cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 transition-colors ${rowClass}`}
     >
-      <div className="flex items-center gap-1.5 min-w-0 pr-36">
-        <span className="text-xs font-semibold break-words min-w-0 leading-tight">{name}</span>
-        {isDirty && (
-          <span title="Modified: not saved to the brush file yet" className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 shadow-xs" />
+      <BrushLibraryThumbnail preset={preset} dimmed={!isSupported} />
+
+      <div className="flex flex-col gap-1 min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 min-w-0 pr-36">
+          <span title={name} className="text-xs font-semibold truncate min-w-0 leading-tight">{name}</span>
+          {isDirty && (
+            <span title="Modified: not saved to the brush file yet" className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 shadow-xs" />
+          )}
+        </div>
+
+        {isSupported ? (
+          <BrushLibraryPreview
+            presetId={preset.presetId}
+            cssWidth={PREVIEW_CSS_WIDTH}
+            cssHeight={PREVIEW_CSS_HEIGHT}
+            onAccent={isSelected}
+          />
+        ) : (
+          <span
+            style={{ width: PREVIEW_CSS_WIDTH, height: PREVIEW_CSS_HEIGHT }}
+            className="flex items-center justify-center max-w-full rounded bg-amber-50 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+          >
+            Coming soon
+          </span>
         )}
       </div>
 
@@ -110,22 +131,6 @@ export const BrushLibraryRow: FC<BrushLibraryRowProps> = ({
           <Settings2 className="w-4 h-4" />
         </button>
       </div>
-
-      {isSupported ? (
-        <BrushLibraryPreview
-          presetId={preset.presetId}
-          cssWidth={PREVIEW_CSS_WIDTH}
-          cssHeight={PREVIEW_CSS_HEIGHT}
-          onAccent={isSelected}
-        />
-      ) : (
-        <span
-          style={{ width: PREVIEW_CSS_WIDTH, height: PREVIEW_CSS_HEIGHT }}
-          className="flex items-center justify-center max-w-full rounded bg-amber-50 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
-        >
-          Coming soon
-        </span>
-      )}
     </div>
   );
 };
