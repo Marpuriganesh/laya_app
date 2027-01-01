@@ -1,6 +1,7 @@
 // Composite pass over the dirty rectangle (scissored). Two outputs:
 //  layer:   wash_pixel(original, color, coverage), the layer after this stroke (composite_pixel, Normal).
 //  display: that layer over opaque paper, using the integer path of composite_pixel_stack.
+//  fs_display: the display output alone, so a transient layer can be shown without changing the layer.
 
 struct Composite {
     color: vec4<f32>,
@@ -56,15 +57,25 @@ fn paper_over(layer: vec4<f32>, paper: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(vec3<f32>(out_rgb) / 255.0, 1.0);
 }
 
-@fragment
-fn fs_composite(@builtin(position) position: vec4<f32>) -> FsOut {
+// The layer pixel at `position`, rounded to u8 as the CPU stores it. Shared by both entry points so they agree exactly.
+fn layer_at(position: vec4<f32>) -> vec4<f32> {
     let pixel = vec2<i32>(floor(position.xy));
     let before = textureLoad(original, pixel, 0);
     let amount = textureLoad(coverage, pixel, 0).r;
-    let layer = wash_over(before, composite.color, amount);
-    let layer_u8 = round(layer * 255.0) / 255.0;
+    return round(wash_over(before, composite.color, amount) * 255.0) / 255.0;
+}
+
+@fragment
+fn fs_composite(@builtin(position) position: vec4<f32>) -> FsOut {
+    let layer_u8 = layer_at(position);
     var out: FsOut;
     out.layer = layer_u8;
     out.display = paper_over(layer_u8, composite.paper);
     return out;
+}
+
+// Display only, for the transient release tail: the same display as fs_composite, and the layer target is not written.
+@fragment
+fn fs_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return paper_over(layer_at(position), composite.paper);
 }

@@ -1,4 +1,5 @@
-use crate::brush::engine::PixelBrushEngine;
+use crate::brush::engine::{DabRecord, PixelBrushEngine};
+use crate::brush::pixel_surface::PixelSurface;
 use crate::brush::rect::Rect;
 use crate::composite::{CompositeStack, EditTarget, LayerKind};
 
@@ -38,6 +39,38 @@ impl PixelBrushEngine {
         let clipped = clip_to_canvas(&dirty, stack.width, stack.height)?;
         let pixels = stack.composite_rect_with_layer(&clipped, layer_index, &painted_layer);
         Some(TailPreview { rect: clipped, pixels })
+    }
+    /// Dab records the release tail would stamp if the pen lifted now: the same list the real `finish_stroke` logs,
+    /// computed on a clone in geometry-only mode. The clone carries the stroke seed and dab counter, so the fuzzy
+    /// values match the real release. Nothing is written and `self` is not changed. Empty when no tail is pending.
+    pub fn release_tail_dabs(&self) -> Vec<DabRecord> {
+        let mut engine = self.clone();
+        engine.set_geometry_only(true);
+        engine.dab_log = Some(Vec::new());
+        engine.finish_stroke(&mut NoPixels);
+        engine.take_dab_log()
+    }
+}
+
+/// A surface with no pixels. Geometry-only dabs return before any canvas access, so the release tail needs none.
+/// Reaching any pixel method is a bug, so it panics instead of writing silently.
+struct NoPixels;
+
+impl PixelSurface for NoPixels {
+    fn surface_width(&self) -> u32 {
+        0
+    }
+    fn surface_height(&self) -> u32 {
+        0
+    }
+    fn read_pixel(&self, _x: u32, _y: u32) -> [u8; 4] {
+        unreachable!("geometry-only dabs never read pixels")
+    }
+    fn write_pixel(&mut self, _x: u32, _y: u32, _color: [u8; 4]) {
+        unreachable!("geometry-only dabs never write pixels")
+    }
+    fn update_row(&mut self, _x: u32, _y: u32, _count: u32, _update: impl FnMut(usize, [u8; 4]) -> Option<[u8; 4]>) {
+        unreachable!("geometry-only dabs never update pixels")
     }
 }
 
@@ -192,6 +225,40 @@ mod tests {
         assert!(preview.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255), "tail preview must be opaque over paper");
     }
 
+    /// Ink config with one stabilizer turned on, so the stroke holds a release tail.
+    fn ink_with_moving_average() -> BrushConfig {
+        let moving_average = crate::stroke::MovingAverageConfig { enabled: true, ..Default::default() };
+        BrushConfig { moving_average, ..ink_config(false) }
+    }
+
+    fn ink_with_pull_string_tip() -> BrushConfig {
+        let pull_string = crate::stroke::PullStringConfig { enabled: true, connect_to_tip_on_release: true, ..Default::default() };
+        BrushConfig { pull_string, ..ink_config(false) }
+    }
+
+    /// Geometry-only (GPU stroke path) preview of the same pending tail. Returns `None` when the tail is empty.
+    fn geometry_only_tail_preview(config: BrushConfig) -> (Option<TailPreview>, Option<TailPreview>) {
+        let (mut engine, stack) = stroke_with_pending_tail(config);
+        let cpu_preview = engine.preview_release_tail(&stack);
+        engine.set_geometry_only(true);
+        let geometry_preview = engine.preview_release_tail(&stack);
+        (cpu_preview, geometry_preview)
+    }
+
+    #[test]
+    fn moving_average_tail_preview_is_none_when_geometry_only() {
+        let (cpu_preview, geometry_preview) = geometry_only_tail_preview(ink_with_moving_average());
+        assert!(cpu_preview.is_some(), "moving average holds a tail with geometry_only=false");
+        assert!(geometry_preview.is_none(), "geometry_only=true must give no tail preview");
+    }
+
+    #[test]
+    fn pull_string_tip_tail_preview_is_none_when_geometry_only() {
+        let (cpu_preview, geometry_preview) = geometry_only_tail_preview(ink_with_pull_string_tip());
+        assert!(cpu_preview.is_some(), "pull string with connect_to_tip holds a tail with geometry_only=false");
+        assert!(geometry_preview.is_none(), "geometry_only=true must give no tail preview");
+    }
+
     #[test]
     fn empty_tail_gives_no_preview_and_no_commit() {
         let stack = CompositeStack::with_background(64, 64, [255, 255, 255, 255], true);
@@ -230,5 +297,100 @@ mod tests {
         let preview = engine.preview_release_tail(&stack).expect("tail crosses the right edge");
         assert!(preview.rect.x + preview.rect.w <= 64);
         assert_eq!(preview.pixels.len(), (preview.rect.w * preview.rect.h * 4) as usize);
+    }
+
+    /// A curved stroke on a 200 x 120 canvas, timed so the moving average and pull string have points to hold.
+    fn arc_events(steps: usize) -> Vec<StrokeEvent> {
+        (0..steps)
+            .map(|step| {
+                let x = 20.0 + step as f32 * 5.0;
+                let y = 60.0 + (step as f32 * 0.3).sin() * 25.0;
+                StrokeEvent::new(x, y, 1.0, step as f32 * 0.02)
+            })
+            .collect()
+    }
+
+    /// Geometry-only stroke (the GPU path) with the pending tail still held. The paint dabs are dropped from the log.
+    fn geometry_stroke(config: BrushConfig, events: &[StrokeEvent]) -> PixelBrushEngine {
+        let mut engine = PixelBrushEngine::new(config);
+        engine.set_geometry_only(true);
+        engine.enable_dab_log();
+        let mut canvas = TiledCanvas::new(200, 120);
+        for (index, event) in events.iter().enumerate() {
+            if index == 0 {
+                engine.begin_stroke(*event, &mut canvas);
+            } else {
+                engine.paint_to(*event, &mut canvas);
+            }
+        }
+        engine.take_dab_log();
+        engine
+    }
+
+    /// The tail predicted before the lift must equal the dabs the real lift logs, bit for bit.
+    fn assert_tail_dabs_match_real_release(config: BrushConfig) {
+        let mut engine = geometry_stroke(config, &arc_events(30));
+        let predicted = engine.release_tail_dabs();
+        assert!(!predicted.is_empty(), "the stabiliser holds a tail");
+        let mut canvas = TiledCanvas::new(200, 120);
+        engine.finish_stroke(&mut canvas);
+        assert_eq!(engine.take_dab_log(), predicted, "predicted tail equals the real release log");
+    }
+
+    #[test]
+    fn release_tail_dabs_equal_the_real_release_with_moving_average() {
+        assert_tail_dabs_match_real_release(ink_with_moving_average());
+    }
+
+    #[test]
+    fn release_tail_dabs_equal_the_real_release_with_pull_string_tip() {
+        assert_tail_dabs_match_real_release(ink_with_pull_string_tip());
+    }
+
+    #[test]
+    fn release_tail_dabs_equal_the_real_release_with_scatter_and_texture() {
+        // Scatter and texture both change dab fields, so the clone's fuzzy stream must line up with the real one.
+        let scattered = BrushConfig { scatter: crate::brush::scatter::ScatterConfig { enabled: true, ..Default::default() }, ..ink_with_moving_average() };
+        assert_tail_dabs_match_real_release(scattered);
+    }
+
+    #[test]
+    fn release_tail_dabs_leave_the_engine_unchanged() {
+        let mut engine = geometry_stroke(ink_with_moving_average(), &arc_events(30));
+        let log_before = engine.dab_log.clone();
+        let first = engine.release_tail_dabs();
+        let second = engine.release_tail_dabs();
+        assert_eq!(first, second, "asking twice gives the same tail, so the fuzzy counter did not move");
+        assert_eq!(engine.dab_log, log_before, "the real dab log is untouched");
+        let mut canvas = TiledCanvas::new(200, 120);
+        engine.finish_stroke(&mut canvas);
+        assert_eq!(engine.take_dab_log(), first, "the real release still logs the same tail");
+    }
+
+    #[test]
+    fn idle_or_ended_engine_has_no_release_tail() {
+        let idle = PixelBrushEngine::new(ink_with_moving_average());
+        assert!(idle.release_tail_dabs().is_empty(), "idle engine has no tail");
+        let mut ended = geometry_stroke(ink_with_moving_average(), &arc_events(30));
+        ended.finish_stroke(&mut TiledCanvas::new(200, 120));
+        ended.end_stroke();
+        assert!(ended.release_tail_dabs().is_empty(), "after the stroke ended there is no tail");
+    }
+
+    #[test]
+    fn release_tail_dabs_handle_zero_negative_and_out_of_range_inputs() {
+        // A single event, a zero diameter, and pressures outside 0..1 must not panic and must match the real release.
+        let zero_diameter = BrushConfig { diameter: 0.0, ..ink_with_moving_average() };
+        assert_tail_dabs_match_real_release(zero_diameter);
+        let single = geometry_stroke(ink_with_moving_average(), &[StrokeEvent::new(20.0, 60.0, 1.0, 0.0)]);
+        let _ = single.release_tail_dabs();
+        let mut wild_events = arc_events(20);
+        for (index, event) in wild_events.iter_mut().enumerate() {
+            event.pressure = if index % 2 == 0 { -1.0 } else { 3.0 };
+        }
+        let mut wild = geometry_stroke(ink_with_moving_average(), &wild_events);
+        let predicted = wild.release_tail_dabs();
+        wild.finish_stroke(&mut TiledCanvas::new(200, 120));
+        assert_eq!(wild.take_dab_log(), predicted, "out-of-range pressure still matches the real release");
     }
 }

@@ -145,6 +145,25 @@ fn queue_logged_dabs(session: &mut BrushSession, paint: &mut GpuPaint, config: &
     dab_bounds(&dabs, session.stack.width, session.stack.height)
 }
 
+/// The stabiliser's release tail as GPU dabs: what lifting the pen now would stamp. Empty when the active layer would
+/// refuse a stroke (locked or hidden), the same check `preview_release_tail` makes.
+fn release_tail_gpu_dabs(session: &BrushSession, config: &BrushConfig) -> Vec<GpuDab> {
+    let accepts_stroke = session.stack.active_layer().is_some_and(|layer| !layer.locked && layer.visible);
+    if !accepts_stroke {
+        return Vec::new();
+    }
+    session.engine.release_tail_dabs().iter().filter_map(|record| gpu_dab_from_record(record, config)).collect()
+}
+
+/// Replaces the renderer's pending tail with the tail for the engine's current state. Latest wins, so the tail shown
+/// on the next frame is always the one for the newest event. Returns the canvas rect the new tail covers.
+/// The tail is never queued as stroke dabs, so it never reaches the stroke's dirty rect or its readback.
+fn update_tail(session: &BrushSession, paint: &mut GpuPaint, config: &BrushConfig) -> Option<DirtyRect> {
+    let dabs = release_tail_gpu_dabs(session, config);
+    paint.renderer.queue_tail_dabs(&dabs);
+    dab_bounds(&dabs, session.stack.width, session.stack.height)
+}
+
 fn stroke_settings_for(config: &BrushConfig, seed: u64) -> (f32, [u8; 4], Option<StrokeTexture<'_>>) {
     let texture = config.texture.as_ref().map(|texture| StrokeTexture {
         pattern: texture.pattern.as_ref(),
@@ -212,10 +231,11 @@ pub fn begin(session: &mut BrushSession, paint: &mut GpuPaint, event: StrokeEven
     session.engine.enable_dab_log();
     let _ = session.engine.begin_stroke_on_stack(event, &mut session.stack);
     let dirty = queue_logged_dabs(session, paint, &config);
+    let tail = update_tail(session, paint, &config);
     // The display will be rebuilt from the GPU layer, so the whole canvas must reach the presenter on the next frame.
     paint.frame_dirty = Some(DirtyRect { x: 0, y: 0, w: session.stack.width, h: session.stack.height });
     paint.stroke = Some(ActiveStroke { config, events: vec![event], dirty });
-    Ok(dirty)
+    Ok(union_rect(dirty, tail))
 }
 
 /// Adds one event to the GPU stroke. Returns the canvas rect its dabs cover. On error the stroke state is unchanged
@@ -227,10 +247,11 @@ pub fn paint(session: &mut BrushSession, paint: &mut GpuPaint, event: StrokeEven
     let config = stroke.config.clone();
     let _ = session.engine.paint_to_stack(event, &mut session.stack);
     let dirty = queue_logged_dabs(session, paint, &config);
+    let tail = update_tail(session, paint, &config);
     let stroke = paint.stroke.as_mut().expect("checked above");
     stroke.events.push(event);
     stroke.dirty = union_rect(stroke.dirty, dirty);
-    Ok(dirty)
+    Ok(union_rect(dirty, tail))
 }
 
 /// Ends the GPU stroke: queues the final dabs, flushes, and starts the readback. The readback is applied on a later
@@ -240,6 +261,8 @@ pub fn end(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<Option<Di
         return Ok(None);
     };
     let _ = session.engine.finish_stroke_on_stack(&mut session.stack);
+    // The lift ends the shown tail. An empty tail makes this flush recomposite its rect from the real coverage.
+    paint.renderer.queue_tail_dabs(&[]);
     let tail = queue_logged_dabs(session, paint, &stroke.config);
     session.engine.set_geometry_only(false);
     session.engine.disable_dab_log();
@@ -327,6 +350,7 @@ pub fn fall_back_to_cpu(session: &mut BrushSession, paint: &mut GpuPaint, reason
         eprintln!("[GPU stroke] pending readback lost: {error}");
     }
     paint.frame_dirty = None;
+    paint.renderer.queue_tail_dabs(&[]);
     session.engine.set_geometry_only(false);
     session.engine.disable_dab_log();
     let _ = session.engine.take_dab_log();
@@ -539,20 +563,35 @@ mod tests {
     /// Parity bound from the plan, per channel.
     const MAX_DIFF: u8 = 4;
     const SK2_06: &[u8] = include_bytes!("../../engine/core/fixtures/krita/sketch_v2_sketch_grainy.kpp");
+    const SK2_04: &[u8] = include_bytes!("../../engine/core/fixtures/krita/sketch_v2_2b_shader.kpp");
     const GRAIN: &[u8] = include_bytes!("../../engine/gpu/tests/fixtures/Graphite_RealGrain_01.png");
 
-    /// The SK2-06 grain preset at `diameter` px. Same loader the app uses for a library preset.
-    fn sk2_06(diameter: f32) -> BrushConfig {
-        let settings = KppDocument::parse(SK2_06).expect("kpp").settings().expect("settings");
+    /// A preset at `diameter` px, with the grain pattern. Same loader the app uses for a library preset.
+    fn preset(kpp: &[u8], diameter: f32) -> BrushConfig {
+        let settings = KppDocument::parse(kpp).expect("kpp").settings().expect("settings");
         let assets = BrushAssets { tip: None, pattern: Some(("Graphite_RealGrain_01.png".to_string(), GRAIN.to_vec())) };
         let mut config = load_brush(&settings, &BrushConfig::native_app_default(), &assets).config;
         config.diameter = diameter;
         config
     }
 
+    fn sk2_06(diameter: f32) -> BrushConfig {
+        preset(SK2_06, diameter)
+    }
+
+    /// The same config with the Moving Average stabiliser on at its 460 ms window (SK2-04/SK2-06 in the app).
+    fn with_moving_average(mut config: BrushConfig) -> BrushConfig {
+        config.moving_average = sketch_core::stroke::MovingAverageConfig { enabled: true, window_ms: 460.0, ..Default::default() };
+        config
+    }
+
     fn session_with(config: BrushConfig) -> BrushSession {
+        session_sized(config, SIDE)
+    }
+
+    fn session_sized(config: BrushConfig, side: u32) -> BrushSession {
         BrushSession {
-            stack: CompositeStack::with_background(SIDE, SIDE, [255, 255, 255, 255], true),
+            stack: CompositeStack::with_background(side, side, [255, 255, 255, 255], true),
             engine: PixelBrushEngine::new(config),
             tip_registry: TipRegistry::new(),
             pattern_registry: PatternRegistry::new(),
@@ -572,6 +611,230 @@ mod tests {
                 StrokeEvent::new(x, y, 0.4 + 0.6 * t, t * 0.2)
             })
             .collect()
+    }
+
+    /// A slower curve, about 12 ms per point, so a 460 ms moving-average window holds many points and keeps a tail.
+    fn slow_stroke(side: u32) -> Vec<StrokeEvent> {
+        let side = side as f32;
+        (0..90)
+            .map(|step| {
+                let t = step as f32 / 89.0;
+                let x = side * (0.2 + 0.6 * t);
+                let y = side * 0.5 + 60.0 * (t * std::f32::consts::TAU).sin();
+                StrokeEvent::new(x, y, 0.5 + 0.5 * t, step as f32 * 0.012)
+            })
+            .collect()
+    }
+
+    /// Starts a CPU stroke and paints it up to the last event, without the lift (the tail stays pending).
+    fn cpu_begin(session: &mut BrushSession, first: StrokeEvent) {
+        session.engine.set_stroke_seed(SEED);
+        let _ = session.engine.begin_stroke_on_stack(first, &mut session.stack);
+    }
+
+    /// The CPU display with the pending tail laid on top, the way the GPU display should show it: the committed
+    /// display everywhere, and the CPU tail preview's pixels over the preview rect.
+    fn expected_display_with_tail(cpu: &BrushSession, side: u32) -> Vec<u8> {
+        let preview = cpu.engine.preview_release_tail(&cpu.stack).expect("the stabiliser holds a tail");
+        let mut display = cpu.stack.get_display_pixels().to_vec();
+        let row_bytes = preview.rect.w as usize * 4;
+        for row in 0..preview.rect.h as usize {
+            let start = ((preview.rect.y as usize + row) * side as usize + preview.rect.x as usize) * 4;
+            display[start..start + row_bytes].copy_from_slice(&preview.pixels[row * row_bytes..(row + 1) * row_bytes]);
+        }
+        display
+    }
+
+    /// Flushes the renderer (what a display frame does) and reads the display texture back.
+    fn gpu_display(paint: &mut GpuPaint) -> Vec<u8> {
+        let _ = paint.renderer.flush_frame();
+        paint.renderer.read_display()
+    }
+
+    /// The CPU layer's pixels, as the readback writes them.
+    fn layer_pixels(session: &mut BrushSession) -> Vec<u8> {
+        let (width, height) = (session.stack.width, session.stack.height);
+        let active_id = session.stack.active_layer_id.clone();
+        let layer = session.stack.layers.iter().find(|layer| layer.id == active_id).expect("active layer");
+        layer.buffer.copy_rgba_rect(0, 0, width, height).expect("layer pixels")
+    }
+
+    #[test]
+    fn mid_stroke_tail_on_the_display_matches_the_cpu_tail_preview() {
+        for (kpp, label) in [(SK2_06, "SK2-06"), (SK2_04, "SK2-04")] {
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let events = slow_stroke(SIDE);
+            let config = with_moving_average(preset(kpp, 100.0));
+            let mut cpu = session_with(config.clone());
+            let mut gpu = session_with(config);
+            cpu_begin(&mut cpu, events[0]);
+            for event in &events[1..60] {
+                let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            }
+            begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+            for event in &events[1..60] {
+                super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            }
+            let expected = expected_display_with_tail(&cpu, SIDE);
+            let shown = gpu_display(&mut paint);
+            let diff = max_diff(&shown, &expected);
+            assert!(diff <= MAX_DIFF, "{label}: mid-stroke display with the tail differs by {diff}/255");
+        }
+    }
+
+    #[test]
+    fn tail_frames_then_end_leave_no_residue_and_match_a_pure_cpu_stroke() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(sk2_06(100.0));
+        let mut cpu = session_with(config.clone());
+        cpu_stroke(&mut cpu, &events);
+        let mut gpu = session_with(config);
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for (index, event) in events[1..].iter().enumerate() {
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            if index % 5 == 4 {
+                // A display frame every five events: each one shows a tail, and the next one must remove it.
+                let _ = paint.renderer.flush_frame();
+            }
+        }
+        end(&mut gpu, &mut paint).expect("end");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "the CPU layer differs from a pure CPU stroke by {layer_diff}/255");
+        let display = gpu_display(&mut paint);
+        assert!(max_diff(&display, cpu.stack.get_display_pixels()) <= MAX_DIFF, "the GPU display has no tail left after the lift");
+    }
+
+    #[test]
+    fn a_tail_that_moves_and_shrinks_leaves_no_old_pixels() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(preset(SK2_04, 100.0));
+        let mut cpu = session_with(config.clone());
+        let mut gpu = session_with(config);
+        cpu_begin(&mut cpu, events[0]);
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        let mut done = 1;
+        let mut rects = Vec::new();
+        for upto in [30, 45, 60, 75, 90] {
+            for event in &events[done..upto] {
+                let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+                super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            }
+            done = upto;
+            rects.push(cpu.engine.preview_release_tail(&cpu.stack).expect("tail").rect);
+            let expected = expected_display_with_tail(&cpu, SIDE);
+            let diff = max_diff(&gpu_display(&mut paint), &expected);
+            assert!(diff <= MAX_DIFF, "after {upto} events the display differs by {diff}/255 (old tail left behind?)");
+        }
+        let moved = rects.windows(2).any(|pair| pair[0].x != pair[1].x || pair[0].y != pair[1].y || pair[0].w != pair[1].w || pair[0].h != pair[1].h);
+        assert!(moved, "the tail rect changed between frames, so the test exercised a move or a shrink");
+    }
+
+    /// Pixels of `outer` outside `inner` must match between two displays. Used where the tail moved off its old rect.
+    fn outside_matches(shown: &[u8], expected: &[u8], side: u32, inner: DirtyRect, outer: DirtyRect) -> u8 {
+        let mut worst = 0;
+        for y in outer.y..outer.y + outer.h {
+            for x in outer.x..outer.x + outer.w {
+                let inside_inner = x >= inner.x && x < inner.x + inner.w && y >= inner.y && y < inner.y + inner.h;
+                if inside_inner {
+                    continue;
+                }
+                let at = (y * side + x) as usize * 4;
+                worst = worst.max(max_diff(&shown[at..at + 4], &expected[at..at + 4]));
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_tail_that_moves_or_vanishes_without_new_dabs_leaves_no_old_pixels() {
+        // No events between the frames, so nothing real covers the old tail: only the tail update can clear it.
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(sk2_06(100.0));
+        let mut cpu = session_with(config.clone());
+        let mut gpu = session_with(config.clone());
+        cpu_begin(&mut cpu, events[0]);
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        let mut early_engine = None;
+        for (index, event) in events[1..60].iter().enumerate() {
+            let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+            if index + 1 == 30 {
+                early_engine = Some(gpu.engine.clone());
+            }
+        }
+        let committed = cpu.stack.get_display_pixels().to_vec();
+        let late_tail = dab_bounds(&release_tail_gpu_dabs(&gpu, &config), SIDE, SIDE).expect("late tail");
+        let _ = gpu_display(&mut paint);
+
+        // The tail of the earlier state sits elsewhere. Showing it must clear the later tail's pixels off the display.
+        let early_dabs: Vec<GpuDab> = early_engine.expect("snapshot").release_tail_dabs().iter().filter_map(|record| gpu_dab_from_record(record, &config)).collect();
+        let early_tail = dab_bounds(&early_dabs, SIDE, SIDE).expect("early tail");
+        assert!(early_tail != late_tail, "the tail moved between the two states");
+        paint.renderer.queue_tail_dabs(&early_dabs);
+        let shown = gpu_display(&mut paint);
+        let worst = outside_matches(&shown, &committed, SIDE, early_tail, late_tail);
+        assert!(worst <= MAX_DIFF, "the old tail's pixels are still on the display ({worst}/255)");
+
+        // The pen lifts with nothing pending: the display must be the committed display again, everywhere.
+        paint.renderer.queue_tail_dabs(&[]);
+        let cleared = gpu_display(&mut paint);
+        let diff = max_diff(&cleared, &committed);
+        assert!(diff <= MAX_DIFF, "an empty tail leaves residue ({diff}/255)");
+    }
+
+    /// Release-mode timing of the tail on a 500 px canvas with Moving Average at 460 ms: the CPU cost of computing the
+    /// tail dabs per event, and the flush cost with and without a tail. Timing only, so ignored by default. Run:
+    /// `cargo test --release --manifest-path rust/app/Cargo.toml --lib bench_release_tail_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_release_tail_cost_ma460_500px() {
+        use std::time::Instant;
+        const SIDE_500: u32 = 500;
+        let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
+        let (device, queue) = presenter.shared_device();
+        let config = with_moving_average(sk2_06(100.0));
+        let events = slow_stroke(SIDE_500);
+
+        let mut with_tail = session_sized(config.clone(), SIDE_500);
+        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device.clone(), queue.clone(), SIDE_500, SIDE_500));
+        begin(&mut with_tail, &mut paint, events[0], SEED).expect("begin");
+        let (mut tail_ms, mut flush_tail_ms) = (Vec::new(), Vec::new());
+        for event in &events[1..] {
+            super::paint(&mut with_tail, &mut paint, *event).expect("paint");
+            let started = Instant::now();
+            let _ = release_tail_gpu_dabs(&with_tail, &config);
+            tail_ms.push(started.elapsed().as_secs_f64() * 1e3);
+            let started = Instant::now();
+            let _ = paint.renderer.flush_frame();
+            flush_tail_ms.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+
+        let mut without_tail = session_sized(config.clone(), SIDE_500);
+        let mut plain = GpuPaint::new(GpuBrushRenderer::new(device, queue, SIDE_500, SIDE_500));
+        begin(&mut without_tail, &mut plain, events[0], SEED).expect("begin");
+        let mut flush_plain_ms = Vec::new();
+        for event in &events[1..] {
+            let _ = without_tail.engine.paint_to_stack(*event, &mut without_tail.stack);
+            let _ = queue_logged_dabs(&mut without_tail, &mut plain, &config);
+            let started = Instant::now();
+            let _ = plain.renderer.flush_frame();
+            flush_plain_ms.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+        for (label, samples) in [("tail dabs (per event)", &tail_ms), ("flush with tail", &flush_tail_ms), ("flush without tail", &flush_plain_ms)] {
+            eprintln!("[bench] {label}: mean {:.3} ms, max {:.3} ms over {} events", mean(samples), max(samples), samples.len());
+        }
+    }
+
+    fn mean(samples: &[f64]) -> f64 {
+        samples.iter().sum::<f64>() / samples.len().max(1) as f64
+    }
+
+    fn max(samples: &[f64]) -> f64 {
+        samples.iter().copied().fold(0.0, f64::max)
     }
 
     /// The CPU app path: the same calls `brush_commands` makes for one stroke.

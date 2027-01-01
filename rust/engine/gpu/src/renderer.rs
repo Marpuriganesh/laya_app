@@ -5,6 +5,7 @@
 //! dirty rectangle that writes the layer and the paper-composited display. Textures never leave the GPU
 //! during a stroke. Nothing here is platform specific: wgpu picks the backend (Metal on macOS).
 
+use std::ops::Range;
 use std::sync::mpsc;
 
 use bytemuck::{Pod, Zeroable};
@@ -80,6 +81,8 @@ pub struct GpuBrushRenderer {
     display: wgpu::Texture,
     /// Per-pixel stroke coverage, in `[0, cap]`.
     coverage: wgpu::Texture,
+    /// Coverage saved under the release tail's rect while the tail is painted, then put back. Same size as `coverage`.
+    coverage_backup: wgpu::Texture,
     pattern: wgpu::Texture,
     frame_buffer: wgpu::Buffer,
     composite_buffer: wgpu::Buffer,
@@ -88,8 +91,14 @@ pub struct GpuBrushRenderer {
     dab_capacity: u64,
     dab_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    /// Display-only composite (`fs_display`), used for the transient release tail.
+    display_pipeline: wgpu::RenderPipeline,
     /// Dabs queued since the last `flush_frame`. They are painted in one pass, so one submit covers a frame.
     pending: Vec<GpuDab>,
+    /// Release-tail dabs for the next `flush_frame`. Replaced, never added to: only the latest tail is shown.
+    pending_tail: Vec<GpuDab>,
+    /// Canvas rect whose display currently shows a tail. The next flush recomposites it from the real coverage.
+    tail_shown: Option<DirtyRect>,
     dab_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::BindGroupLayout,
     dab_bind: wgpu::BindGroup,
@@ -150,17 +159,8 @@ impl GpuBrushRenderer {
         let layer = canvas_texture(&device, width, height, "layer", canvas_usage);
         let original = canvas_texture(&device, width, height, "original", canvas_usage);
         let display = canvas_texture(&device, width, height, "display", canvas_usage);
-        let coverage = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("coverage"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COVERAGE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let coverage = coverage_texture(&device, width, height, "coverage");
+        let coverage_backup = coverage_texture(&device, width, height, "coverage backup");
         let pattern = pattern_texture(&device, &queue, &PatternData::from_grayscale(1, 1, vec![255]));
         let frame_buffer = uniform_buffer(&device, std::mem::size_of::<FrameUniform>() as u64, "frame");
         let composite_buffer = uniform_buffer(&device, std::mem::size_of::<CompositeUniform>() as u64, "composite");
@@ -186,7 +186,9 @@ impl GpuBrushRenderer {
             ],
         });
         let dab_pipeline = dab_pipeline(&device, &dab_layout);
-        let composite_pipeline = composite_pipeline(&device, &composite_layout);
+        let layer_and_display = [Some(canvas_target()), Some(canvas_target())];
+        let composite_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_composite", &layer_and_display);
+        let display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_display", &[Some(canvas_target())]);
         let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, composite: &composite_buffer, pattern: &pattern, original: &original, coverage: &coverage };
         let (dab_bind, composite_bind) = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
         let mut renderer = Self {
@@ -198,6 +200,7 @@ impl GpuBrushRenderer {
             original,
             display,
             coverage,
+            coverage_backup,
             pattern,
             frame_buffer,
             composite_buffer,
@@ -206,7 +209,10 @@ impl GpuBrushRenderer {
             dab_capacity,
             dab_pipeline,
             composite_pipeline,
+            display_pipeline,
             pending: Vec::new(),
+            pending_tail: Vec::new(),
+            tail_shown: None,
             dab_layout,
             composite_layout,
             dab_bind,
@@ -226,11 +232,13 @@ impl GpuBrushRenderer {
         clear_texture(&mut encoder, &self.layer, [0.0; 4]);
         clear_texture(&mut encoder, &self.display, [1.0; 4]);
         self.queue.submit([encoder.finish()]);
+        self.tail_shown = None;
         self.wait();
     }
 
     /// Starts a stroke: copies the layer to `original`, clears coverage, and uploads the stroke settings.
     pub fn begin_stroke(&mut self, settings: &StrokeSettings) {
+        self.pending_tail.clear();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("begin stroke") });
         encoder.copy_texture_to_texture(self.layer.as_image_copy(), self.original.as_image_copy(), wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
         clear_texture(&mut encoder, &self.coverage, [0.0; 4]);
@@ -311,10 +319,12 @@ impl GpuBrushRenderer {
     }
 
     /// Recomposites the whole canvas with the current coverage. Used after a stroke starts or the layer is replaced.
-    fn composite_full(&self) {
+    fn composite_full(&mut self) {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("composite full") });
         self.composite_pass(&mut encoder, DirtyRect { x: 0, y: 0, w: self.width, h: self.height });
         self.queue.submit([encoder.finish()]);
+        // The whole display was rebuilt from the real coverage, so any tail on it is gone.
+        self.tail_shown = None;
     }
 
     /// The device this renderer draws on. Readbacks are polled on it.
@@ -327,19 +337,47 @@ impl GpuBrushRenderer {
         self.pending.extend_from_slice(dabs);
     }
 
+    /// Replaces the release tail shown by the next `flush_frame`. An empty list removes the tail from the display.
+    /// Only the latest tail is kept, so call it once per frame with the tail for the current engine state.
+    pub fn queue_tail_dabs(&mut self, dabs: &[GpuDab]) {
+        self.pending_tail.clear();
+        self.pending_tail.extend_from_slice(dabs);
+    }
+
     /// Paints every queued dab in one pass, then recomposites the union dirty rectangle, and submits without waiting.
-    /// Returns that rectangle, or `None` when nothing queued touches the canvas. Painting a frame's events together
-    /// gives the same pixels as painting them one by one, because the composite reads only the final coverage.
+    /// Returns the rectangle that changed on the display (the real dirty rect, the last tail's rect and the new tail's
+    /// rect), or `None` when nothing changed. Painting a frame's events together gives the same pixels as painting them
+    /// one by one, because the composite reads only the final coverage.
     pub fn flush_frame(&mut self) -> Option<DirtyRect> {
         let dabs = std::mem::take(&mut self.pending);
-        let dirty = self.dirty_rect(&dabs)?;
-        self.ensure_dab_capacity(dabs.len());
-        self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(&dabs));
+        let tail = std::mem::take(&mut self.pending_tail);
+        let real_dirty = self.dirty_rect(&dabs);
+        let tail_dirty = self.dirty_rect(&tail);
+        let stale_tail = self.tail_shown.take();
+        if real_dirty.is_none() && tail_dirty.is_none() && stale_tail.is_none() {
+            return None;
+        }
+        // Real dabs first, then the tail's dabs, in one buffer: the tail is drawn by an instance range after them.
+        let real_count = dabs.len() as u32;
+        let mut all = dabs;
+        all.extend_from_slice(&tail);
+        self.ensure_dab_capacity(all.len());
+        self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(&all));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush frame") });
-        self.dab_pass(&mut encoder, dabs.len() as u32);
-        self.composite_pass(&mut encoder, dirty);
+        if let Some(dirty) = real_dirty {
+            self.dab_pass(&mut encoder, 0..real_count);
+            self.composite_pass(&mut encoder, dirty);
+        }
+        // The last tail is still on the display. Its rect is recomposited from the real coverage, which removes it.
+        if let Some(rect) = stale_tail {
+            self.display_pass(&mut encoder, rect);
+        }
+        if let Some(rect) = tail_dirty {
+            self.tail_pass(&mut encoder, rect, real_count..all.len() as u32);
+            self.tail_shown = Some(rect);
+        }
         self.queue.submit([encoder.finish()]);
-        Some(dirty)
+        [real_dirty, stale_tail, tail_dirty].into_iter().flatten().reduce(union_rects)
     }
 
     /// Queues one event's dabs and flushes them now, waiting for the GPU. Used by tests and benches that need the
@@ -429,7 +467,7 @@ impl GpuBrushRenderer {
         (self.dab_bind, self.composite_bind) = make_bind_groups(&self.device, &self.dab_layout, &self.composite_layout, &bindings);
     }
 
-    fn dab_pass(&self, encoder: &mut wgpu::CommandEncoder, count: u32) {
+    fn dab_pass(&self, encoder: &mut wgpu::CommandEncoder, instances: Range<u32>) {
         let coverage_view = self.coverage.create_view(&Default::default());
         let attachment = Some(wgpu::RenderPassColorAttachment {
             view: &coverage_view,
@@ -447,7 +485,34 @@ impl GpuBrushRenderer {
         });
         pass.set_pipeline(&self.dab_pipeline);
         pass.set_bind_group(0, &self.dab_bind, &[]);
-        pass.draw(0..6, 0..count);
+        pass.draw(0..6, instances);
+    }
+
+    /// Shows a tail on the display only. Its dabs go into coverage, `rect` of the display is composited from that, and
+    /// the saved coverage is put back. The layer is never written, and the next flush sees the real coverage again.
+    fn tail_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect, instances: Range<u32>) {
+        copy_rect(encoder, &self.coverage, &self.coverage_backup, rect);
+        self.dab_pass(encoder, instances);
+        self.display_pass(encoder, rect);
+        copy_rect(encoder, &self.coverage_backup, &self.coverage, rect);
+    }
+
+    /// Recomposites `rect` of the display from the current coverage. The layer is not written.
+    fn display_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect) {
+        let display_view = self.display.create_view(&Default::default());
+        let attachments = [Some(wgpu::RenderPassColorAttachment { view: &display_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("display pass"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_scissor_rect(rect.x, rect.y, rect.w, rect.h);
+        pass.set_pipeline(&self.display_pipeline);
+        pass.set_bind_group(0, &self.composite_bind, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     fn composite_pass(&self, encoder: &mut wgpu::CommandEncoder, dirty: DirtyRect) {
@@ -612,19 +677,58 @@ fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::
     })
 }
 
-fn composite_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+/// Composite pipeline for one fragment entry point of `composite.wgsl`, writing `targets` in order.
+fn composite_pipeline_for(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entry: &str, targets: &[Option<wgpu::ColorTargetState>]) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composite"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()) });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composite"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-    let target = Some(wgpu::ColorTargetState { format: CANVAS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("composite"),
+        label: Some(entry),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_composite"), compilation_options: Default::default(), targets: &[target.clone(), target] }),
+        fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(entry), compilation_options: Default::default(), targets }),
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// Colour target for the canvas format (layer or display), no blending.
+fn canvas_target() -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState { format: CANVAS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }
+}
+
+/// Coverage texture: f16, and copyable so a rect of it can be saved and restored around a tail.
+fn coverage_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: COVERAGE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// Copies `rect` from `from` to the same place in `to`. Both are coverage textures of the same size.
+fn copy_rect(encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture, rect: DirtyRect) {
+    let origin = wgpu::Origin3d { x: rect.x, y: rect.y, z: 0 };
+    encoder.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo { texture: from, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo { texture: to, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+        wgpu::Extent3d { width: rect.w, height: rect.h, depth_or_array_layers: 1 },
+    );
+}
+
+/// Smallest rect covering both.
+fn union_rects(a: DirtyRect, b: DirtyRect) -> DirtyRect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.w).max(b.x + b.w);
+    let y1 = (a.y + a.h).max(b.y + b.h);
+    DirtyRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
