@@ -95,8 +95,11 @@ pub struct GpuBrushRenderer {
     display_pipeline: wgpu::RenderPipeline,
     /// Dabs queued since the last `flush_frame`. They are painted in one pass, so one submit covers a frame.
     pending: Vec<GpuDab>,
-    /// Release-tail dabs for the next `flush_frame`. Replaced, never added to: only the latest tail is shown.
-    pending_tail: Vec<GpuDab>,
+    /// The release tail to show. Replaced, never added to: only the latest tail is kept. It stays on the display across
+    /// flushes until `queue_tail_dabs` replaces it or a flush recomposites its rect.
+    tail: Vec<GpuDab>,
+    /// Set by `queue_tail_dabs`, cleared by `flush_frame`: the tail must be redrawn on the next flush.
+    tail_changed: bool,
     /// Canvas rect whose display currently shows a tail. The next flush recomposites it from the real coverage.
     tail_shown: Option<DirtyRect>,
     dab_layout: wgpu::BindGroupLayout,
@@ -211,7 +214,8 @@ impl GpuBrushRenderer {
             composite_pipeline,
             display_pipeline,
             pending: Vec::new(),
-            pending_tail: Vec::new(),
+            tail: Vec::new(),
+            tail_changed: false,
             tail_shown: None,
             dab_layout,
             composite_layout,
@@ -232,13 +236,16 @@ impl GpuBrushRenderer {
         clear_texture(&mut encoder, &self.layer, [0.0; 4]);
         clear_texture(&mut encoder, &self.display, [1.0; 4]);
         self.queue.submit([encoder.finish()]);
+        self.tail.clear();
+        self.tail_changed = false;
         self.tail_shown = None;
         self.wait();
     }
 
     /// Starts a stroke: copies the layer to `original`, clears coverage, and uploads the stroke settings.
     pub fn begin_stroke(&mut self, settings: &StrokeSettings) {
-        self.pending_tail.clear();
+        self.tail.clear();
+        self.tail_changed = false;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("begin stroke") });
         encoder.copy_texture_to_texture(self.layer.as_image_copy(), self.original.as_image_copy(), wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
         clear_texture(&mut encoder, &self.coverage, [0.0; 4]);
@@ -324,6 +331,7 @@ impl GpuBrushRenderer {
         self.composite_pass(&mut encoder, DirtyRect { x: 0, y: 0, w: self.width, h: self.height });
         self.queue.submit([encoder.finish()]);
         // The whole display was rebuilt from the real coverage, so any tail on it is gone.
+        self.tail.clear();
         self.tail_shown = None;
     }
 
@@ -340,8 +348,9 @@ impl GpuBrushRenderer {
     /// Replaces the release tail shown by the next `flush_frame`. An empty list removes the tail from the display.
     /// Only the latest tail is kept, so call it once per frame with the tail for the current engine state.
     pub fn queue_tail_dabs(&mut self, dabs: &[GpuDab]) {
-        self.pending_tail.clear();
-        self.pending_tail.extend_from_slice(dabs);
+        self.tail.clear();
+        self.tail.extend_from_slice(dabs);
+        self.tail_changed = true;
     }
 
     /// Paints every queued dab in one pass, then recomposites the union dirty rectangle, and submits without waiting.
@@ -350,17 +359,22 @@ impl GpuBrushRenderer {
     /// one by one, because the composite reads only the final coverage.
     pub fn flush_frame(&mut self) -> Option<DirtyRect> {
         let dabs = std::mem::take(&mut self.pending);
-        let tail = std::mem::take(&mut self.pending_tail);
+        let tail_changed = std::mem::take(&mut self.tail_changed);
         let real_dirty = self.dirty_rect(&dabs);
-        let tail_dirty = self.dirty_rect(&tail);
+        // Nothing new: the shown tail stays as it is, so an idle flush does no GPU work.
+        if real_dirty.is_none() && !tail_changed {
+            return None;
+        }
+        // New real dabs recomposite their rect, which can wipe the tail there, so the tail is drawn again after them.
         let stale_tail = self.tail_shown.take();
+        let tail_dirty = self.dirty_rect(&self.tail);
         if real_dirty.is_none() && tail_dirty.is_none() && stale_tail.is_none() {
             return None;
         }
         // Real dabs first, then the tail's dabs, in one buffer: the tail is drawn by an instance range after them.
         let real_count = dabs.len() as u32;
         let mut all = dabs;
-        all.extend_from_slice(&tail);
+        all.extend_from_slice(&self.tail);
         self.ensure_dab_capacity(all.len());
         self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(&all));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush frame") });
