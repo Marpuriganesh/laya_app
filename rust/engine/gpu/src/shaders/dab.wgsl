@@ -15,7 +15,7 @@ struct Frame {
     cap: f32,
 };
 
-// Field order and types must match `GpuDab` in src/dab.rs (72 bytes).
+// Field order and types must match `GpuDab` in src/dab.rs (104 bytes).
 struct Dab {
     blit_x: i32,
     blit_y: i32,
@@ -35,16 +35,31 @@ struct Dab {
     supersample: u32,
     tex_x: i32,
     tex_y: i32,
+    gauss_radius: f32,
+    gauss_y_coef: f32,
+    gauss_fade_start: f32,
+    gauss_fade_start_value: f32,
+    gauss_fade_coeff: f32,
+    gauss_center: f32,
+    gauss_alpha_factor: f32,
+    gauss_distance_factor: f32,
 };
 
 const FLAG_EMPTY: u32 = 1u;
 const FLAG_ANTIALIAS: u32 = 2u;
 const FLAG_TEXTURE: u32 = 4u;
+const FLAG_GAUSS: u32 = 8u;
+
+// Must match `ERF_TABLE_LIMIT` and `ERF_TABLE_INTERVALS` in core krita_gauss_mask.rs. The table has
+// ERF_TABLE_INTERVALS + 1 entries, erf sampled from -ERF_LIMIT to +ERF_LIMIT.
+const ERF_LIMIT: f32 = 6.0;
+const ERF_INTERVALS: f32 = 4096.0;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> dabs: array<Dab>;
 @group(0) @binding(2) var<storage, read> mask_lut: array<u32>;
 @group(0) @binding(3) var pattern: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> erf_table: array<f32>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -71,8 +86,44 @@ fn squared_norm(a: f32, b: f32) -> f32 {
     return a * a + b * b;
 }
 
+// erf(x) by linear interpolation in the uploaded table. Beyond +-ERF_LIMIT erf is +-1 to f32 precision.
+fn erf_lookup(x: f32) -> f32 {
+    if x >= ERF_LIMIT {
+        return 1.0;
+    }
+    if x <= -ERF_LIMIT {
+        return -1.0;
+    }
+    let position = (x + ERF_LIMIT) / (2.0 * ERF_LIMIT) * ERF_INTERVALS;
+    let cell = floor(position);
+    let index = u32(cell);
+    return mix(erf_table[index], erf_table[index + 1u], position - cell);
+}
+
+// GaussProfile::transparency: alpha = alpha_factor * (erf(s + c) - erf(s - c)) with s = dist * distance_factor,
+// truncated to an integer and clamped, then transparency = 255 - alpha.
+fn gauss_profile_transparency(dab: Dab, dist: f32) -> u32 {
+    let scaled = dist * dab.gauss_distance_factor;
+    let alpha = dab.gauss_alpha_factor * (erf_lookup(scaled + dab.gauss_center) - erf_lookup(scaled - dab.gauss_center));
+    return 255u - u32(clamp(alpha, 0.0, 255.0));
+}
+
+// KritaGaussMask::transparency_at: clear outside the radius, a linear 1 px ramp inside the AA fade start,
+// otherwise the erf profile.
+fn gauss_transparency_at(dab: Dab, point: vec2<f32>) -> u32 {
+    let dist = sqrt(squared_norm(point.x, point.y * dab.gauss_y_coef));
+    if dist > dab.gauss_radius {
+        return 255u;
+    }
+    if (dab.flags & FLAG_ANTIALIAS) != 0u && dist > dab.gauss_fade_start {
+        let ramp = dab.gauss_fade_start_value + (dist - dab.gauss_fade_start) * dab.gauss_fade_coeff;
+        return u32(clamp(ramp, 0.0, 255.0));
+    }
+    return gauss_profile_transparency(dab, dist);
+}
+
 // KritaCircleMask::transparency_at: integer transparency (0 opaque, 255 clear) at a brush-local point.
-fn transparency_at(dab: Dab, point: vec2<f32>) -> u32 {
+fn circle_transparency_at(dab: Dab, point: vec2<f32>) -> u32 {
     let n = squared_norm(point.x * dab.x_coef, point.y * dab.y_coef);
     if n > 1.0 {
         return 255u;
@@ -94,6 +145,14 @@ fn transparency_at(dab: Dab, point: vec2<f32>) -> u32 {
     }
     let transparency = 255.0 * n * (nf - 1.0) / denominator;
     return u32(clamp(transparency, 0.0, 255.0));
+}
+
+// Integer transparency at a brush-local point, for the dab's falloff.
+fn transparency_at(dab: Dab, point: vec2<f32>) -> u32 {
+    if (dab.flags & FLAG_GAUSS) != 0u {
+        return gauss_transparency_at(dab, point);
+    }
+    return circle_transparency_at(dab, point);
 }
 
 // Canvas offset -> brush-local point: x_r = dx cos + dy sin, y_r = -dx sin + dy cos.

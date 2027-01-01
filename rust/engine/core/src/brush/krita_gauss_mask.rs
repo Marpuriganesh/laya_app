@@ -59,6 +59,43 @@ fn gauss_fade(softness: f32) -> f64 {
     }
 }
 
+/// The erf table covers `[-ERF_TABLE_LIMIT, ERF_TABLE_LIMIT]` in `ERF_TABLE_INTERVALS` equal steps (both ends included).
+/// Outside that range `erf` is ±1 to f32 precision. The GPU shader (`shaders/dab.wgsl`) repeats these two values.
+pub const ERF_TABLE_LIMIT: f64 = 6.0;
+pub const ERF_TABLE_INTERVALS: usize = 4096;
+
+/// `erf` sampled on the table grid, as f32 for upload to the GPU. Linear interpolation between neighbours
+/// has an error near 1e-6 at this spacing, far below one 8-bit step.
+pub fn erf_table() -> Vec<f32> {
+    (0..=ERF_TABLE_INTERVALS)
+        .map(|index| {
+            let x = -ERF_TABLE_LIMIT + 2.0 * ERF_TABLE_LIMIT * index as f64 / ERF_TABLE_INTERVALS as f64;
+            erf(x) as f32
+        })
+        .collect()
+}
+
+/// The per-dab constants of `KritaGaussMask`, as plain values, for a GPU shader that evaluates the same falloff.
+/// See `KritaGaussMask::transparency_at` and `GaussProfile::transparency` for the formulas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaussMaskCoefficients {
+    pub empty: bool,
+    pub antialias: bool,
+    /// Supersampling grid per axis (1, 3 or 6).
+    pub supersample: usize,
+    pub radius: f32,
+    pub y_coef: f32,
+    pub fade_start: f32,
+    /// Transparency at `fade_start` (an integer 0..=255, stored as f32).
+    pub fade_start_value: f32,
+    pub fade_coeff: f32,
+    pub center: f32,
+    pub alpha_factor: f32,
+    pub distance_factor: f32,
+    pub cos_a: f32,
+    pub sin_a: f32,
+}
+
 /// Erf profile parameters for one dab, as in `KisGaussCircleMaskGenerator::Private`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GaussProfile {
@@ -142,6 +179,25 @@ impl KritaGaussMask {
         }
     }
 
+    /// The constants the GPU shader needs. Same values `transparency_at` uses, rounded to f32.
+    pub fn coefficients(&self) -> GaussMaskCoefficients {
+        GaussMaskCoefficients {
+            empty: self.empty,
+            antialias: self.antialias,
+            supersample: self.supersample,
+            radius: self.radius as f32,
+            y_coef: self.y_coef as f32,
+            fade_start: self.fade_start as f32,
+            fade_start_value: self.fade_start_value as f32,
+            fade_coeff: self.fade_coeff as f32,
+            center: self.profile.center as f32,
+            alpha_factor: self.profile.alpha_factor as f32,
+            distance_factor: self.profile.distance_factor as f32,
+            cos_a: self.cos_a,
+            sin_a: self.sin_a,
+        }
+    }
+
     /// Alpha (255 = opaque) at canvas offset `(dx, dy)` from the dab centre.
     #[inline]
     pub fn alpha_at_pixel(&self, dx: f32, dy: f32) -> u8 {
@@ -183,6 +239,36 @@ mod tests {
         assert!((erf(2.0) - 0.995_322_265_018_952_7).abs() < 1e-12);
         assert_eq!(erf(0.0), 0.0);
         assert!((erf(-1.0) + 0.842_700_792_949_714_9).abs() < 1e-12);
+    }
+
+    #[test]
+    fn erf_table_matches_erf_on_its_grid() {
+        let table = erf_table();
+        assert_eq!(table.len(), ERF_TABLE_INTERVALS + 1);
+        assert_eq!(table[0], -1.0);
+        assert_eq!(table[ERF_TABLE_INTERVALS], 1.0);
+        // Linear interpolation between neighbours must stay within 1e-5 of erf at off-grid points.
+        let step = 2.0 * ERF_TABLE_LIMIT / ERF_TABLE_INTERVALS as f64;
+        for probe in [-5.3_f64, -1.2, -0.01, 0.0, 0.77, 3.3, 5.9] {
+            let position = (probe + ERF_TABLE_LIMIT) / step;
+            let index = position.floor() as usize;
+            let fraction = position - position.floor();
+            let lerp = table[index] as f64 * (1.0 - fraction) + table[index + 1] as f64 * fraction;
+            assert!((lerp - erf(probe)).abs() < 1e-5, "erf({probe}) interpolated {lerp}");
+        }
+    }
+
+    #[test]
+    fn coefficients_reproduce_the_transparency_formula() {
+        // The GPU evaluates the profile from these constants: rebuild one sample by hand and compare.
+        let mask = gauss(10.0, 0.5, false);
+        let c = mask.coefficients();
+        let dist = 7.0_f64;
+        let scaled = dist * c.distance_factor as f64;
+        let alpha = c.alpha_factor as f64 * (erf(scaled + c.center as f64) - erf(scaled - c.center as f64));
+        assert_eq!(255 - alpha.clamp(0.0, 255.0) as u8, mask.profile.transparency(dist));
+        assert_eq!(c.supersample, 1);
+        assert_eq!(c.fade_start_value, mask.fade_start_value as f32);
     }
 
     #[test]

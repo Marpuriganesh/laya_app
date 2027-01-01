@@ -12,6 +12,7 @@ use bytemuck::{Pod, Zeroable};
 use sketch_core::brush::PatternData;
 
 use crate::dab::GpuDab;
+use sketch_core::brush::krita_gauss_mask::erf_table;
 
 /// Coverage is stored as f16: the smallest blendable float format with the right accumulation behaviour.
 const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
@@ -87,6 +88,8 @@ pub struct GpuBrushRenderer {
     frame_buffer: wgpu::Buffer,
     composite_buffer: wgpu::Buffer,
     lut_buffer: wgpu::Buffer,
+    /// `erf` sampled on the core's table grid, for the gauss falloff. Uploaded once in `new`.
+    erf_buffer: wgpu::Buffer,
     dab_buffer: wgpu::Buffer,
     dab_capacity: u64,
     dab_pipeline: wgpu::RenderPipeline,
@@ -168,6 +171,9 @@ impl GpuBrushRenderer {
         let frame_buffer = uniform_buffer(&device, std::mem::size_of::<FrameUniform>() as u64, "frame");
         let composite_buffer = uniform_buffer(&device, std::mem::size_of::<CompositeUniform>() as u64, "composite");
         let lut_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mask lut"), size: 256 * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let erf = erf_table();
+        let erf_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("erf table"), size: (erf.len() * 4) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        queue.write_buffer(&erf_buffer, 0, bytemuck::cast_slice(&erf));
         let dab_capacity = 256;
         let dab_buffer = dab_storage(&device, dab_capacity);
 
@@ -178,6 +184,7 @@ impl GpuBrushRenderer {
                 buffer_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
                 buffer_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT),
+                buffer_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -192,7 +199,7 @@ impl GpuBrushRenderer {
         let layer_and_display = [Some(canvas_target()), Some(canvas_target())];
         let composite_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_composite", &layer_and_display);
         let display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_display", &[Some(canvas_target())]);
-        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, composite: &composite_buffer, pattern: &pattern, original: &original, coverage: &coverage };
+        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, original: &original, coverage: &coverage };
         let (dab_bind, composite_bind) = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
         let mut renderer = Self {
             device,
@@ -208,6 +215,7 @@ impl GpuBrushRenderer {
             frame_buffer,
             composite_buffer,
             lut_buffer,
+            erf_buffer,
             dab_buffer,
             dab_capacity,
             dab_pipeline,
@@ -477,7 +485,7 @@ impl GpuBrushRenderer {
     }
 
     fn rebuild_bind_groups(&mut self) {
-        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, composite: &self.composite_buffer, pattern: &self.pattern, original: &self.original, coverage: &self.coverage };
+        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, erf: &self.erf_buffer, composite: &self.composite_buffer, pattern: &self.pattern, original: &self.original, coverage: &self.coverage };
         (self.dab_bind, self.composite_bind) = make_bind_groups(&self.device, &self.dab_layout, &self.composite_layout, &bindings);
     }
 
@@ -556,6 +564,7 @@ struct Bindings<'a> {
     frame: &'a wgpu::Buffer,
     dabs: &'a wgpu::Buffer,
     lut: &'a wgpu::Buffer,
+    erf: &'a wgpu::Buffer,
     composite: &'a wgpu::Buffer,
     pattern: &'a wgpu::Texture,
     original: &'a wgpu::Texture,
@@ -610,6 +619,7 @@ fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, c
             wgpu::BindGroupEntry { binding: 1, resource: bindings.dabs.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: bindings.lut.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&pattern_view) },
+            wgpu::BindGroupEntry { binding: 4, resource: bindings.erf.as_entire_binding() },
         ],
     });
     let original_view = bindings.original.create_view(&Default::default());

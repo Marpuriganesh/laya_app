@@ -5,7 +5,8 @@
 //! (`KritaCircleMask::coefficients`, the texture cut table). Nothing here re-derives dynamics.
 
 use bytemuck::{Pod, Zeroable};
-use sketch_core::brush::krita_mask::{AutoMaskShape, KritaCircleMask};
+use sketch_core::brush::krita_gauss_mask::{GaussMaskCoefficients, KritaGaussMask};
+use sketch_core::brush::krita_mask::{AutoMaskShape, CircleMaskCoefficients, KritaCircleMask};
 use sketch_core::brush::texture::{mask_value_for_gray, TextureConfig};
 use sketch_core::brush::tip::BrushTipType;
 use sketch_core::brush::{BrushConfig, ColorBlendMode, DabRecord, FuzzyDab, PaintingMode, TextureBlendMode};
@@ -19,9 +20,12 @@ pub const FLAG_EMPTY: u32 = 1;
 pub const FLAG_ANTIALIAS: u32 = 2;
 /// Bit set in `GpuDab::flags`: the stroke has a paper texture, so the shader applies the cut.
 pub const FLAG_TEXTURE: u32 = 4;
+/// Bit set in `GpuDab::flags`: gauss (erf) falloff. Clear means the circle falloff.
+pub const FLAG_GAUSS: u32 = 8;
 
 /// One dab as the shader reads it. Every field is 4 bytes, so the layout matches the WGSL struct `Dab`
-/// (72 bytes, no padding). Keep the field order in sync with `shaders/dab.wgsl`.
+/// (104 bytes, no padding). Keep the field order in sync with `shaders/dab.wgsl`.
+/// The circle fields are zero for a gauss dab and the gauss fields are zero for a circle dab.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct GpuDab {
@@ -51,6 +55,15 @@ pub struct GpuDab {
     /// Mask origin before jitter. The texture is sampled in canvas space at `tex + index`.
     pub tex_x: i32,
     pub tex_y: i32,
+    /// `KritaGaussMask` constants (see `GaussMaskCoefficients`), used when `FLAG_GAUSS` is set.
+    pub gauss_radius: f32,
+    pub gauss_y_coef: f32,
+    pub gauss_fade_start: f32,
+    pub gauss_fade_start_value: f32,
+    pub gauss_fade_coeff: f32,
+    pub gauss_center: f32,
+    pub gauss_alpha_factor: f32,
+    pub gauss_distance_factor: f32,
 }
 
 /// Checks the brush settings this prototype paints. Anything else is an error, not a silent fallback.
@@ -58,9 +71,6 @@ pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
     match &config.tip_type {
         BrushTipType::Auto { .. } => {}
         BrushTipType::Predefined { .. } => return Err("image tips are not ported to the GPU prototype".into()),
-    }
-    if config.auto_mask != AutoMaskShape::Circle {
-        return Err("only the circle auto mask is ported (gauss is not)".into());
     }
     if config.painting_mode != PaintingMode::Wash {
         return Err("only Wash painting is ported (Buildup is not)".into());
@@ -83,37 +93,72 @@ pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
 pub fn gpu_dab_from_record(record: &DabRecord, config: &BrushConfig) -> Option<GpuDab> {
     let radius = record.diameter.max(MIN_MASK_DIAMETER_PX) * 0.5;
     let size = (radius * 2.0).ceil() as u32 + 2;
-    let mask = KritaCircleMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias).coefficients();
-    let mut flags = 0;
-    if mask.empty {
-        flags |= FLAG_EMPTY;
-    }
-    if mask.antialias {
-        flags |= FLAG_ANTIALIAS;
-    }
-    if config.texture.is_some() {
-        flags |= FLAG_TEXTURE;
-    }
-    Some(GpuDab {
+    let mut dab = GpuDab {
         blit_x: record.blit_x,
         blit_y: record.blit_y,
         size_x: size,
         size_y: size,
         sub_x: record.sub_x,
         sub_y: record.sub_y,
-        x_coef: mask.x_coef,
-        y_coef: mask.y_coef,
-        x_fade_coef: mask.x_fade_coef,
-        y_fade_coef: mask.y_fade_coef,
-        cos_a: mask.cos_a,
-        sin_a: mask.sin_a,
         dab_alpha: record.opacity,
         texture_strength: record.texture_strength,
-        flags,
-        supersample: mask.supersample as u32,
         tex_x: record.mask_x,
         tex_y: record.mask_y,
-    })
+        ..GpuDab::zeroed()
+    };
+    match config.auto_mask {
+        AutoMaskShape::Circle => {
+            let mask = KritaCircleMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias);
+            apply_circle_mask(&mut dab, &mask.coefficients());
+        }
+        AutoMaskShape::Gauss => {
+            let mask = KritaGaussMask::new(radius, record.aspect_ratio, -record.angle_radians, record.softness, config.antialias);
+            apply_gauss_mask(&mut dab, &mask.coefficients());
+        }
+    }
+    if config.texture.is_some() {
+        dab.flags |= FLAG_TEXTURE;
+    }
+    Some(dab)
+}
+
+/// Copies the circle falloff constants and the shared flags into `dab`.
+fn apply_circle_mask(dab: &mut GpuDab, mask: &CircleMaskCoefficients) {
+    dab.x_coef = mask.x_coef;
+    dab.y_coef = mask.y_coef;
+    dab.x_fade_coef = mask.x_fade_coef;
+    dab.y_fade_coef = mask.y_fade_coef;
+    dab.cos_a = mask.cos_a;
+    dab.sin_a = mask.sin_a;
+    dab.supersample = mask.supersample as u32;
+    set_mask_flags(dab, mask.empty, mask.antialias);
+}
+
+/// Copies the gauss falloff constants and the shared flags into `dab`, and sets `FLAG_GAUSS`.
+fn apply_gauss_mask(dab: &mut GpuDab, mask: &GaussMaskCoefficients) {
+    dab.gauss_radius = mask.radius;
+    dab.gauss_y_coef = mask.y_coef;
+    dab.gauss_fade_start = mask.fade_start;
+    dab.gauss_fade_start_value = mask.fade_start_value;
+    dab.gauss_fade_coeff = mask.fade_coeff;
+    dab.gauss_center = mask.center;
+    dab.gauss_alpha_factor = mask.alpha_factor;
+    dab.gauss_distance_factor = mask.distance_factor;
+    dab.cos_a = mask.cos_a;
+    dab.sin_a = mask.sin_a;
+    dab.supersample = mask.supersample as u32;
+    dab.flags |= FLAG_GAUSS;
+    set_mask_flags(dab, mask.empty, mask.antialias);
+}
+
+/// `FLAG_EMPTY` and `FLAG_ANTIALIAS` are shared by both falloffs.
+fn set_mask_flags(dab: &mut GpuDab, empty: bool, antialias: bool) {
+    if empty {
+        dab.flags |= FLAG_EMPTY;
+    }
+    if antialias {
+        dab.flags |= FLAG_ANTIALIAS;
+    }
 }
 
 /// Texture offset for the whole stroke. Random offsets depend only on the stroke seed, so a dab index of 0 is fine.
@@ -170,6 +215,11 @@ mod tests {
     }
 
     #[test]
+    fn gpu_dab_is_104_bytes_like_the_wgsl_struct() {
+        assert_eq!(std::mem::size_of::<GpuDab>(), 104, "keep in sync with `struct Dab` in shaders/dab.wgsl");
+    }
+
+    #[test]
     fn box_and_origin_follow_the_record() {
         let dab = gpu_dab_from_record(&record(10.0), &wash_config()).unwrap();
         assert_eq!((dab.size_x, dab.size_y), (12, 12), "ceil(2 * 5) + 2");
@@ -205,8 +255,21 @@ mod tests {
     }
 
     #[test]
+    fn gauss_dab_sets_gauss_flag_and_zeroes_circle_fields() {
+        let config = BrushConfig { auto_mask: AutoMaskShape::Gauss, ..wash_config() };
+        let dab = gpu_dab_from_record(&record(10.0), &config).unwrap();
+        assert_ne!(dab.flags & FLAG_GAUSS, 0);
+        assert!(dab.gauss_radius > 0.0 && dab.gauss_distance_factor > 0.0);
+        assert_eq!((dab.x_coef, dab.x_fade_coef), (0.0, 0.0), "circle fields stay zero for a gauss dab");
+        let circle = gpu_dab_from_record(&record(10.0), &wash_config()).unwrap();
+        assert_eq!(circle.flags & FLAG_GAUSS, 0);
+        assert_eq!(circle.gauss_radius, 0.0);
+    }
+
+    #[test]
     fn check_supported_accepts_the_sk2_06_shape_and_rejects_the_rest() {
         assert!(check_supported(&wash_config()).is_ok());
+        assert!(check_supported(&BrushConfig { auto_mask: AutoMaskShape::Gauss, ..wash_config() }).is_ok());
         let buildup = BrushConfig { painting_mode: PaintingMode::Buildup, ..BrushConfig::default() };
         assert!(check_supported(&buildup).is_err());
         let erase = BrushConfig { is_erase: true, ..wash_config() };
