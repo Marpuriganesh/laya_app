@@ -27,6 +27,8 @@ static GPU_PAINT: Mutex<Option<GpuPaint>> = Mutex::new(None);
 /// Renderer plus the bookkeeping that outlives one stroke. `disabled` is set after a failure; the session then stays on CPU.
 pub struct GpuPaint {
     renderer: GpuBrushRenderer,
+    /// Canvas size the renderer was built for. A different document size means a different renderer.
+    size: (u32, u32),
     /// Layer whose pixels the GPU layer holds. Only the CPU rects written since its last sync are sent before a stroke.
     synced_layer: Option<String>,
     stroke: Option<ActiveStroke>,
@@ -74,9 +76,9 @@ struct PendingStrokeReadback {
 }
 
 impl GpuPaint {
-    pub fn new(renderer: GpuBrushRenderer) -> Self {
+    pub fn new(renderer: GpuBrushRenderer, width: u32, height: u32) -> Self {
         let compositor = StackCompositor::new(renderer.device(), renderer.queue());
-        Self { renderer, synced_layer: None, stroke: None, readbacks: VecDeque::new(), frame_dirty: None, disabled: false, compositor, stack_cache: None }
+        Self { renderer, size: (width, height), synced_layer: None, stroke: None, readbacks: VecDeque::new(), frame_dirty: None, disabled: false, compositor, stack_cache: None }
     }
 
     pub fn is_stroke_active(&self) -> bool {
@@ -108,6 +110,18 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
         return Some("clipped layer".into());
     }
     check_supported(&session.engine.config).err()
+}
+
+/// Why a `width` x `height` canvas cannot be GPU textures on a device whose texture limit is `max_dimension`, or `None`.
+/// A texture over the limit is a wgpu validation error, which panics, so this is checked before any renderer is built.
+pub fn canvas_fits(max_dimension: u32, width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!("empty {width}x{height} canvas"));
+    }
+    if width > max_dimension || height > max_dimension {
+        return Err(format!("{width}x{height} canvas is over the GPU texture limit of {max_dimension}"));
+    }
+    Ok(())
 }
 
 /// Canvas rect covering the boxes of `dabs`, clipped to `width` x `height`. `None` when no dab lands on the canvas.
@@ -484,9 +498,10 @@ fn compose_display_rect(paint: &GpuPaint, stack: &CompositeStack, active_pixels:
     paint.compositor.composite_rect(paint.renderer.display_texture(), target, paper, paper_visible, &layers).map_err(|error| error.to_string())
 }
 
-/// A layer edit with no stroke (add, delete, reorder, active switch, visibility, opacity, blend, clip, mask) changed what
-/// the display shows. Lands pending readbacks, then puts the active CPU layer on the GPU and drops the cache, so the next
-/// frame rebuilds the display from whole CPU layers. Not called during a stroke: the stroke's own frames rebuild it.
+/// A layer edit with no stroke (add, delete, reorder, active switch, visibility, opacity, blend, clip, mask) changed
+/// what the display shows. Lands pending readbacks, then brings the GPU's active layer up to date and drops the stack
+/// cache, so the next frame rebuilds the display from the CPU layers. Not called during a stroke: the stroke's own frames
+/// rebuild it.
 pub fn layers_changed(session: &mut BrushSession, paint: &mut GpuPaint) {
     if !paint.is_stroke_active() {
         if let Err(error) = settle(session, paint).and_then(|()| upload_active_layer(session, paint)) {
@@ -497,17 +512,15 @@ pub fn layers_changed(session: &mut BrushSession, paint: &mut GpuPaint) {
     paint.frame_dirty = Some(DirtyRect { x: 0, y: 0, w: session.stack.width, h: session.stack.height });
 }
 
-/// Replaces the GPU layer with the active CPU layer and rebuilds the renderer's display from it. The renderer may hold
-/// another layer (after an active switch), or the CPU layer may have changed, so the whole layer is sent.
+/// Brings the GPU's copy of the active layer up to date. When the GPU already holds this layer, only the rects the CPU
+/// wrote since (an opacity drag writes none) are sent. A different layer (after an active switch) gets the whole layer.
+/// Callers settle first, so the CPU layer is the truth.
 fn upload_active_layer(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), String> {
     let layer_id = session.stack.active_layer_id.clone();
-    let layer = layer_mut(session, &layer_id)?;
-    let (width, height) = (layer.buffer.width, layer.buffer.height);
-    let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
-    layer.buffer.clear_dirty();
-    paint.renderer.upload_layer(&pixels, width as usize * 4)?;
-    paint.synced_layer = Some(layer_id);
-    Ok(())
+    if paint.synced_layer.as_deref() == Some(layer_id.as_str()) {
+        return upload_dirty_rects(session, paint, &layer_id);
+    }
+    upload_whole_layer(session, paint, &layer_id)
 }
 
 /// One display frame's work, without the presenter copy: submits the renderer's flush, applies finished readbacks, and
@@ -604,6 +617,10 @@ mod glue {
             return None;
         }
         let mut guard = GPU_PAINT.lock().ok()?;
+        // A renderer of another size belongs to a document that is gone. Its readbacks must not land on this one.
+        if guard.as_ref().is_some_and(|paint| paint.size != (session.stack.width, session.stack.height)) {
+            *guard = None;
+        }
         if let Some(reason) = unavailable(session, guard.as_ref()) {
             // A CPU stroke must start from the finished layer, so apply any readback still in flight first.
             if let Some(paint) = guard.as_mut() {
@@ -616,15 +633,25 @@ mod glue {
             log_engine("CPU", "GPU canvas has no device");
             return None;
         };
-        // An image tip larger than the device's texture limit runs on CPU. The GPU stays on for later strokes.
-        if let Err(reason) = check_tip_fits(&session.engine.config, device.limits().max_texture_dimension_2d) {
+        // A canvas over the texture limit runs on CPU, as an image tip over it does. The GPU stays on for later strokes.
+        let max_dimension = device.limits().max_texture_dimension_2d;
+        if let Err(reason) = canvas_fits(max_dimension, session.stack.width, session.stack.height) {
             if let Some(paint) = guard.as_mut() {
                 settle_or_fall_back(session, paint);
             }
             log_engine("CPU", &reason);
             return None;
         }
-        let paint = guard.get_or_insert_with(|| GpuPaint::new(GpuBrushRenderer::new(device, queue, session.stack.width, session.stack.height)));
+        // An image tip larger than the device's texture limit runs on CPU. The GPU stays on for later strokes.
+        if let Err(reason) = check_tip_fits(&session.engine.config, max_dimension) {
+            if let Some(paint) = guard.as_mut() {
+                settle_or_fall_back(session, paint);
+            }
+            log_engine("CPU", &reason);
+            return None;
+        }
+        let (width, height) = (session.stack.width, session.stack.height);
+        let paint = guard.get_or_insert_with(|| GpuPaint::new(GpuBrushRenderer::new(device, queue, width, height), width, height));
         match begin(session, paint, event, seed) {
             Ok(dirty) => {
                 log_engine("GPU", "all checks passed");
@@ -695,6 +722,11 @@ mod glue {
         }
     }
 
+    /// True while a GPU stroke is painting. Undo and redo wait for it to end.
+    pub fn gpu_stroke_active() -> bool {
+        GPU_PAINT.lock().ok().and_then(|guard| guard.as_ref().map(GpuPaint::is_stroke_active)).unwrap_or(false)
+    }
+
     /// True while the GPU owns the canvas pixels: a stroke is painting or a readback has not been applied. The CPU
     /// display is stale then, so it must not be uploaded, and the frame loop keeps ticking until the readback lands.
     pub fn gpu_owns_pixels() -> bool {
@@ -762,15 +794,24 @@ mod glue {
         let Ok(mut guard) = GPU_PAINT.lock() else {
             return;
         };
-        if guard.as_ref().is_some_and(GpuPaint::cpu_layer_is_stale) {
+        let (width, height) = (session.stack.width, session.stack.height);
+        // Another size is a document that is gone: its renderer goes even mid-stroke, since its readbacks must not land
+        // on this document. The same size with work in flight is left alone.
+        if guard.as_ref().is_some_and(|paint| paint.size != (width, height)) {
+            *guard = None;
+        } else if guard.as_ref().is_some_and(GpuPaint::cpu_layer_is_stale) {
             return;
         }
         let Some((device, queue)) = gpu_canvas::shared_device() else {
             return;
         };
+        if let Err(reason) = canvas_fits(device.limits().max_texture_dimension_2d, width, height) {
+            eprintln!("[GPU stroke] no renderer: {reason}");
+            return;
+        }
         let started = std::time::Instant::now();
-        *guard = Some(GpuPaint::new(GpuBrushRenderer::new(device, queue, session.stack.width, session.stack.height)));
-        eprintln!("[GPU stroke] renderer ready for {}x{} in {:.1} ms", session.stack.width, session.stack.height, started.elapsed().as_secs_f64() * 1000.0);
+        *guard = Some(GpuPaint::new(GpuBrushRenderer::new(device, queue, width, height), width, height));
+        eprintln!("[GPU stroke] renderer ready for {width}x{height} in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     }
 }
 
@@ -1031,7 +1072,7 @@ mod tests {
         let events = slow_stroke(SIDE_500);
 
         let mut with_tail = session_sized(config.clone(), SIDE_500);
-        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device.clone(), queue.clone(), SIDE_500, SIDE_500));
+        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device.clone(), queue.clone(), SIDE_500, SIDE_500), SIDE_500, SIDE_500);
         begin(&mut with_tail, &mut paint, events[0], SEED).expect("begin");
         let (mut tail_ms, mut flush_tail_ms) = (Vec::new(), Vec::new());
         for event in &events[1..] {
@@ -1045,7 +1086,7 @@ mod tests {
         }
 
         let mut without_tail = session_sized(config.clone(), SIDE_500);
-        let mut plain = GpuPaint::new(GpuBrushRenderer::new(device, queue, SIDE_500, SIDE_500));
+        let mut plain = GpuPaint::new(GpuBrushRenderer::new(device, queue, SIDE_500, SIDE_500), SIDE_500, SIDE_500);
         begin(&mut without_tail, &mut plain, events[0], SEED).expect("begin");
         let mut flush_plain_ms = Vec::new();
         for event in &events[1..] {
@@ -1101,7 +1142,7 @@ mod tests {
             }
         };
         let (device, queue) = presenter.shared_device();
-        Some((GpuPaint::new(GpuBrushRenderer::new(device, queue, SIDE, SIDE)), presenter))
+        Some((GpuPaint::new(GpuBrushRenderer::new(device, queue, SIDE, SIDE), SIDE, SIDE), presenter))
     }
 
     fn max_diff(a: &[u8], b: &[u8]) -> u8 {
@@ -1907,7 +1948,7 @@ mod tests {
         const BIG: u32 = 2048;
         let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
         let (device, queue) = presenter.shared_device();
-        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device, queue, BIG, BIG));
+        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device, queue, BIG, BIG), BIG, BIG);
         let config = in_mode(sk2_06(1000.0), sketch_core::brush::PaintingMode::Buildup, false);
         let events = loop_stroke(BIG);
         let mut cpu = session_sized(config.clone(), BIG);
@@ -1942,7 +1983,7 @@ mod tests {
         let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
         let (device, queue) = presenter.shared_device();
         for diameter in [100.0_f32, 500.0] {
-            let mut paint = GpuPaint::new(GpuBrushRenderer::new(device.clone(), queue.clone(), BIG, BIG));
+            let mut paint = GpuPaint::new(GpuBrushRenderer::new(device.clone(), queue.clone(), BIG, BIG), BIG, BIG);
             let mut session = session_with(in_mode(sk2_06(diameter), sketch_core::brush::PaintingMode::Buildup, false));
             session.stack = CompositeStack::with_background(BIG, BIG, [255, 255, 255, 255], true);
             let events = stroke(0.0);
@@ -1971,7 +2012,7 @@ mod tests {
         const BIG: u32 = 2048;
         let Ok(presenter) = CanvasPresenter::new_offscreen() else { return };
         let (device, queue) = presenter.shared_device();
-        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device, queue, BIG, BIG));
+        let mut paint = GpuPaint::new(GpuBrushRenderer::new(device, queue, BIG, BIG), BIG, BIG);
         let mut session = session_with(sk2_06(100.0));
         session.stack = CompositeStack::with_background(BIG, BIG, [255, 255, 255, 255], true);
         for (run, offset) in [-300.0f32, -150.0, 0.0, 150.0, 300.0].into_iter().enumerate() {
@@ -1989,5 +2030,14 @@ mod tests {
             settle(&mut session, &mut paint).expect("settle");
             eprintln!("[bench] stroke {run}: start {start_ms:.3} ms, end {end_ms:.3} ms");
         }
+    }
+
+    #[test]
+    fn canvas_over_the_texture_limit_is_refused_before_a_renderer_is_built() {
+        assert!(canvas_fits(8192, 8192, 8192).is_ok());
+        assert!(canvas_fits(8192, 8193, 100).is_err());
+        assert!(canvas_fits(8192, 100, 8193).is_err());
+        assert!(canvas_fits(8192, 0, 100).is_err());
+        assert!(canvas_fits(8192, 100, 0).is_err());
     }
 }
