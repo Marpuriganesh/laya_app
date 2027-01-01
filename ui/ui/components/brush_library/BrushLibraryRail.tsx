@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useState, type FC, type KeyboardEvent } from "react";
-import { Brush, ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, Star, Trash2 } from "lucide-react";
+import { Brush, ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, Star, Tag, Trash2 } from "lucide-react";
 import type { LibraryGroup, LibraryGroupKind, RailRow } from "@/ui/stores/brush_library_groups";
 import { validateFolderName } from "@/ui/stores/brush_library_groups";
 import { FOLDER_DROP_ATTRIBUTE } from "@/ui/components/brush_library/brush_drag";
@@ -22,6 +22,7 @@ const GROUP_ICONS: Record<LibraryGroupKind, typeof Folder> = {
   imported: Folder,
   bundle: Folder,
   user: Folder,
+  bundleTag: Tag,
 };
 
 /** The inline name field: a new folder (top level or under `parentId`) or a rename of `folderId`. */

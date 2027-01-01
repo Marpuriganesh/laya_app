@@ -6,16 +6,16 @@
  */
 
 import type { BrushPreset } from "@/types/brush";
-import type { BrushLibraryWire } from "@/ui/stores/brush_library";
+import type { BrushLibraryWire, LibraryFolderWire } from "@/ui/stores/brush_library";
 
-export type LibraryGroupKind = "favourites" | "basic" | "mine" | "imported" | "bundle" | "user";
+export type LibraryGroupKind = "favourites" | "basic" | "mine" | "imported" | "bundle" | "user" | "bundleTag";
 
 export interface LibraryGroup {
   /** Folder id. Built-in folders use `favourites`, `basic` or `mine`; stored folders use their own id. */
   id: string;
   name: string;
   kind: LibraryGroupKind;
-  /** The top-level user folder this subfolder sits in. Null for top-level folders. */
+  /** The folder this subfolder sits in: a top-level user folder, or a bundle for a tag. Null for top-level folders. */
   parentId: string | null;
   presets: BrushPreset[];
 }
@@ -32,6 +32,25 @@ export const MAX_FOLDER_NAME_CHARS = 40;
 export const FAVOURITES_GROUP_ID = "favourites";
 export const BASIC_GROUP_ID = "basic";
 export const MINE_GROUP_ID = "mine";
+
+/** The id of a bundle's tag subfolder. Not a stored folder id, so it never reaches Rust. */
+export function bundleTagGroupId(bundleId: string, tag: string): string {
+  return `${bundleId}#tag:${tag}`;
+}
+
+/**
+ * The tag subfolders of a bundle: one per tag, in the bundle's tag order. Each lists the bundle's brushes that carry
+ * the tag. A brush with several tags is in each of them; a brush with none is only at bundle level.
+ */
+export function bundleTagGroups(folder: LibraryFolderWire, bundlePresets: readonly BrushPreset[]): LibraryGroup[] {
+  return (folder.tags ?? []).map((tag) => ({
+    id: bundleTagGroupId(folder.id, tag),
+    name: tag,
+    kind: "bundleTag",
+    parentId: folder.id,
+    presets: bundlePresets.filter((preset) => folder.brushTags?.[preset.presetId]?.includes(tag) === true),
+  }));
+}
 
 /** The search text, trimmed and lower-cased. Empty means no search. */
 export function normaliseQuery(query: string): string {
@@ -126,6 +145,7 @@ export function groupLibraryPresets(
     const kind: LibraryGroupKind = folder.kind === "bundle" ? "bundle" : folder.kind === "user" ? "user" : "imported";
     const group = groups.get(folder.id) ?? emptyGroup(folder.id, folder.name, kind);
     ordered.push({ ...group, parentId: folder.parent ?? null });
+    if (folder.kind === "bundle") ordered.push(...bundleTagGroups(folder, group.presets));
   }
 
   const isSearching = normalised !== "";

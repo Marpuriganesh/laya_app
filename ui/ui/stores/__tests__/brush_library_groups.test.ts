@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bundleTagGroupId,
   groupLibraryPresets,
   isGroupOpen,
   matchesQuery,
@@ -168,3 +169,76 @@ describe("user folders in the rail", () => {
     expect(validateFolderName("x".repeat(41)).ok).toBe(false);
   });
 });
+
+describe("bundle tag subfolders", () => {
+  const BUNDLE = {
+    id: "bundle-1",
+    name: "Sketch Pack",
+    kind: "bundle" as const,
+    tags: ["SK2", "Ink"],
+    brushTags: { "Ink.kpp": ["SK2", "Ink"], "Pen.kpp": ["SK2"] },
+  };
+  const BUNDLE_LIBRARY: BrushLibraryWire = {
+    ...EMPTY_LIBRARY,
+    folders: [BUNDLE],
+    membership: { "Ink.kpp": "bundle-1", "Pen.kpp": "bundle-1", "Plain.kpp": "bundle-1" },
+  };
+  const BUNDLE_PRESETS = [preset("Ink.kpp", "Ink"), preset("Pen.kpp", "Pen"), preset("Plain.kpp", "Plain")];
+
+  it("lists each tag under the bundle, with the brushes that carry it", () => {
+    const groups = groupLibraryPresets(BUNDLE_PRESETS, BUNDLE_LIBRARY, "");
+    const bundleGroups = groups.filter((group) => group.id === "bundle-1" || group.parentId === "bundle-1");
+    expect(bundleGroups.map((group) => [group.name, group.kind, group.parentId])).toEqual([
+      ["Sketch Pack", "bundle", null],
+      ["SK2", "bundleTag", "bundle-1"],
+      ["Ink", "bundleTag", "bundle-1"],
+    ]);
+    expect(bundleGroups[1].presets.map((p) => p.presetId)).toEqual(["Ink.kpp", "Pen.kpp"]);
+    expect(bundleGroups[2].presets.map((p) => p.presetId)).toEqual(["Ink.kpp"]);
+  });
+
+  it("keeps untagged brushes at bundle level only, and the bundle shows every brush", () => {
+    const groups = groupLibraryPresets(BUNDLE_PRESETS, BUNDLE_LIBRARY, "");
+    expect(groups.find((group) => group.id === "bundle-1")?.presets.map((p) => p.presetId)).toEqual(["Ink.kpp", "Pen.kpp", "Plain.kpp"]);
+    const tagged = groups.filter((group) => group.kind === "bundleTag").flatMap((group) => group.presets.map((p) => p.presetId));
+    expect(tagged).not.toContain("Plain.kpp");
+  });
+
+  it("uses a tag id that cannot collide with a stored folder id", () => {
+    expect(bundleTagGroupId("bundle-1", "SK2")).toBe("bundle-1#tag:SK2");
+    const groups = groupLibraryPresets(BUNDLE_PRESETS, BUNDLE_LIBRARY, "");
+    expect(new Set(groups.map((group) => group.id)).size).toBe(groups.length);
+  });
+
+  it("shows a tag with no brushes in it, and an empty bundle still lists its tags", () => {
+    const library = { ...BUNDLE_LIBRARY, folders: [{ ...BUNDLE, tags: ["Empty"], brushTags: {} }], membership: {} };
+    const groups = groupLibraryPresets([], library, "");
+    expect(groups.filter((group) => group.parentId === "bundle-1").map((group) => [group.name, group.presets.length])).toEqual([["Empty", 0]]);
+  });
+
+  it("hides tags with no matching brush while searching", () => {
+    const groups = groupLibraryPresets(BUNDLE_PRESETS, BUNDLE_LIBRARY, "plain");
+    expect(groups.map((group) => group.id)).toEqual(["bundle-1"]);
+    const sk2 = groupLibraryPresets(BUNDLE_PRESETS, BUNDLE_LIBRARY, "pen").find((group) => group.id === bundleTagGroupId("bundle-1", "SK2"));
+    expect(sk2?.presets.map((p) => p.presetId)).toEqual(["Pen.kpp"]);
+  });
+
+  it("puts tag rows under their bundle in the rail, and hides them when the bundle is collapsed", () => {
+    const groups = groupLibraryPresets(BUNDLE_PRESETS, BUNDLE_LIBRARY, "");
+    const open = railRows(groups, []).map((row) => [row.group.name, row.depth]);
+    expect(open.slice(-3)).toEqual([
+      ["Sketch Pack", 0],
+      ["SK2", 1],
+      ["Ink", 1],
+    ]);
+    const closed = railRows(groups, ["bundle-1"]).map((row) => row.group.id);
+    expect(closed.some((id) => id.includes("#tag:"))).toBe(false);
+  });
+
+  it("reads tags from an old library record with none as no tag rows", () => {
+    const library = { ...BUNDLE_LIBRARY, folders: [{ id: "bundle-1", name: "Old", kind: "bundle" as const }] };
+    const groups = groupLibraryPresets(BUNDLE_PRESETS, library, "");
+    expect(groups.some((group) => group.kind === "bundleTag")).toBe(false);
+  });
+});
+

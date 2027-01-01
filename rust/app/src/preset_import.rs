@@ -9,9 +9,10 @@
 
 use crate::preset_store::{numbered_name, validate_id};
 use sketch_core::brush::kpp::KppDocument;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 
 /// Largest file read from a bundle entry or a single `.kpp`. Larger files are skipped with a warning.
@@ -23,6 +24,14 @@ const PATTERN_FOLDER: &str = "patterns";
 const PRESET_EXTENSION: &str = ".kpp";
 const BUNDLE_EXTENSION: &str = ".bundle";
 const TEMP_NAME_PREFIX: &str = ".import-";
+const MANIFEST_NAME: &str = "META-INF/manifest.xml";
+/// Largest manifest read. Real bundles are a few hundred KB; a bigger one gives no tags.
+pub const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+/// Longest tag kept, in characters. Longer tags are dropped.
+pub const MAX_TAG_CHARS: usize = 64;
+/// Most tags kept for one brush, and for one bundle. The rest are dropped.
+pub const MAX_TAGS_PER_BRUSH: usize = 32;
+pub const MAX_BUNDLE_TAGS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,12 +57,24 @@ pub struct ImportWarning {
     pub message: String,
 }
 
+/// Krita tags from a bundle's `META-INF/manifest.xml`. `by_preset` is keyed by the preset's file name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportedTags {
+    /// Every tag of the bundle's presets, without repeats, sorted case-insensitively.
+    pub bundle_tags: Vec<String>,
+    /// The tags of each preset, in manifest order. Filled with the name each preset was stored under.
+    pub by_preset: BTreeMap<String, Vec<String>>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub added: Vec<ImportedFile>,
     pub skipped: Vec<ImportedFile>,
     pub warnings: Vec<ImportWarning>,
+    /// Not sent to the webview: the library keeps these with the bundle's folder.
+    #[serde(skip)]
+    pub tags: ImportedTags,
 }
 
 /// Destination folders. Each one must already exist.
@@ -101,6 +122,8 @@ struct Candidate {
     kind: ResourceKind,
     file_name: String,
     bytes: Vec<u8>,
+    /// The manifest tags of a bundle preset. Empty for other files.
+    tags: Vec<String>,
 }
 
 /// Where a file ended up. `name` may carry a numeric suffix.
@@ -146,7 +169,7 @@ fn import_kpp(source: &Path, targets: ImportTargets<'_>) -> Result<ImportReport,
     let mut report = ImportReport::default();
     match read_capped(File::open(source)?, MAX_FILE_BYTES)? {
         Some(bytes) => {
-            let candidate = Candidate { source: file_name.clone(), kind: ResourceKind::Preset, file_name, bytes };
+            let candidate = Candidate { source: file_name.clone(), kind: ResourceKind::Preset, file_name, bytes, tags: Vec::new() };
             place_candidate(candidate, targets, &mut report);
         }
         None => report.warnings.push(too_large(&file_name)),
@@ -159,6 +182,14 @@ fn import_bundle(source: &Path, targets: ImportTargets<'_>) -> Result<ImportRepo
     let bundle_name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
     let mut archive = zip::ZipArchive::new(File::open(source)?)?;
     let mut report = ImportReport::default();
+    let manifest = match read_manifest_tags(&mut archive) {
+        Ok(tags) => tags,
+        Err(message) => {
+            report.warnings.push(ImportWarning { source: MANIFEST_NAME.to_string(), message });
+            ImportedTags::default()
+        }
+    };
+    report.tags.bundle_tags = manifest.bundle_tags;
     for index in 0..archive.len() {
         let mut entry = match archive.by_index(index) {
             Ok(entry) => entry,
@@ -171,9 +202,10 @@ fn import_bundle(source: &Path, targets: ImportTargets<'_>) -> Result<ImportRepo
             continue;
         };
         let entry_name = entry.name().to_string();
+        let tags = manifest.by_preset.get(&file_name).cloned().unwrap_or_default();
         match read_capped(&mut entry, MAX_FILE_BYTES) {
             Ok(Some(bytes)) => {
-                let candidate = Candidate { source: entry_name, kind, file_name, bytes };
+                let candidate = Candidate { source: entry_name, kind, file_name, bytes, tags };
                 place_candidate(candidate, targets, &mut report);
             }
             Ok(None) => report.warnings.push(too_large(&entry_name)),
@@ -181,6 +213,68 @@ fn import_bundle(source: &Path, targets: ImportTargets<'_>) -> Result<ImportRepo
         }
     }
     Ok(report)
+}
+
+/// The bundle's manifest tags. A bundle without a manifest has none; an unreadable or oversized one is an error.
+fn read_manifest_tags<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Result<ImportedTags, String> {
+    let entry = match archive.by_name(MANIFEST_NAME) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(ImportedTags::default()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let bytes = read_capped(entry, MAX_MANIFEST_BYTES)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("larger than {} MiB, no tags read", MAX_MANIFEST_BYTES / (1024 * 1024)))?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    parse_manifest_tags(text).map_err(|error| error.to_string())
+}
+
+/// Reads the tags each preset carries in a bundle manifest (`<manifest:file-entry>` with `<manifest:tag>` children).
+/// Only `paintoppresets/` entries count: other resources are not library brushes. Tags are trimmed, de-duplicated
+/// and capped, so a hostile manifest cannot make the library large.
+pub fn parse_manifest_tags(xml: &str) -> Result<ImportedTags, roxmltree::Error> {
+    let document = roxmltree::Document::parse(xml)?;
+    let mut tags = ImportedTags::default();
+    for entry in document.descendants().filter(|node| node.is_element() && node.tag_name().name() == "file-entry") {
+        let Some(path) = entry.attributes().find(|attribute| attribute.name() == "full-path").map(|attribute| attribute.value()) else {
+            continue;
+        };
+        let Some((ResourceKind::Preset, file_name)) = classify(path) else {
+            continue;
+        };
+        let entry_tags = entry_tags(entry);
+        for tag in &entry_tags {
+            if tags.bundle_tags.len() < MAX_BUNDLE_TAGS && !tags.bundle_tags.contains(tag) {
+                tags.bundle_tags.push(tag.clone());
+            }
+        }
+        tags.by_preset.insert(file_name.to_string(), entry_tags);
+    }
+    tags.bundle_tags.sort_by_cached_key(|tag| tag.to_lowercase());
+    Ok(tags)
+}
+
+/// The cleaned tags under one `file-entry`, in order, without repeats.
+fn entry_tags(entry: roxmltree::Node<'_, '_>) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for node in entry.descendants().filter(|node| node.is_element() && node.tag_name().name() == "tag") {
+        if tags.len() >= MAX_TAGS_PER_BRUSH {
+            break;
+        }
+        if let Some(tag) = clean_tag(node.text().unwrap_or_default()) {
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+    }
+    tags
+}
+
+/// The tag trimmed, or `None` when it is empty, too long or has control characters.
+fn clean_tag(raw: &str) -> Option<String> {
+    let tag = raw.trim();
+    let usable = !tag.is_empty() && tag.chars().count() <= MAX_TAG_CHARS && !tag.chars().any(char::is_control);
+    usable.then(|| tag.to_string())
 }
 
 /// The folder an entry belongs to and its bare file name. Only a file directly inside one of the three
@@ -248,6 +342,9 @@ fn place_candidate(candidate: Candidate, targets: ImportTargets<'_>, report: &mu
             candidate.file_name, candidate.file_name
         );
         report.warnings.push(ImportWarning { source: candidate.source.clone(), message });
+    }
+    if candidate.kind == ResourceKind::Preset {
+        report.tags.by_preset.insert(final_name.clone(), candidate.tags);
     }
     let imported = ImportedFile { kind: candidate.kind, file_name: final_name };
     if is_added {
@@ -608,5 +705,128 @@ mod tests {
         import_file(&source, folders.targets()).unwrap();
         let leftovers: Vec<String> = folders.names_in(BRUSH_FOLDER).into_iter().filter(|name| name.starts_with(TEMP_NAME_PREFIX)).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    /// A manifest like Krita writes: tags sit under the `file-entry` of each preset.
+    fn manifest(entries: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+ <manifest:file-entry manifest:media-type="application/x-krita-resourcebundle" manifest:full-path="/"/>
+ {entries}
+</manifest:manifest>"#
+        )
+    }
+
+    fn preset_entry(path: &str, tags: &[&str]) -> String {
+        let items: String = tags.iter().map(|tag| format!("<manifest:tag>{tag}</manifest:tag>")).collect();
+        format!(r#"<manifest:file-entry manifest:media-type="paintoppresets" manifest:full-path="{path}" manifest:md5sum="x"><manifest:tags>{items}</manifest:tags></manifest:file-entry>"#)
+    }
+
+    #[test]
+    fn manifest_tags_come_from_preset_entries_only() {
+        let xml = manifest(&format!(
+            r#"<manifest:file-entry manifest:media-type="brushes" manifest:full-path="brushes/tip.gbr"><manifest:tags><manifest:tag>Ignored</manifest:tag></manifest:tags></manifest:file-entry>{}{}"#,
+            preset_entry("paintoppresets/Ink.kpp", &["inkP", "Ink"]),
+            preset_entry("paintoppresets/Pen &amp; Brush.kpp", &["★ My Favorites", "Ink"]),
+        ));
+        let tags = parse_manifest_tags(&xml).unwrap();
+        assert_eq!(tags.bundle_tags, ["Ink", "inkP", "★ My Favorites"]);
+        assert_eq!(tags.by_preset["Ink.kpp"], ["inkP", "Ink"]);
+        assert_eq!(tags.by_preset["Pen & Brush.kpp"], ["★ My Favorites", "Ink"]);
+        assert!(!tags.by_preset.contains_key("tip.gbr"));
+    }
+
+    #[test]
+    fn manifest_tags_are_trimmed_and_cleaned() {
+        let xml = manifest(&preset_entry(
+            "paintoppresets/A.kpp",
+            &["  Sketch  ", "", "   ", "Sketch", "bad\ttag", &"x".repeat(MAX_TAG_CHARS + 1), &"y".repeat(MAX_TAG_CHARS)],
+        ));
+        let tags = parse_manifest_tags(&xml).unwrap();
+        assert_eq!(tags.by_preset["A.kpp"], ["Sketch", &"y".repeat(MAX_TAG_CHARS)]);
+    }
+
+    #[test]
+    fn manifest_tags_are_capped_per_brush_and_per_bundle() {
+        let many: Vec<String> = (0..MAX_TAGS_PER_BRUSH + 10).map(|index| format!("t{index}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut entries = preset_entry("paintoppresets/A.kpp", &refs);
+        for page in 0..20 {
+            let batch: Vec<String> = (0..MAX_TAGS_PER_BRUSH).map(|index| format!("b{page}-{index}")).collect();
+            let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+            entries.push_str(&preset_entry(&format!("paintoppresets/P{page}.kpp"), &batch_refs));
+        }
+        let tags = parse_manifest_tags(&manifest(&entries)).unwrap();
+        assert_eq!(tags.by_preset["A.kpp"].len(), MAX_TAGS_PER_BRUSH);
+        assert_eq!(tags.bundle_tags.len(), MAX_BUNDLE_TAGS);
+    }
+
+    #[test]
+    fn manifest_entries_in_subfolders_and_without_a_path_are_ignored() {
+        let xml = manifest(&format!(
+            r#"{}<manifest:file-entry manifest:media-type="paintoppresets"><manifest:tags><manifest:tag>Orphan</manifest:tag></manifest:tags></manifest:file-entry>"#,
+            preset_entry("paintoppresets/sub/Deep.kpp", &["Deep"]),
+        ));
+        let tags = parse_manifest_tags(&xml).unwrap();
+        assert_eq!(tags, ImportedTags::default());
+    }
+
+    #[test]
+    fn malformed_manifest_is_an_error_not_a_panic() {
+        assert!(parse_manifest_tags("<manifest:manifest><unclosed>").is_err());
+        assert!(parse_manifest_tags("not xml at all").is_err());
+        assert!(parse_manifest_tags("").is_err());
+    }
+
+    #[test]
+    fn bundle_import_records_manifest_tags_for_the_stored_names() {
+        let folders = Folders::new("bundle_tags");
+        folders.put(PRESET_FOLDER, "Ink.kpp", b"different bytes");
+        let xml = manifest(&format!("{}{}", preset_entry("paintoppresets/Ink.kpp", &["SK2"]), preset_entry("paintoppresets/Pen.kpp", &["SK2", "Pen"])));
+        let bundle = zip_bytes(&[("META-INF/manifest.xml", xml.as_bytes()), ("paintoppresets/Ink.kpp", &sample()), ("paintoppresets/Pen.kpp", &sample())]);
+        let source = write_source(&folders.root, "set.bundle", &bundle);
+        let report = import_file(&source, folders.targets()).unwrap();
+        assert_eq!(names(&report.added), ["Ink-1.kpp", "Pen.kpp"]);
+        assert_eq!(report.tags.bundle_tags, ["Pen", "SK2"].map(String::from));
+        assert_eq!(report.tags.by_preset["Ink-1.kpp"], ["SK2"]);
+        assert_eq!(report.tags.by_preset["Pen.kpp"], ["SK2", "Pen"]);
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn bundle_without_a_manifest_has_no_tags_and_no_warning() {
+        let folders = Folders::new("bundle_no_manifest");
+        let bundle = zip_bytes(&[("paintoppresets/Ink.kpp", &sample())]);
+        let source = write_source(&folders.root, "set.bundle", &bundle);
+        let report = import_file(&source, folders.targets()).unwrap();
+        assert!(report.tags.bundle_tags.is_empty());
+        assert!(report.tags.by_preset.values().all(Vec::is_empty));
+        assert!(report.warnings.is_empty());
+        assert_eq!(names(&report.added), ["Ink.kpp"]);
+    }
+
+    #[test]
+    fn a_broken_manifest_warns_and_the_presets_still_import() {
+        let folders = Folders::new("bundle_bad_manifest");
+        let bundle = zip_bytes(&[("META-INF/manifest.xml", b"<manifest:manifest><oops>"), ("paintoppresets/Ink.kpp", &sample())]);
+        let source = write_source(&folders.root, "set.bundle", &bundle);
+        let report = import_file(&source, folders.targets()).unwrap();
+        assert_eq!(names(&report.added), ["Ink.kpp"]);
+        assert_eq!(warning_sources(&report), [MANIFEST_NAME]);
+        assert!(report.tags.bundle_tags.is_empty());
+        assert!(report.tags.by_preset.values().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn an_oversized_manifest_gives_no_tags() {
+        let folders = Folders::new("bundle_big_manifest");
+        let huge = vec![b' '; MAX_MANIFEST_BYTES as usize + 1];
+        let bundle = zip_bytes(&[("META-INF/manifest.xml", &huge), ("paintoppresets/Ink.kpp", &sample())]);
+        let source = write_source(&folders.root, "set.bundle", &bundle);
+        let report = import_file(&source, folders.targets()).unwrap();
+        assert_eq!(names(&report.added), ["Ink.kpp"]);
+        assert_eq!(warning_sources(&report), [MANIFEST_NAME]);
+        assert!(report.tags.bundle_tags.is_empty());
     }
 }

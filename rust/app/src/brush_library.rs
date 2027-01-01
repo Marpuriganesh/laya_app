@@ -6,7 +6,7 @@
 //! User folders hold one level of subfolders. Deleting a folder is in `brush_library_delete`.
 
 use crate::initial_brush;
-use crate::preset_import::{ImportReport, ResourceKind};
+use crate::preset_import::{ImportReport, ImportedTags, ResourceKind};
 use crate::preset_store;
 use crate::{preset_commands, resources};
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,17 @@ pub struct LibraryFolder {
     /// The top-level user folder this subfolder sits in. Absent for top-level folders and for older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Bundle folders only: the Krita tags of the bundle's presets, sorted. Each becomes a read-only subfolder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Bundle folders only: the tags of each preset in the bundle, by preset file name. Kept on re-import.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub brush_tags: BTreeMap<String, Vec<String>>,
+}
+
+/// A folder record with no tags. Tags are only ever set on bundle folders.
+fn plain_folder(id: String, name: String, kind: FolderKind, parent: Option<String>) -> LibraryFolder {
+    LibraryFolder { id, name, kind, parent, tags: Vec::new(), brush_tags: BTreeMap::new() }
 }
 
 /// The stored part of the library. Missing keys in the file mean empty.
@@ -168,25 +179,59 @@ fn next_numbered_id(state: &LibraryState, prefix: &str) -> String {
     format!("{prefix}{next_number}")
 }
 
+/// The name of the bundle folder for `source_name` (a `.bundle` file name): the file name without its extension,
+/// or the default name when that is blank.
+fn bundle_folder_name(source_name: &str) -> &str {
+    let stem = &source_name[..source_name.len() - BUNDLE_EXTENSION.len()];
+    if stem.trim().is_empty() {
+        DEFAULT_BUNDLE_NAME
+    } else {
+        stem
+    }
+}
+
+/// The id of the bundle folder named `name`, if there is one.
+fn find_bundle_folder(state: &LibraryState, name: &str) -> Option<String> {
+    state.folders.iter().find(|folder| folder.kind == FolderKind::Bundle && folder.name == name).map(|folder| folder.id.clone())
+}
+
 /// The id of the bundle folder named `name`, created when missing. The same bundle name reuses its folder.
 fn bundle_folder_id(state: &mut LibraryState, name: &str) -> String {
     let name = if name.trim().is_empty() { DEFAULT_BUNDLE_NAME } else { name };
-    if let Some(folder) = state.folders.iter().find(|folder| folder.kind == FolderKind::Bundle && folder.name == name) {
-        return folder.id.clone();
+    if let Some(id) = find_bundle_folder(state, name) {
+        return id;
     }
     let id = next_numbered_id(state, BUNDLE_FOLDER_PREFIX);
-    state.folders.push(LibraryFolder { id: id.clone(), name: name.to_string(), kind: FolderKind::Bundle, parent: None });
+    state.folders.push(plain_folder(id.clone(), name.to_string(), FolderKind::Bundle, None));
     id
 }
 
 fn ensure_imported_folder(state: &mut LibraryState) {
     if !state.folders.iter().any(|folder| folder.id == IMPORTED_FOLDER_ID) {
-        state.folders.push(LibraryFolder {
-            id: IMPORTED_FOLDER_ID.to_string(),
-            name: IMPORTED_FOLDER_NAME.to_string(),
-            kind: FolderKind::Imported,
-            parent: None,
-        });
+        state.folders.push(plain_folder(IMPORTED_FOLDER_ID.to_string(), IMPORTED_FOLDER_NAME.to_string(), FolderKind::Imported, None));
+    }
+}
+
+/// Stores the manifest tags of a bundle import on its folder. The folder's tag list is replaced, and each preset in
+/// the import gets its tags (an empty list removes them). Membership is not changed, so brushes the user moved
+/// stay where they are. Nothing is created unless `may_create` (some preset was newly added).
+pub fn record_bundle_tags(state: &mut LibraryState, source_name: &str, tags: &ImportedTags, may_create: bool) {
+    let name = bundle_folder_name(source_name);
+    let folder_id = match find_bundle_folder(state, name) {
+        Some(id) => id,
+        None if may_create => bundle_folder_id(state, name),
+        None => return,
+    };
+    let Some(folder) = state.folders.iter_mut().find(|folder| folder.id == folder_id) else {
+        return;
+    };
+    folder.tags = tags.bundle_tags.clone();
+    for (preset_id, preset_tags) in &tags.by_preset {
+        if preset_tags.is_empty() {
+            folder.brush_tags.remove(preset_id);
+        } else {
+            folder.brush_tags.insert(preset_id.clone(), preset_tags.clone());
+        }
     }
 }
 
@@ -224,7 +269,7 @@ pub fn create_folder(state: &mut LibraryState, name: &str, parent: Option<&str>)
         }
     }
     let id = next_numbered_id(state, USER_FOLDER_PREFIX);
-    state.folders.push(LibraryFolder { id: id.clone(), name, kind: FolderKind::User, parent: parent.map(str::to_string) });
+    state.folders.push(plain_folder(id.clone(), name, FolderKind::User, parent.map(str::to_string)));
     Ok(id)
 }
 
@@ -315,11 +360,15 @@ pub fn record_import(root: &Path, source_name: &str, report: &ImportReport) {
         .filter(|file| file.kind == ResourceKind::Preset)
         .map(|file| file.file_name.clone())
         .collect();
-    if added.is_empty() {
+    let is_bundle = source_name.to_ascii_lowercase().ends_with(BUNDLE_EXTENSION);
+    if added.is_empty() && !is_bundle {
         return;
     }
     if let Err(error) = update(root, |state| {
         assign_import(state, source_name, &added);
+        if is_bundle {
+            record_bundle_tags(state, source_name, &report.tags, !added.is_empty());
+        }
         Ok(())
     }) {
         log::warn!("could not record the import of {source_name} in the brush library: {error}");
@@ -454,7 +503,7 @@ mod tests {
         let mut state = LibraryState::default();
         assign_import(&mut state, "Ink.kpp", &added(&["Ink.kpp"]));
         assign_import(&mut state, "Pen.KPP", &added(&["Pen.kpp"]));
-        assert_eq!(state.folders, vec![LibraryFolder { id: "imported".into(), name: "Imported".into(), kind: FolderKind::Imported, parent: None }]);
+        assert_eq!(state.folders, vec![plain_folder("imported".into(), "Imported".into(), FolderKind::Imported, None)]);
         assert_eq!(state.membership.get("Ink.kpp").map(String::as_str), Some("imported"));
         assert_eq!(state.membership.get("Pen.kpp").map(String::as_str), Some("imported"));
     }
@@ -462,7 +511,7 @@ mod tests {
     #[test]
     fn bundle_import_makes_a_folder_named_after_the_bundle() {
         let state = bundle_state();
-        assert_eq!(state.folders, vec![LibraryFolder { id: "bundle-1".into(), name: "Ink Pack".into(), kind: FolderKind::Bundle, parent: None }]);
+        assert_eq!(state.folders, vec![plain_folder("bundle-1".into(), "Ink Pack".into(), FolderKind::Bundle, None)]);
     }
 
     #[test]
@@ -522,6 +571,7 @@ mod tests {
             added: vec![preset_file("Ink.kpp"), ImportedFile { kind: ResourceKind::Brush, file_name: "tip.gbr".into() }],
             skipped: vec![preset_file("Old.kpp")],
             warnings: Vec::new(),
+            tags: ImportedTags::default(),
         };
         record_import(dir.path(), "Set.bundle", &report);
         let stored = load(dir.path());
@@ -697,5 +747,92 @@ mod tests {
         assert_eq!(second, "new_brush-1.kpp");
         let document = preset_store::load(&presets, &first).unwrap();
         assert_eq!(document.settings().unwrap().name, "New brush");
+    }
+
+    fn tagged(entries: &[(&str, &[&str])], bundle_tags: &[&str]) -> ImportedTags {
+        ImportedTags {
+            bundle_tags: bundle_tags.iter().map(|tag| tag.to_string()).collect(),
+            by_preset: entries.iter().map(|(file, tags)| (file.to_string(), tags.iter().map(|tag| tag.to_string()).collect())).collect(),
+        }
+    }
+
+    #[test]
+    fn bundle_tags_are_stored_on_the_bundle_folder_with_each_brush_tags() {
+        let mut state = bundle_state();
+        let tags = tagged(&[("Ink.kpp", &["SK2", "Ink"]), ("Pen.kpp", &[])], &["Ink", "SK2"]);
+        record_bundle_tags(&mut state, "Ink Pack.bundle", &tags, false);
+        let folder = &state.folders[0];
+        assert_eq!(folder.tags, ["Ink", "SK2"]);
+        assert_eq!(folder.brush_tags.len(), 1);
+        assert_eq!(folder.brush_tags["Ink.kpp"], ["SK2", "Ink"]);
+    }
+
+    #[test]
+    fn reimporting_a_bundle_adds_tags_without_moving_brushes_or_touching_favourites() {
+        let dir = TestDir::new("bundle_reimport");
+        let mut state = bundle_state();
+        set_favourite(&mut state, "Ink.kpp", true);
+        state.folders.push(plain_folder("user-1".into(), "Mine".into(), FolderKind::User, None));
+        move_brush(&mut state, "Ink.kpp", "user-1").unwrap();
+        save(dir.path(), &state).unwrap();
+
+        let report = ImportReport {
+            skipped: vec![preset_file("Ink.kpp"), preset_file("Pen.kpp")],
+            tags: tagged(&[("Ink.kpp", &["SK2"]), ("Pen.kpp", &["SK2"])], &["SK2"]),
+            ..Default::default()
+        };
+        record_import(dir.path(), "Ink Pack.bundle", &report);
+
+        let stored = load(dir.path());
+        assert_eq!(stored.folders.len(), 2, "no second bundle folder");
+        assert_eq!(stored.membership["Ink.kpp"], "user-1");
+        assert_eq!(stored.membership["Pen.kpp"], "bundle-1");
+        assert!(stored.favourites.contains("Ink.kpp"));
+        assert_eq!(stored.folders[0].tags, ["SK2"]);
+        assert_eq!(stored.folders[0].brush_tags["Pen.kpp"], ["SK2"]);
+    }
+
+    #[test]
+    fn a_skipped_only_import_creates_no_folder_but_updates_an_existing_one() {
+        let mut state = LibraryState::default();
+        let tags = tagged(&[("Ink.kpp", &["SK2"])], &["SK2"]);
+        record_bundle_tags(&mut state, "Gone.bundle", &tags, false);
+        assert!(state.folders.is_empty());
+
+        let mut state = bundle_state();
+        record_bundle_tags(&mut state, "Ink Pack.bundle", &tags, false);
+        assert_eq!(state.folders.len(), 1);
+        assert_eq!(state.folders[0].tags, ["SK2"]);
+    }
+
+    #[test]
+    fn a_reimport_with_fewer_tags_replaces_the_old_ones_and_empty_lists_drop_a_brush() {
+        let mut state = bundle_state();
+        record_bundle_tags(&mut state, "Ink Pack.bundle", &tagged(&[("Ink.kpp", &["Old"])], &["Old"]), false);
+        record_bundle_tags(&mut state, "Ink Pack.bundle", &tagged(&[("Ink.kpp", &[])], &["New"]), false);
+        assert_eq!(state.folders[0].tags, ["New"]);
+        assert!(state.folders[0].brush_tags.is_empty());
+    }
+
+    #[test]
+    fn tags_survive_a_save_and_load_and_empty_tags_are_not_written() {
+        let dir = TestDir::new("bundle_tags_file");
+        let mut state = bundle_state();
+        record_bundle_tags(&mut state, "Ink Pack.bundle", &tagged(&[("Ink.kpp", &["SK2"])], &["SK2"]), true);
+        save(dir.path(), &state).unwrap();
+        assert_eq!(load(dir.path()), state);
+
+        let plain = dir.path().join("plain.json");
+        fs::write(&plain, serde_json::to_string(&LibraryState::default()).unwrap()).unwrap();
+        let text = fs::read_to_string(&plain).unwrap();
+        assert!(!text.contains("tags"), "{text}");
+    }
+
+    #[test]
+    fn a_library_file_from_before_bundle_tags_loads_with_no_tags() {
+        let text = r#"{"folders":[{"id":"bundle-1","name":"Ink","kind":"bundle"}],"membership":{"Ink.kpp":"bundle-1"}}"#;
+        let loaded: LibraryState = serde_json::from_str(text).unwrap();
+        assert!(loaded.folders[0].tags.is_empty());
+        assert!(loaded.folders[0].brush_tags.is_empty());
     }
 }

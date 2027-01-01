@@ -1853,6 +1853,7 @@ dependencies = [
  "log",
  "png 0.18.1",
  "raw-window-handle",
+ "roxmltree",
  "serde",
  "serde_json",
  "sketch_core",

@@ -47,7 +47,7 @@ const emptyMessage = (presetCount: number, isSearching: boolean, query: string):
 
 /** The brushes in a folder and in its subfolders: what a delete takes with it. */
 const brushesInFolderTree = (groups: readonly LibraryGroup[], folderId: string): number =>
-  groups.filter((group) => group.id === folderId || group.parentId === folderId).reduce((count, group) => count + group.presets.length, 0);
+  groups.filter((group) => group.id === folderId || (group.parentId === folderId && group.kind !== "bundleTag")).reduce((count, group) => count + group.presets.length, 0);
 
 export const BrushLibraryContent: FC<BrushLibraryContentProps> = ({
   onOpenSettings,

@@ -13,6 +13,10 @@ export interface LibraryFolderWire {
   name: string;
   kind: "imported" | "bundle" | "user";
   parent?: string;
+  /** Bundle folders: the Krita tags of the bundle's brushes. Each one is a read-only subfolder. */
+  tags?: string[];
+  /** Bundle folders: the tags of each brush in the bundle, by preset id. */
+  brushTags?: Record<string, string[]>;
 }
 
 /** Wire shape of `DeletedEntryDto`: one folder or bundle in "Recently deleted". `name` is its entry folder. */

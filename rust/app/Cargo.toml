@@ -31,4 +31,5 @@ log = "0.4"
 tauri = { version = "2.12.4", features = [] }
 sketch_core = { path = "../engine/core" }
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"
 png = "0.18"
