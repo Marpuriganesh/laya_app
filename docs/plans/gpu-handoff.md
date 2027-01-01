@@ -13,21 +13,37 @@ State (as of this commit):
 - Not isolated: which of the tail fix vs one surface mattered for feel.
 - `SKETCH_HIDE_WEBVIEW=1` diagnostic exists. Not needed, not run.
 
+## Direction
+- GPU-first. Never build a feature on CPU and port it later. Park stubborn items instead of forcing them.
+- CPU painting speed does not matter: that code is deleted once the GPU does the job. Do not benchmark or optimise it.
+
+## Done on GPU
+- Round (circle) and gauss tips, image tips (bundled and synthetic), one-surface, release tail.
+- Paper texture: all nine blend modes, soft and non-soft, strength dynamics, invert, brightness, contrast, neutral point,
+  cutoff, fixed and random offsets, scale. Parity matrix: 324 texture rows, worst 2/255 (bound 4/255).
+- Preset sweep (`gpu_preset_sweep`, output `/tmp/laya_gpu_sweep.txt`): 222 eligible, 106 refused (82 engine not supported by the loader, 14 Buildup, 10 erase).
+
 ## Next, in order
-1. Port round and image tips to GPU.
-2. Then textures, build-up, eraser, blending, layers.
-3. Delete CPU pixel painting only after all of the above work.
-4. Then undo (tiles).
-5. Then Krita gaps: mirroring, .gih, airbrush, small blend/texture/sensor gaps, masked brush. Later: sharpness, darken, mix, ribbon.
-6. Then Brush Studio.
+1. Build-up.
+2. Eraser.
+3. Blend modes.
+4. Layers.
+5. Delete CPU painting.
+6. Undo (tiles).
+7. Krita accuracy and gaps (mirroring, .gih, airbrush, masked brush; later sharpness, darken, mix, ribbon).
+8. Vector layers.
+9. Then Brush Studio.
 
 ## Open
 - Drawing tablet: untested.
 - GPU paints only one visible layer on white paper (SK2-04/06).
 - Ribbing on SK2-06: cause unproven (docs/known-issues.md).
-- Full CPU painting path benchmark: required before merge.
 - One-surface shadow is an approximation.
 - Fallback path: not tried live.
+
+## Parked / merge blockers
+- Under `SKETCH_GPU=1`, strokes that fall back to CPU show no release tail. Goes away as features are ported; must be gone before merge.
+- CPU rotated image tips are slower on this branch. Not tracked here: it goes away with CPU painting deletion.
 
 ## Rules
 - Cheap subagents do edits. No merge or push without Ganesh's OK.
