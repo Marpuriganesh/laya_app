@@ -54,7 +54,7 @@ fn renderer(config: &BrushConfig) -> Option<GpuBrushRenderer> {
         }
     };
     let mut renderer = GpuBrushRenderer::new(device, queue, SIZE, SIZE);
-    renderer.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture: None, image_tip: None }).expect("begin stroke");
+    renderer.begin_stroke(&StrokeSettings { painting: sketch_core::brush::PaintingMode::Wash, erase: false, opacity: config.opacity, color: config.color, texture: None, image_tip: None }).expect("begin stroke");
     Some(renderer)
 }
 
@@ -121,8 +121,8 @@ fn new_stroke_shows_no_old_tail() {
     }
     assert_ne!(used.read_display(), fresh.read_display(), "the old tail must be on the display before the new stroke");
 
-    used.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture: None, image_tip: None }).expect("begin stroke");
-    fresh.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture: None, image_tip: None }).expect("begin stroke");
+    used.begin_stroke(&StrokeSettings { painting: sketch_core::brush::PaintingMode::Wash, erase: false, opacity: config.opacity, color: config.color, texture: None, image_tip: None }).expect("begin stroke");
+    fresh.begin_stroke(&StrokeSettings { painting: sketch_core::brush::PaintingMode::Wash, erase: false, opacity: config.opacity, color: config.color, texture: None, image_tip: None }).expect("begin stroke");
     assert_eq!(used.flush_frame(), None);
     assert!(used.read_display() == fresh.read_display(), "a new stroke showed the old tail");
 

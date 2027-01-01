@@ -6,6 +6,9 @@
 //! masks plus the two bundled files decoded by the app's decode path). Each variant gets one `run_matrix` test;
 //! the rows, strokes and comparison are shared.
 //!
+//! Each row runs in one of four `Paint` modes: wash, buildup, and erase in either mode. An erase row starts from an
+//! existing layer (`base_layer`), so it has paint to remove. The matrices below are the same rows per mode.
+//!
 //! Needs a wgpu adapter. Panics with the reason when there is none, so a missing GPU never counts as a pass.
 
 use std::collections::HashSet;
@@ -26,6 +29,53 @@ const MAX_CHANNEL_DIFF: u8 = 4;
 const STROKE_SEED: u64 = 7;
 /// Seed for the pairwise row generator. Fixed, so the matrix is the same on every run.
 const PAIRWISE_SEED: u64 = 0x5eed_0001;
+
+/// What the row paints: the wash or buildup mode, or erasing in either mode (over `base_layer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paint {
+    Wash,
+    Buildup,
+    EraseWash,
+    EraseBuildup,
+}
+
+impl Paint {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Wash => "wash",
+            Self::Buildup => "buildup",
+            Self::EraseWash => "erase-wash",
+            Self::EraseBuildup => "erase-buildup",
+        }
+    }
+
+    fn painting_mode(self) -> PaintingMode {
+        match self {
+            Self::Wash | Self::EraseWash => PaintingMode::Wash,
+            Self::Buildup | Self::EraseBuildup => PaintingMode::Buildup,
+        }
+    }
+
+    fn erases(self) -> bool {
+        matches!(self, Self::EraseWash | Self::EraseBuildup)
+    }
+
+    /// The layer the stroke starts from: empty for paint rows, `base_layer` for erase rows.
+    fn base(self, side: u32) -> Option<Vec<u8>> {
+        self.erases().then(|| base_layer(side))
+    }
+}
+
+/// Existing paint for the erase rows: every alpha from 0 to 255 with varied colours, so the erase factor is checked on
+/// partial alpha as well as on opaque paint.
+fn base_layer(side: u32) -> Vec<u8> {
+    (0..side * side)
+        .flat_map(|index| {
+            let (x, y) = (index % side, index / side);
+            [((x * 7 + y * 3) % 256) as u8, ((x * 5 + y * 11) % 256) as u8, ((x * 13) % 256) as u8, ((x * 3 + y * 5) % 256) as u8]
+        })
+        .collect()
+}
 
 /// Which tip the row paints with: an auto tip with its falloff, or an image tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,8 +330,8 @@ impl Case {
     }
 }
 
-/// The brush config a row describes, for one tip.
-fn config_for(tip: TipConfig, case: &Case) -> BrushConfig {
+/// The brush config a row describes, for one tip and paint mode.
+fn config_for(tip: TipConfig, case: &Case, paint: Paint) -> BrushConfig {
     let (flow, opacity) = if case.flow_opacity { (0.6, 0.7) } else { (1.0, 1.0) };
     let color = if case.colour { [200, 40, 120, 255] } else { [0, 0, 0, 255] };
     let aspect_ratio = if case.input == Input::ZeroAspect { 0.0 } else { case.aspect };
@@ -298,7 +348,8 @@ fn config_for(tip: TipConfig, case: &Case) -> BrushConfig {
         color,
         opacity,
         flow,
-        painting_mode: PaintingMode::Wash,
+        painting_mode: paint.painting_mode(),
+        is_erase: paint.erases(),
         texture: if case.texture { Some(subtract_texture()) } else { None },
         tip_type,
         ..BrushConfig::default()
@@ -352,9 +403,14 @@ fn stroke_events(case: &Case) -> Vec<StrokeEvent> {
         .collect()
 }
 
-/// The CPU layer: the app path, painting a composite stack, with the layer read back pixel by pixel.
-fn cpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> Vec<u8> {
+/// The CPU layer: the app path, painting a composite stack, with the layer read back pixel by pixel. `base` is the
+/// layer's pixels before the stroke (`None` for an empty layer).
+fn cpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32, base: Option<&[u8]>) -> Vec<u8> {
     let mut stack = CompositeStack::with_background(side, side, [255, 255, 255, 255], true);
+    if let Some(pixels) = base {
+        let layer = stack.active_layer_mut().expect("active layer");
+        assert!(layer.buffer.write_rgba_rect(0, 0, side, side, pixels, side as usize * 4), "base fits the layer");
+    }
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(STROKE_SEED);
     for (index, event) in events.iter().enumerate() {
@@ -375,11 +431,22 @@ fn cpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> Vec<u8>
     out
 }
 
-/// The GPU layer, plus the adapter name. The dab log is converted per event and flushed per event.
-fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> (Vec<u8>, String) {
+/// One device for the whole test process. A device per row left each row's Metal memory to be reclaimed lazily, and the
+/// buildup matrices (about 60 rows each, with several canvases per row) peaked near 3 GB that way.
+fn shared_device() -> (wgpu::Device, wgpu::Queue, String) {
+    static DEVICE: std::sync::OnceLock<(wgpu::Device, wgpu::Queue, String)> = std::sync::OnceLock::new();
+    DEVICE.get_or_init(|| request_device().expect("a GPU adapter is required for the parity matrix")).clone()
+}
+
+/// The GPU layer, plus the adapter name. The dab log is converted per event and flushed per event. `base` is uploaded
+/// before the stroke, as the app uploads a layer's CPU pixels.
+fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32, base: Option<&[u8]>) -> (Vec<u8>, String) {
     check_supported(config).expect("config is in the ported subset");
-    let (device, queue, adapter) = request_device().expect("a GPU adapter is required for the parity matrix");
+    let (device, queue, adapter) = shared_device();
     let mut renderer = GpuBrushRenderer::new(device, queue, side, side);
+    if let Some(pixels) = base {
+        renderer.upload_layer(pixels, side as usize * 4).expect("base layer upload");
+    }
     let lut = config.texture.as_ref().map(texture_mask_lut);
     let offset = config.texture.as_ref().map(|texture| stroke_texture_offset(texture, STROKE_SEED));
     let texture = config.texture.as_ref().zip(lut).zip(offset).map(|((texture, lut), offset)| StrokeTexture { pattern: texture.pattern.as_ref(), offset, scale: texture.scale, mode: texture.mode, soft: texture.use_soft_texturing, lut });
@@ -387,7 +454,7 @@ fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> (Vec<u8
         BrushTipType::Predefined { tip_data, .. } => Some(tip_data.as_ref()),
         BrushTipType::Auto { .. } => None,
     };
-    renderer.begin_stroke(&StrokeSettings { opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
+    renderer.begin_stroke(&StrokeSettings { painting: config.painting_mode, erase: sketch_gpu::erases(config), opacity: config.opacity, color: config.color, texture, image_tip }).expect("begin stroke");
     let mut engine = PixelBrushEngine::new(config.clone());
     engine.set_stroke_seed(STROKE_SEED);
     engine.enable_dab_log();
@@ -400,12 +467,19 @@ fn gpu_layer(config: &BrushConfig, events: &[StrokeEvent], side: u32) -> (Vec<u8
         }
         queue_logged_dabs(&mut engine, config, &mut renderer);
         renderer.flush_frame();
+        renderer.wait_for_gpu();
     }
     engine.finish_stroke(&mut scratch);
     queue_logged_dabs(&mut engine, config, &mut renderer);
-    renderer.flush_frame();
+    renderer.drain();
     let mut pending = renderer.start_layer_readback();
-    (take_readback(&mut pending, renderer.device()), adapter)
+    let pixels = take_readback(&mut pending, renderer.device());
+    // Drop the row's textures and wait until the GPU has released them, so memory does not build up across rows.
+    let device = renderer.device().clone();
+    drop(pending);
+    drop(renderer);
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    (pixels, adapter)
 }
 
 fn queue_logged_dabs(engine: &mut PixelBrushEngine, config: &BrushConfig, renderer: &mut GpuBrushRenderer) {
@@ -422,11 +496,18 @@ fn take_readback(pending: &mut sketch_gpu::PendingReadback, device: &wgpu::Devic
     }
 }
 
-/// Outcome of one row: the worst channel difference, and how many CPU layer pixels carry paint.
+/// Outcome of one row: the worst channel difference, and how many pixels the stroke changed from the starting layer
+/// (for paint rows the start is empty, so this is the painted count).
 #[derive(Debug, Clone, Copy)]
 struct RowResult {
     max_diff: u8,
-    painted: usize,
+    changed: usize,
+}
+
+/// Pixels where `cpu` differs from `start` (`None` means an empty layer).
+fn changed_pixels(cpu: &[u8], start: Option<&[u8]>) -> usize {
+    let empty = vec![0u8; cpu.len()];
+    cpu.chunks_exact(4).zip(start.unwrap_or(&empty).chunks_exact(4)).filter(|(a, b)| a != b).count()
 }
 
 /// Worst channel difference over all pixels, and the number of CPU pixels with paint. Alpha is compared raw. Colour is
@@ -435,11 +516,7 @@ struct RowResult {
 /// A pixel with alpha 0 on both sides compares alpha only.
 fn compare_layers(cpu: &[u8], gpu: &[u8]) -> RowResult {
     let mut max_diff = 0u8;
-    let mut painted = 0;
     for (a, b) in cpu.chunks_exact(4).zip(gpu.chunks_exact(4)) {
-        if a[3] != 0 {
-            painted += 1;
-        }
         max_diff = max_diff.max(a[3].abs_diff(b[3]));
         if a[3] == 0 && b[3] == 0 {
             continue;
@@ -450,7 +527,7 @@ fn compare_layers(cpu: &[u8], gpu: &[u8]) -> RowResult {
             max_diff = max_diff.max(left.abs_diff(right).min(255) as u8);
         }
     }
-    RowResult { max_diff, painted }
+    RowResult { max_diff, changed: 0 }
 }
 
 /// Colour times alpha, rounded, for the premultiplied comparison.
@@ -459,14 +536,17 @@ fn premul(colour: u8, alpha: u8) -> u32 {
 }
 
 /// Runs one row on both paths. Returns the result and the adapter name.
-fn run_row(tip: TipConfig, case: &Case) -> (RowResult, String) {
-    let config = config_for(tip, case);
+fn run_row(tip: TipConfig, paint: Paint, case: &Case) -> (RowResult, String) {
+    let config = config_for(tip, case, paint);
     let side = case.side();
     let events = stroke_events(case);
-    let cpu = cpu_layer(&config, &events, side);
-    let (gpu, adapter) = gpu_layer(&config, &events, side);
+    let base = paint.base(side);
+    let cpu = cpu_layer(&config, &events, side, base.as_deref());
+    let (gpu, adapter) = gpu_layer(&config, &events, side, base.as_deref());
     assert_eq!(cpu.len(), gpu.len(), "layer sizes differ for {}", case.describe(tip));
-    (compare_layers(&cpu, &gpu), adapter)
+    let mut result = compare_layers(&cpu, &gpu);
+    result.changed = changed_pixels(&cpu, base.as_deref());
+    (result, adapter)
 }
 
 /// Pairwise covering array: every pair of values for every pair of dimensions appears in at least one row.
@@ -553,18 +633,19 @@ impl Lcg {
     }
 }
 
-/// Runs every pairwise row for one tip. Each row must match within `MAX_CHANNEL_DIFF`, and every row whose
-/// setting should paint must paint something, so a broken stroke cannot pass by being empty on both sides.
-fn run_matrix(tip: TipConfig) {
+/// Runs every pairwise row for one tip and paint mode. Each row must match within `MAX_CHANNEL_DIFF`, and every row whose
+/// setting should paint must change the layer, so a broken stroke cannot pass by being empty on both sides.
+fn run_matrix(tip: TipConfig, paint: Paint) {
     let rows = pairwise_rows(&LEVELS, PAIRWISE_SEED);
     let mut failures = Vec::new();
     let mut worst: Option<(u8, String)> = None;
     let mut adapter = String::new();
-    eprintln!("[parity matrix] {}: {} rows", tip.label(), rows.len());
+    let name = format!("{} {}", tip.label(), paint.label());
+    eprintln!("[parity matrix] {name}: {} rows", rows.len());
     for row in &rows {
         let case = Case::from_row(row);
-        let (result, name) = run_row(tip, &case);
-        adapter = name;
+        let (result, adapter_name) = run_row(tip, paint, &case);
+        adapter = adapter_name;
         let label = case.describe(tip);
         if worst.as_ref().is_none_or(|(diff, _)| result.max_diff > *diff) {
             worst = Some((result.max_diff, label.clone()));
@@ -572,13 +653,13 @@ fn run_matrix(tip: TipConfig) {
         if result.max_diff > MAX_CHANNEL_DIFF {
             failures.push(format!("{label}: max diff {}/255 (bound {MAX_CHANNEL_DIFF})", result.max_diff));
         }
-        if case.expects_paint(tip) && result.painted == 0 {
-            failures.push(format!("{label}: expected paint, CPU layer is empty"));
+        if case.expects_paint(tip) && result.changed == 0 {
+            failures.push(format!("{label}: expected the stroke to change the layer, it did not"));
         }
     }
     let (diff, label) = worst.expect("at least one row");
-    eprintln!("[parity matrix] {}: adapter {adapter}; worst diff {diff}/255 at {label}", tip.label());
-    assert!(failures.is_empty(), "{} of {} rows failed for {}:\n{}", failures.len(), rows.len(), tip.label(), failures.join("\n"));
+    eprintln!("[parity matrix] {name}: adapter {adapter}; worst diff {diff}/255 at {label}");
+    assert!(failures.is_empty(), "{} of {} rows failed for {name}:\n{}", failures.len(), rows.len(), failures.join("\n"));
 }
 
 #[test]
@@ -596,64 +677,96 @@ fn pairwise_covers_every_pair_of_values() {
 
 #[test]
 fn circle_matrix_matches_cpu() {
-    run_matrix(TipConfig::Auto(AutoMaskShape::Circle));
+    run_matrix(TipConfig::Auto(AutoMaskShape::Circle), Paint::Wash);
 }
 
 #[test]
 fn gauss_matrix_matches_cpu() {
-    run_matrix(TipConfig::Auto(AutoMaskShape::Gauss));
+    run_matrix(TipConfig::Auto(AutoMaskShape::Gauss), Paint::Wash);
 }
 
 #[test]
 fn image_wide_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::Wide));
+    run_matrix(TipConfig::Image(ImageTip::Wide), Paint::Wash);
 }
 
 #[test]
 fn image_tall_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::Tall));
+    run_matrix(TipConfig::Image(ImageTip::Tall), Paint::Wash);
 }
 
 #[test]
 fn image_one_pixel_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::OnePixel));
+    run_matrix(TipConfig::Image(ImageTip::OnePixel), Paint::Wash);
 }
 
 #[test]
 fn image_two_by_one_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::TwoByOne));
+    run_matrix(TipConfig::Image(ImageTip::TwoByOne), Paint::Wash);
 }
 
 #[test]
 fn image_two_by_two_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::TwoByTwo));
+    run_matrix(TipConfig::Image(ImageTip::TwoByTwo), Paint::Wash);
 }
 
 #[test]
 fn image_checker_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::Checker));
+    run_matrix(TipConfig::Image(ImageTip::Checker), Paint::Wash);
 }
 
 #[test]
 fn image_gradient_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::Gradient));
+    run_matrix(TipConfig::Image(ImageTip::Gradient), Paint::Wash);
 }
 
 #[test]
 fn image_large_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::Large));
+    run_matrix(TipConfig::Image(ImageTip::Large), Paint::Wash);
 }
 
 #[test]
 fn image_bundled_gbr_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::BundledGbr));
+    run_matrix(TipConfig::Image(ImageTip::BundledGbr), Paint::Wash);
 }
 
 #[test]
 fn image_bundled_png_matrix_matches_cpu() {
-    run_matrix(TipConfig::Image(ImageTip::BundledPng));
+    run_matrix(TipConfig::Image(ImageTip::BundledPng), Paint::Wash);
 }
 
+/// Buildup, on every tip: the same pairwise rows as the wash matrices, with the mode switched.
+#[test]
+fn buildup_matrix_matches_cpu_on_every_tip() {
+    for tip in ALL_TIPS {
+        run_matrix(tip, Paint::Buildup);
+    }
+}
+
+/// Erase over existing paint, in wash and in buildup, on every tip.
+#[test]
+fn erase_matrices_match_cpu_on_every_tip() {
+    for tip in ALL_TIPS {
+        run_matrix(tip, Paint::EraseWash);
+        run_matrix(tip, Paint::EraseBuildup);
+    }
+}
+
+/// Every tip the matrix paints with: the two falloffs and the image tips.
+const ALL_TIPS: [TipConfig; 12] = [
+    TipConfig::Auto(AutoMaskShape::Circle),
+    TipConfig::Auto(AutoMaskShape::Gauss),
+    TipConfig::Image(ImageTip::Wide),
+    TipConfig::Image(ImageTip::Tall),
+    TipConfig::Image(ImageTip::OnePixel),
+    TipConfig::Image(ImageTip::TwoByOne),
+    TipConfig::Image(ImageTip::TwoByTwo),
+    TipConfig::Image(ImageTip::Checker),
+    TipConfig::Image(ImageTip::Gradient),
+    TipConfig::Image(ImageTip::Large),
+    TipConfig::Image(ImageTip::BundledGbr),
+    TipConfig::Image(ImageTip::BundledPng),
+];
 
 /// Paper texture blend modes, all nine in `TextureBlendMode` order.
 const TEXTURE_MODES: [TextureBlendMode; 9] = [
@@ -713,8 +826,8 @@ fn texture_case() -> Case {
 }
 
 /// The brush config for one texture row. `loaded` also makes the strength follow pressure, as a texture-strength curve.
-fn texture_config_for(tip: TipConfig, texture: TextureConfig, loaded: bool) -> BrushConfig {
-    let mut config = config_for(tip, &texture_case());
+fn texture_config_for(tip: TipConfig, texture: TextureConfig, loaded: bool, paint: Paint) -> BrushConfig {
+    let mut config = config_for(tip, &texture_case(), paint);
     config.texture = Some(texture);
     config.texture_by_pressure = loaded;
     if loaded {
@@ -723,10 +836,10 @@ fn texture_config_for(tip: TipConfig, texture: TextureConfig, loaded: bool) -> B
     config
 }
 
-/// Every texture mode x soft x strength x knob set, on the circle, gauss and image tips. Each row must match within
-/// `MAX_CHANNEL_DIFF`, and must paint unless the texture erases everything (non-soft Multiply or Subtract at zero).
-#[test]
-fn texture_modes_match_cpu() {
+/// Every texture mode x soft x strength x knob set, on the circle, gauss and image tips, in one paint mode. Each row must
+/// match within `MAX_CHANNEL_DIFF`, and must change the layer unless the texture erases everything (non-soft Multiply or
+/// Subtract at zero).
+fn texture_matrix(paint: Paint) {
     let case = texture_case();
     let events = stroke_events(&case);
     let mut failures = Vec::new();
@@ -738,12 +851,14 @@ fn texture_modes_match_cpu() {
                 for strength in TEXTURE_STRENGTHS {
                     for loaded in [false, true] {
                         rows += 1;
-                        let config = texture_config_for(tip, texture_for(mode, soft, strength, loaded), loaded);
+                        let config = texture_config_for(tip, texture_for(mode, soft, strength, loaded), loaded, paint);
                         let side = case.side();
-                        let cpu = cpu_layer(&config, &events, side);
-                        let (gpu, _) = gpu_layer(&config, &events, side);
-                        let result = compare_layers(&cpu, &gpu);
-                        let label = format!("{} {mode:?} soft={soft} strength={strength} loaded={loaded}", tip.label());
+                        let base = paint.base(side);
+                        let cpu = cpu_layer(&config, &events, side, base.as_deref());
+                        let (gpu, _) = gpu_layer(&config, &events, side, base.as_deref());
+                        let mut result = compare_layers(&cpu, &gpu);
+                        result.changed = changed_pixels(&cpu, base.as_deref());
+                        let label = format!("{} {} {mode:?} soft={soft} strength={strength} loaded={loaded}", paint.label(), tip.label());
                         if worst.as_ref().is_none_or(|(diff, _)| result.max_diff > *diff) {
                             worst = Some((result.max_diff, label.clone()));
                         }
@@ -751,8 +866,8 @@ fn texture_modes_match_cpu() {
                             failures.push(format!("{label}: max diff {}/255 (bound {MAX_CHANNEL_DIFF})", result.max_diff));
                         }
                         let erases_all = !soft && strength == 0.0 && matches!(mode, TextureBlendMode::Multiply | TextureBlendMode::Subtract);
-                        if !erases_all && result.painted == 0 {
-                            failures.push(format!("{label}: expected paint, CPU layer is empty"));
+                        if !erases_all && result.changed == 0 {
+                            failures.push(format!("{label}: expected the stroke to change the layer, it did not"));
                         }
                     }
                 }
@@ -760,6 +875,77 @@ fn texture_modes_match_cpu() {
         }
     }
     let (diff, label) = worst.expect("at least one row");
-    eprintln!("[texture matrix] {rows} rows; worst diff {diff}/255 at {label}");
-    assert!(failures.is_empty(), "{} of {rows} texture rows failed:\n{}", failures.len(), failures.join("\n"));
+    eprintln!("[texture matrix] {} {rows} rows; worst diff {diff}/255 at {label}", paint.label());
+    assert!(failures.is_empty(), "{} of {rows} {} texture rows failed:\n{}", failures.len(), paint.label(), failures.join("\n"));
+}
+
+#[test]
+fn texture_modes_match_cpu() {
+    texture_matrix(Paint::Wash);
+}
+
+#[test]
+fn texture_modes_buildup_match_cpu() {
+    texture_matrix(Paint::Buildup);
+}
+
+#[test]
+fn texture_modes_erase_match_cpu() {
+    texture_matrix(Paint::EraseBuildup);
+    texture_matrix(Paint::EraseWash);
+}
+
+/// A long stroke that loops over itself many times at low flow, so every pixel takes dozens of dabs. Buildup rounds to
+/// bytes after each dab, so a per-dab error would add up here; this is where the 4/255 bound is tested hardest.
+fn self_overlapping_events(side: u32) -> Vec<StrokeEvent> {
+    let side = side as f32;
+    let (centre_x, centre_y, radius) = (0.5 * side, 0.5 * side, 0.22 * side);
+    let steps = 360;
+    (0..steps)
+        .map(|step| {
+            let t = step as f32 / (steps - 1) as f32;
+            let turns = 4.0 * std::f32::consts::TAU * t;
+            let r = radius * (0.6 + 0.4 * (turns * 0.25).sin());
+            StrokeEvent::new(centre_x + r * turns.cos(), centre_y + r * turns.sin(), 0.6 + 0.4 * t, t * 0.5)
+        })
+        .collect()
+}
+
+/// Low-flow, self-overlapping strokes on the circle, gauss and one image tip, for buildup and both erases.
+#[test]
+fn low_flow_self_overlapping_strokes_match_cpu() {
+    let side = 256;
+    let events = self_overlapping_events(side);
+    let mut failures = Vec::new();
+    let mut worst: Option<(u8, String)> = None;
+    for tip in [TipConfig::Auto(AutoMaskShape::Circle), TipConfig::Auto(AutoMaskShape::Gauss), TipConfig::Image(ImageTip::Wide)] {
+        for paint in [Paint::Buildup, Paint::EraseBuildup, Paint::EraseWash] {
+            for (flow, spacing) in [(0.05_f32, 0.05_f32), (0.02, 0.1)] {
+                let mut config = config_for(tip, &texture_case(), paint);
+                config.flow = flow;
+                config.spacing = spacing;
+                config.diameter = 30.0;
+                config.texture = None;
+                config.size_by_pressure = false;
+                config.opacity_by_pressure = false;
+                let base = paint.base(side);
+                let cpu = cpu_layer(&config, &events, side, base.as_deref());
+                let (gpu, _) = gpu_layer(&config, &events, side, base.as_deref());
+                let result = compare_layers(&cpu, &gpu);
+                let label = format!("{} {} flow={flow} spacing={spacing}", paint.label(), tip.label());
+                if worst.as_ref().is_none_or(|(diff, _)| result.max_diff > *diff) {
+                    worst = Some((result.max_diff, label.clone()));
+                }
+                if result.max_diff > MAX_CHANNEL_DIFF {
+                    failures.push(format!("{label}: max diff {}/255 (bound {MAX_CHANNEL_DIFF})", result.max_diff));
+                }
+                if changed_pixels(&cpu, base.as_deref()) == 0 {
+                    failures.push(format!("{label}: the stroke did not change the layer"));
+                }
+            }
+        }
+    }
+    let (diff, label) = worst.expect("at least one row");
+    eprintln!("[low flow] worst diff {diff}/255 at {label}");
+    assert!(failures.is_empty(), "low-flow rows failed:\n{}", failures.join("\n"));
 }
