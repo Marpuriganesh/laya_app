@@ -16,6 +16,12 @@ export interface BrushLibraryPreviewProps {
   onAccent?: boolean;
 }
 
+/**
+ * Tailwind classes that turn the engine's dark ink white. Light theme on a normal row: no filter (dark ink).
+ * Dark theme on a normal row: `invert`. The accent row is white in both themes, so it always inverts.
+ */
+export const previewInkClass = (onAccent: boolean): string => (onAccent ? "invert" : "dark:invert");
+
 export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cssWidth, cssHeight, onAccent = false }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -58,7 +64,7 @@ export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cs
   return (
     <div ref={containerRef} style={{ width: cssWidth, height: cssHeight }} className="overflow-hidden">
       {/* Transparent background: no box. Ink is dark, so it is inverted to white on dark themes and on the accent row. */}
-      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className={`block ${onAccent ? "invert dark:invert-0" : "dark:invert"}`} aria-hidden="true" />
+      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className={`block ${previewInkClass(onAccent)}`} aria-hidden="true" />
     </div>
   );
 };
