@@ -17,6 +17,13 @@ struct Frame {
     // TextureBlendMode discriminant (0 Multiply .. 8 Parallel) and UseSoftTexturing, for the paper texture.
     texture_mode: u32,
     texture_soft: u32,
+    // Buildup only: the stroke colour as bytes, and 1 when the stroke erases. Pad keeps the size at 64 bytes.
+    color_r: u32,
+    color_g: u32,
+    color_b: u32,
+    color_a: u32,
+    erase: u32,
+    pad: u32,
 };
 
 // Field order and types must match `GpuDab` in src/dab.rs (116 bytes).
@@ -70,6 +77,8 @@ const ERF_INTERVALS: f32 = 4096.0;
 @group(0) @binding(4) var<storage, read> erf_table: array<f32>;
 // The stroke's image tip as R8Unorm, read with textureLoad. Unused (1x1 dummy) when the stroke has no image tip.
 @group(0) @binding(5) var image_tip: texture_2d<f32>;
+// Buildup only: a copy of the layer box before the current dab, so the dab reads what earlier dabs left.
+@group(0) @binding(6) var before_dab: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -357,6 +366,72 @@ fn textured_alpha(dab: Dab, local: vec2<i32>, alpha: u32) -> u32 {
     let sample = texture_table_byte(frame.texture_mode, frame.texture_soft != 0u, f32(mask_lut[gray]), dab.texture_strength);
     let value = modulate_alpha(frame.texture_mode, f32(alpha), sample, dab.texture_strength);
     return u32(clamp(round(value), 0.0, 255.0));
+}
+
+// Byte value of a unit float that came from an 8-bit texel: exact, since the texel is byte / 255.
+fn unit_to_byte(unit: f32) -> u32 {
+    return u32(floor(clamp(unit, 0.0, 1.0) * 255.0 + 0.5));
+}
+
+// Buildup, Normal (core blitter `normal_over`, integer math): the colour is composited over the pixel once per dab, so
+// every dab rounds to bytes before the next one. `flow_opacity` is the dab's flow x opacity (`dab.dab_alpha`).
+fn buildup_normal(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32> {
+    // flow_alpha_scale = (colour alpha / 255) * flow_opacity, then in 1/256 units, rounded half up as the CPU's round().
+    let flow_alpha_scale = (f32(frame.color_a) / 255.0) * flow_opacity;
+    let flow_scale_256 = u32(floor(clamp(flow_alpha_scale * 256.0, 0.0, 256.0) + 0.5));
+    let sa = min((alpha * flow_scale_256) >> 8u, 255u);
+    if sa == 0u {
+        return before;
+    }
+    let dst = vec4<u32>(unit_to_byte(before.r), unit_to_byte(before.g), unit_to_byte(before.b), unit_to_byte(before.a));
+    let color = vec3<u32>(frame.color_r, frame.color_g, frame.color_b);
+    // Transparent destination takes the colour at alpha sa; a full-alpha dab replaces the colour outright.
+    if dst.a == 0u {
+        return vec4<f32>(vec3<f32>(color), f32(sa)) / 255.0;
+    }
+    if sa == 255u {
+        return vec4<f32>(vec3<f32>(color), 255.0) / 255.0;
+    }
+    // out_a = sa + (da * (255 - sa) + 127) / 255, and each colour is (colour * sa + dst * factor) / out_a, integer.
+    let inv_sa = 255u - sa;
+    let factor_dst = (dst.a * inv_sa + 127u) / 255u;
+    let out_a = sa + factor_dst;
+    let out_rgb = min((color * vec3<u32>(sa) + dst.rgb * vec3<u32>(factor_dst)) / vec3<u32>(out_a), vec3<u32>(255u));
+    return vec4<f32>(vec3<f32>(out_rgb), f32(out_a)) / 255.0;
+}
+
+// Buildup, Erase (core `composite_pixel`, destination-out): the pixel keeps (1 - src_a) of its colour and alpha, rounded
+// to bytes. `src_a = (alpha / 255) * flow_opacity`, as composite_pixel computes it.
+fn buildup_erase(before: vec4<f32>, alpha: u32, flow_opacity: f32) -> vec4<f32> {
+    let src_a = clamp((f32(alpha) / 255.0) * clamp(flow_opacity, 0.0, 1.0), 0.0, 1.0);
+    if src_a <= 0.0001 {
+        return before;
+    }
+    let factor = max(1.0 - src_a, 0.0);
+    let rgb = floor(before.rgb * 255.0 * factor + 0.5);
+    let out_a = floor(before.a * factor * 255.0 + 0.5);
+    return vec4<f32>(rgb, out_a) / 255.0;
+}
+
+// Buildup fragment: the dab composited onto `before_dab` (this pixel's value after the earlier dabs). Erase or Normal by
+// the stroke. A zero alpha keeps the pixel, as the CPU skips it.
+@fragment
+fn fs_buildup(input: VsOut) -> @location(0) vec4<f32> {
+    let dab = dabs[input.dab_index];
+    let pixel = vec2<i32>(floor(input.position.xy));
+    let local = pixel - vec2<i32>(dab.blit_x, dab.blit_y);
+    var alpha = dab_mask_alpha(dab, local);
+    if (dab.flags & FLAG_TEXTURE) != 0u {
+        alpha = textured_alpha(dab, local, alpha);
+    }
+    let before = textureLoad(before_dab, pixel, 0);
+    if alpha == 0u {
+        return before;
+    }
+    if frame.erase != 0u {
+        return buildup_erase(before, alpha, dab.dab_alpha);
+    }
+    return buildup_normal(before, alpha, dab.dab_alpha);
 }
 
 @fragment

@@ -9,7 +9,7 @@ use sketch_core::brush::krita_gauss_mask::{GaussMaskCoefficients, KritaGaussMask
 use sketch_core::brush::krita_mask::{AutoMaskShape, CircleMaskCoefficients, KritaCircleMask};
 use sketch_core::brush::texture::{mask_value_for_gray, TextureConfig};
 use sketch_core::brush::tip::{BrushTipType, PredefinedTipData};
-use sketch_core::brush::{BrushConfig, ColorBlendMode, DabRecord, FuzzyDab, PaintingMode};
+use sketch_core::brush::{BrushConfig, ColorBlendMode, DabRecord, FuzzyDab};
 
 /// Same floor as `MIN_MASK_DIAMETER_PX` in the core engine: a dab is never narrower than 1 px.
 const MIN_MASK_DIAMETER_PX: f32 = 1.0;
@@ -79,16 +79,20 @@ pub fn check_supported(config: &BrushConfig) -> Result<(), String> {
     if let BrushTipType::Predefined { tip_data, scale, .. } = &config.tip_type {
         check_image_tip(config.diameter, tip_data, *scale)?;
     }
-    if config.painting_mode != PaintingMode::Wash {
-        return Err("only Wash painting is ported (Buildup is not)".into());
-    }
-    if config.is_erase || config.blend_mode != ColorBlendMode::Normal {
-        return Err("only Normal blend, not erase, is ported".into());
+    // Wash and Buildup are both ported. Erase is ported in either mode. Other blend modes still run on CPU.
+    if !erases(config) && config.blend_mode != ColorBlendMode::Normal {
+        return Err(format!("blend mode {:?} is not ported (only Normal and erase are)", config.blend_mode));
     }
     if let Some(texture) = &config.texture {
         check_texture(texture)?;
     }
     Ok(())
+}
+
+/// Whether the stroke erases, as the core engine decides it (`paint_dab_impl`): `is_erase`, or a blend mode of Erase
+/// (the preset loader sets `blend_mode` to Erase for erase presets and leaves `is_erase` off).
+pub fn erases(config: &BrushConfig) -> bool {
+    config.is_erase || config.blend_mode == ColorBlendMode::Erase
 }
 
 /// Paper texture: every blend mode and soft form is ported, so only inputs the shader cannot read are refused. A
@@ -275,7 +279,7 @@ pub fn subtract_cut(mask_value: u32, strength: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sketch_core::brush::{PatternData, PaintingMode, TextureBlendMode};
+    use sketch_core::brush::{PaintingMode, PatternData, TextureBlendMode};
     use sketch_core::brush::texture::apply_texture_to_dab;
     use std::sync::Arc;
 
@@ -303,6 +307,10 @@ mod tests {
 
     fn wash_config() -> BrushConfig {
         BrushConfig { painting_mode: PaintingMode::Wash, ..BrushConfig::default() }
+    }
+
+    fn buildup_config() -> BrushConfig {
+        BrushConfig { painting_mode: PaintingMode::Buildup, ..BrushConfig::default() }
     }
 
     #[test]
@@ -363,9 +371,18 @@ mod tests {
         assert!(check_supported(&image_config(2, 2, 1.0)).is_ok(), "image tips are ported");
         assert!(check_supported(&BrushConfig { auto_mask: AutoMaskShape::Gauss, ..wash_config() }).is_ok());
         let buildup = BrushConfig { painting_mode: PaintingMode::Buildup, ..BrushConfig::default() };
-        assert!(check_supported(&buildup).is_err());
+        assert!(check_supported(&buildup).is_ok(), "buildup is ported");
         let erase = BrushConfig { is_erase: true, ..wash_config() };
-        assert!(check_supported(&erase).is_err());
+        assert!(check_supported(&erase).is_ok(), "erase is ported, wash and buildup");
+        let erase_buildup = BrushConfig { is_erase: true, ..buildup_config() };
+        assert!(check_supported(&erase_buildup).is_ok());
+        let multiply = BrushConfig { blend_mode: ColorBlendMode::Multiply, ..wash_config() };
+        assert!(check_supported(&multiply).unwrap_err().contains("Multiply"), "other blend modes name themselves");
+        let erase_any_blend = BrushConfig { is_erase: true, blend_mode: ColorBlendMode::Multiply, ..wash_config() };
+        assert!(check_supported(&erase_any_blend).is_ok(), "the CPU ignores blend_mode for erase");
+        let erase_preset = BrushConfig { blend_mode: ColorBlendMode::Erase, ..wash_config() };
+        assert!(check_supported(&erase_preset).is_ok(), "presets set blend_mode to Erase and leave is_erase off");
+        assert!(erases(&erase_preset) && erases(&erase) && !erases(&wash_config()));
         for mode in [TextureBlendMode::Multiply, TextureBlendMode::Subtract, TextureBlendMode::Parallel] {
             for soft in [false, true] {
                 let texture = TextureConfig { mode, use_soft_texturing: soft, ..TextureConfig::default() };

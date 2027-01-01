@@ -6,11 +6,12 @@
 //! during a stroke. Nothing here is platform specific: wgpu picks the backend (Metal on macOS).
 
 use std::ops::Range;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
 
 use bytemuck::{Pod, Zeroable};
 use sketch_core::brush::tip::PredefinedTipData;
-use sketch_core::brush::{PatternData, TextureBlendMode};
+use sketch_core::brush::{PaintingMode, PatternData, TextureBlendMode};
 
 use crate::dab::{check_image_tip_size, GpuDab};
 use sketch_core::brush::krita_gauss_mask::erf_table;
@@ -19,8 +20,18 @@ use sketch_core::brush::krita_gauss_mask::erf_table;
 const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DAB_STRIDE: u64 = std::mem::size_of::<GpuDab>() as u64;
+/// Buildup copies each dab's box before painting it. These bound how many copied bytes may be in flight on the GPU at
+/// once (submitted, not yet finished), and how many one frame may add. Over the cap, dabs wait in `pending` for a later
+/// frame, so memory stays bounded and the main thread never waits for the GPU.
+pub const BUILDUP_INFLIGHT_CAP: u64 = 64 << 20;
+const BUILDUP_CHUNK_BYTES: u64 = 16 << 20;
 
-/// Uniform for the dab pass. Scalars only, 40 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
+/// Bytes a buildup dab copies: its whole box, 4 bytes per RGBA8 pixel.
+fn dab_copy_bytes(dab: &GpuDab) -> u64 {
+    dab.size_x as u64 * dab.size_y as u64 * 4
+}
+
+/// Uniform for the dab pass. Scalars only, 64 bytes, matching `struct Frame` in `shaders/dab.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
@@ -34,6 +45,13 @@ struct FrameUniform {
     cap: f32,
     texture_mode: u32,
     texture_soft: u32,
+    /// Stroke colour as bytes (buildup) and the erase flag. Read only by `fs_buildup`.
+    color_r: u32,
+    color_g: u32,
+    color_b: u32,
+    color_a: u32,
+    erase: u32,
+    pad: u32,
 }
 
 /// Uniform for the composite pass, matching `struct Composite` in `shaders/composite.wgsl`.
@@ -42,14 +60,30 @@ struct FrameUniform {
 struct CompositeUniform {
     color: [f32; 4],
     paper: [f32; 4],
+    /// Only `[0]` is read: 1 when the stroke erases.
+    erase: [u32; 4],
+}
+
+/// Which canvas texture the display is rebuilt from. Wash rebuilds it from coverage over the pre-stroke layer. Buildup
+/// rebuilds it from the layer itself, which already holds the finished pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplaySource {
+    Coverage,
+    Layer,
+    /// The buildup release tail: a copy of the layer's rect with the tail's dabs painted on it.
+    Tail,
 }
 
 /// Stroke-level settings, fixed for the whole stroke.
 pub struct StrokeSettings<'a> {
-    /// Stroke opacity: the cap every coverage approaches and never passes.
+    /// Stroke opacity: the cap every coverage approaches and never passes. Buildup uses it per dab (flow x opacity).
     pub opacity: f32,
     /// Brush colour, RGBA8.
     pub color: [u8; 4],
+    /// Wash accumulates coverage and composites once. Buildup composites every dab onto the layer in order.
+    pub painting: PaintingMode,
+    /// Erase (destination-out) instead of the colour over the layer.
+    pub erase: bool,
     /// Paper texture, if the brush has one. `lut` comes from `dab::texture_mask_lut`.
     pub texture: Option<StrokeTexture<'a>>,
     /// Image tip mask, if the brush uses a predefined tip. Uploaded once here, read by every dab of the stroke.
@@ -102,6 +136,13 @@ pub struct GpuBrushRenderer {
     coverage: wgpu::Texture,
     /// Coverage saved under the release tail's rect while the tail is painted, then put back. Same size as `coverage`.
     coverage_backup: wgpu::Texture,
+    /// Buildup: the layer's pixels under the dab being painted, copied before each dab so the dab reads what earlier dabs
+    /// left. Canvas-sized, RGBA8 like the layer.
+    before_dab: wgpu::Texture,
+    /// Buildup: the layer's rect with the release tail painted on it, shown on the display and never written to the layer.
+    tail_layer: wgpu::Texture,
+    /// The current stroke is buildup (`PaintingMode::Buildup`). Set by `begin_stroke`.
+    buildup: bool,
     pattern: wgpu::Texture,
     /// Image tip mask of the current stroke (R8Unorm). A 1x1 dummy when the stroke has no image tip.
     image_tip: wgpu::Texture,
@@ -116,8 +157,17 @@ pub struct GpuBrushRenderer {
     composite_pipeline: wgpu::RenderPipeline,
     /// Display-only composite (`fs_display`), used for the transient release tail.
     display_pipeline: wgpu::RenderPipeline,
-    /// Dabs queued since the last `flush_frame`. They are painted in one pass, so one submit covers a frame.
+    /// Buildup: one dab over `before_dab`, written into the layer or the tail layer (`fs_buildup`).
+    buildup_pipeline: wgpu::RenderPipeline,
+    /// Buildup display: a finished canvas texture over paper (`fs_layer_display`).
+    layer_display_pipeline: wgpu::RenderPipeline,
+    /// Dabs queued since the last `flush_frame`. They are painted in one pass, so one submit covers a frame. Buildup
+    /// paints only a budgeted prefix per frame (see `BUILDUP_INFLIGHT_CAP`), so the rest waits here, in order.
     pending: Vec<GpuDab>,
+    /// Buildup: copied bytes submitted but not yet finished on the GPU. Decremented by `on_submitted_work_done`.
+    inflight: Arc<AtomicU64>,
+    /// Highest value `inflight` reached, for tests and benches.
+    inflight_peak: u64,
     /// The release tail to show. Replaced, never added to: only the latest tail is kept. It stays on the display across
     /// flushes until `queue_tail_dabs` replaces it or a flush recomposites its rect.
     tail: Vec<GpuDab>,
@@ -129,6 +179,9 @@ pub struct GpuBrushRenderer {
     composite_layout: wgpu::BindGroupLayout,
     dab_bind: wgpu::BindGroup,
     composite_bind: wgpu::BindGroup,
+    /// Buildup display, reading the layer and the tail layer (binding 1 of the composite layout).
+    layer_display_bind: wgpu::BindGroup,
+    tail_display_bind: wgpu::BindGroup,
     frame: FrameUniform,
 }
 
@@ -187,6 +240,8 @@ impl GpuBrushRenderer {
         let display = canvas_texture(&device, width, height, "display", canvas_usage);
         let coverage = coverage_texture(&device, width, height, "coverage");
         let coverage_backup = coverage_texture(&device, width, height, "coverage backup");
+        let before_dab = canvas_texture(&device, width, height, "before dab", canvas_usage);
+        let tail_layer = canvas_texture(&device, width, height, "tail layer", canvas_usage);
         let pattern = pattern_texture(&device, &queue, &PatternData::from_grayscale(1, 1, vec![255]));
         let image_tip = mask_texture(&device, &queue, "image tip", 1, 1, &[0]);
         let frame_buffer = uniform_buffer(&device, std::mem::size_of::<FrameUniform>() as u64, "frame");
@@ -207,6 +262,7 @@ impl GpuBrushRenderer {
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT),
                 buffer_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::BufferBindingType::Storage { read_only: true }),
                 texture_entry(5, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(6, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -217,12 +273,14 @@ impl GpuBrushRenderer {
                 texture_entry(2, wgpu::ShaderStages::FRAGMENT),
             ],
         });
-        let dab_pipeline = dab_pipeline(&device, &dab_layout);
+        let wash_pipeline = dab_pipeline(&device, &dab_layout, "fs_dab", COVERAGE_FORMAT, Some(blend_over()));
+        let buildup_pipeline = dab_pipeline(&device, &dab_layout, "fs_buildup", CANVAS_FORMAT, None);
         let layer_and_display = [Some(canvas_target()), Some(canvas_target())];
         let composite_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_composite", &layer_and_display);
         let display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_display", &[Some(canvas_target())]);
-        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, image_tip: &image_tip, original: &original, coverage: &coverage };
-        let (dab_bind, composite_bind) = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
+        let layer_display_pipeline = composite_pipeline_for(&device, &composite_layout, "fs_layer_display", &[Some(canvas_target())]);
+        let bindings = Bindings { frame: &frame_buffer, dabs: &dab_buffer, lut: &lut_buffer, erf: &erf_buffer, composite: &composite_buffer, pattern: &pattern, image_tip: &image_tip, original: &original, coverage: &coverage, before_dab: &before_dab, layer: &layer, tail_layer: &tail_layer };
+        let groups = make_bind_groups(&device, &dab_layout, &composite_layout, &bindings);
         let mut renderer = Self {
             device,
             queue,
@@ -233,6 +291,9 @@ impl GpuBrushRenderer {
             display,
             coverage,
             coverage_backup,
+            before_dab,
+            tail_layer,
+            buildup: false,
             pattern,
             image_tip,
             frame_buffer,
@@ -241,21 +302,27 @@ impl GpuBrushRenderer {
             erf_buffer,
             dab_buffer,
             dab_capacity,
-            dab_pipeline,
+            dab_pipeline: wash_pipeline,
             composite_pipeline,
             display_pipeline,
+            buildup_pipeline,
+            layer_display_pipeline,
             pending: Vec::new(),
+            inflight: Arc::new(AtomicU64::new(0)),
+            inflight_peak: 0,
             tail: Vec::new(),
             tail_changed: false,
             tail_shown: None,
             dab_layout,
             composite_layout,
-            dab_bind,
-            composite_bind,
-            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0 },
+            dab_bind: groups.dab,
+            composite_bind: groups.composite,
+            layer_display_bind: groups.layer_display,
+            tail_display_bind: groups.tail_display,
+            frame: FrameUniform { canvas_w: width, canvas_h: height, pattern_w: 1, pattern_h: 1, offset_x: 0, offset_y: 0, inv_scale: 1.0, cap: 1.0, texture_mode: 0, texture_soft: 0, color_r: 0, color_g: 0, color_b: 0, color_a: 0, erase: 0, pad: 0 },
         };
         // Paper is opaque white from the start, so a layer upload before any stroke composites over white, as the CPU does.
-        let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4] };
+        let paper = CompositeUniform { color: [0.0; 4], paper: [1.0; 4], erase: [0; 4] };
         renderer.queue.write_buffer(&renderer.composite_buffer, 0, bytemuck::bytes_of(&paper));
         renderer.reset();
         renderer
@@ -280,6 +347,7 @@ impl GpuBrushRenderer {
         if let Some(tip) = settings.image_tip {
             check_image_tip_size(tip, self.device.limits().max_texture_dimension_2d)?;
         }
+        self.buildup = settings.painting == PaintingMode::Buildup;
         self.tail.clear();
         self.tail_changed = false;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("begin stroke") });
@@ -287,8 +355,13 @@ impl GpuBrushRenderer {
         clear_texture(&mut encoder, &self.coverage, [0.0; 4]);
         self.queue.submit([encoder.finish()]);
         let color = settings.color.map(|channel| channel as f32 / 255.0);
-        let composite = CompositeUniform { color, paper: [1.0; 4] };
+        let composite = CompositeUniform { color, paper: [1.0; 4], erase: [settings.erase as u32, 0, 0, 0] };
         self.queue.write_buffer(&self.composite_buffer, 0, bytemuck::bytes_of(&composite));
+        self.frame.color_r = settings.color[0] as u32;
+        self.frame.color_g = settings.color[1] as u32;
+        self.frame.color_b = settings.color[2] as u32;
+        self.frame.color_a = settings.color[3] as u32;
+        self.frame.erase = settings.erase as u32;
         self.frame.cap = settings.opacity.clamp(0.0, 1.0);
         self.frame.pattern_w = 1;
         self.frame.pattern_h = 1;
@@ -369,10 +442,15 @@ impl GpuBrushRenderer {
         &self.display
     }
 
-    /// Recomposites the whole canvas with the current coverage. Used after a stroke starts or the layer is replaced.
+    /// Recomposites the whole display. Used after a stroke starts or the layer is replaced.
     fn composite_full(&mut self) {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("composite full") });
-        self.composite_pass(&mut encoder, DirtyRect { x: 0, y: 0, w: self.width, h: self.height });
+        let full = DirtyRect { x: 0, y: 0, w: self.width, h: self.height };
+        if self.buildup {
+            self.display_pass(&mut encoder, full, DisplaySource::Layer);
+        } else {
+            self.composite_pass(&mut encoder, full);
+        }
         self.queue.submit([encoder.finish()]);
         // The whole display was rebuilt from the real coverage, so any tail on it is gone.
         self.tail.clear();
@@ -402,8 +480,21 @@ impl GpuBrushRenderer {
     /// rect), or `None` when nothing changed. Painting a frame's events together gives the same pixels as painting them
     /// one by one, because the composite reads only the final coverage.
     pub fn flush_frame(&mut self) -> Option<DirtyRect> {
-        let dabs = std::mem::take(&mut self.pending);
+        // Fires the callbacks of work the GPU has finished. Never waits.
+        if self.buildup {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
+        // Buildup: the tail is copied again on every flush, so its copies count against the cap too. Over the cap it waits
+        // for a later frame (it is a preview), and the real dabs get what is left.
+        let tail_bytes: u64 = self.tail.iter().map(dab_copy_bytes).sum();
+        let draw_tail = !self.buildup || self.buildup_inflight_bytes() + tail_bytes <= BUILDUP_INFLIGHT_CAP;
+        let reserved = if self.buildup && draw_tail { tail_bytes } else { 0 };
+        let dabs = if self.buildup { self.take_buildup_chunk(reserved) } else { std::mem::take(&mut self.pending) };
         let tail_changed = std::mem::take(&mut self.tail_changed);
+        if !draw_tail {
+            // Skipped for now: keep it pending, so the next frame under the cap draws it.
+            self.tail_changed = true;
+        }
         let real_dirty = self.dirty_rect(&dabs);
         // Nothing new: the shown tail stays as it is, so an idle flush does no GPU work.
         if real_dirty.is_none() && !tail_changed {
@@ -411,40 +502,105 @@ impl GpuBrushRenderer {
         }
         // New real dabs recomposite their rect, which can wipe the tail there, so the tail is drawn again after them.
         let stale_tail = self.tail_shown.take();
-        let tail_dirty = self.dirty_rect(&self.tail);
+        let tail_dirty = if draw_tail { self.dirty_rect(&self.tail) } else { None };
         if real_dirty.is_none() && tail_dirty.is_none() && stale_tail.is_none() {
             return None;
         }
         // Real dabs first, then the tail's dabs, in one buffer: the tail is drawn by an instance range after them.
-        let real_count = dabs.len() as u32;
+        let real_count = dabs.len();
         let mut all = dabs;
         all.extend_from_slice(&self.tail);
         self.ensure_dab_capacity(all.len());
         self.queue.write_buffer(&self.dab_buffer, 0, bytemuck::cast_slice(&all));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush frame") });
         if let Some(dirty) = real_dirty {
-            self.dab_pass(&mut encoder, 0..real_count);
-            self.composite_pass(&mut encoder, dirty);
+            if self.buildup {
+                self.buildup_dabs(&mut encoder, &all, 0..real_count, &self.layer);
+                self.display_pass(&mut encoder, dirty, DisplaySource::Layer);
+            } else {
+                self.dab_pass(&mut encoder, 0..real_count as u32);
+                self.composite_pass(&mut encoder, dirty);
+            }
         }
-        // The last tail is still on the display. Its rect is recomposited from the real coverage, which removes it.
+        // The last tail is still on the display. Its rect is recomposited from the real pixels, which removes it.
         if let Some(rect) = stale_tail {
-            self.display_pass(&mut encoder, rect);
+            self.display_pass(&mut encoder, rect, self.real_source());
         }
         if let Some(rect) = tail_dirty {
-            self.tail_pass(&mut encoder, rect, real_count..all.len() as u32);
+            if self.buildup {
+                self.buildup_tail_pass(&mut encoder, &all, real_count..all.len(), rect);
+            } else {
+                self.tail_pass(&mut encoder, rect, real_count as u32..all.len() as u32);
+            }
             self.tail_shown = Some(rect);
         }
+        let copied: u64 = if self.buildup { all[..real_count].iter().map(dab_copy_bytes).sum::<u64>() + if tail_dirty.is_some() { self.tail.iter().map(dab_copy_bytes).sum::<u64>() } else { 0 } } else { 0 };
         self.queue.submit([encoder.finish()]);
+        if copied > 0 {
+            self.track_inflight(copied);
+        }
         [real_dirty, stale_tail, tail_dirty].into_iter().flatten().reduce(union_rects)
+    }
+
+    /// Buildup: takes the leading dabs of `pending` whose box copies fit this frame's budget. The budget is the room left
+    /// under `BUILDUP_INFLIGHT_CAP` (at most one chunk). With nothing in flight the first dab always goes, so one large
+    /// dab cannot stall the stroke.
+    fn take_buildup_chunk(&mut self, reserved: u64) -> Vec<GpuDab> {
+        let inflight = self.inflight.load(Ordering::Acquire);
+        let budget = BUILDUP_INFLIGHT_CAP.saturating_sub(inflight + reserved).min(BUILDUP_CHUNK_BYTES);
+        let mut taken = 0u64;
+        let mut count = 0;
+        for dab in &self.pending {
+            let bytes = dab_copy_bytes(dab);
+            if taken + bytes > budget && !(count == 0 && inflight == 0) {
+                break;
+            }
+            taken += bytes;
+            count += 1;
+        }
+        self.pending.drain(..count).collect()
+    }
+
+    /// Counts `bytes` as in flight until the GPU has finished the submission just made.
+    fn track_inflight(&mut self, bytes: u64) {
+        let now = self.inflight.fetch_add(bytes, Ordering::AcqRel) + bytes;
+        self.inflight_peak = self.inflight_peak.max(now);
+        let counter = Arc::clone(&self.inflight);
+        self.queue.on_submitted_work_done(move || {
+            counter.fetch_sub(bytes, Ordering::AcqRel);
+        });
+    }
+
+    /// Copied bytes currently in flight on the GPU (buildup). Zero when nothing is in flight.
+    pub fn buildup_inflight_bytes(&self) -> u64 {
+        self.inflight.load(Ordering::Acquire)
+    }
+
+    /// The largest value `buildup_inflight_bytes` has reached since the renderer was created.
+    pub fn buildup_inflight_peak_bytes(&self) -> u64 {
+        self.inflight_peak
+    }
+
+    /// Paints every queued dab, waiting for the GPU only when the in-flight cap holds dabs back, and returns the union
+    /// of what changed. Stroke end and settle use it, so every dab of a stroke is on the layer before its readback.
+    pub fn drain(&mut self) -> Option<DirtyRect> {
+        let mut dirty = None;
+        loop {
+            let flushed = self.flush_frame();
+            dirty = [dirty, flushed].into_iter().flatten().reduce(union_rects);
+            if self.pending.is_empty() {
+                return dirty;
+            }
+            // Over the cap: let the in-flight work finish so the next chunk has room.
+            self.wait();
+        }
     }
 
     /// Queues one event's dabs and flushes them now, waiting for the GPU. Used by tests and benches that need the
     /// pixels right away. The app path uses `queue_dabs` and `flush_frame` instead.
     pub fn paint_dabs(&mut self, dabs: &[GpuDab]) -> Option<DirtyRect> {
         self.queue_dabs(dabs);
-        let dirty = self.flush_frame();
-        self.wait();
-        dirty
+        self.drain()
     }
 
     /// Starts copying the whole layer (straight RGBA8, the CPU layer's bytes) into a mappable buffer. Returns at once.
@@ -491,6 +647,11 @@ impl GpuBrushRenderer {
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
     }
 
+    /// Blocks until the GPU has finished every submitted frame. Timing benches use it; the app never waits.
+    pub fn wait_for_gpu(&self) {
+        self.wait();
+    }
+
     /// Union of the dab boxes, clipped to the canvas. `None` when nothing lands on the canvas.
     fn dirty_rect(&self, dabs: &[GpuDab]) -> Option<DirtyRect> {
         let mut bounds: Option<(i64, i64, i64, i64)> = None;
@@ -521,8 +682,56 @@ impl GpuBrushRenderer {
     }
 
     fn rebuild_bind_groups(&mut self) {
-        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, erf: &self.erf_buffer, composite: &self.composite_buffer, pattern: &self.pattern, image_tip: &self.image_tip, original: &self.original, coverage: &self.coverage };
-        (self.dab_bind, self.composite_bind) = make_bind_groups(&self.device, &self.dab_layout, &self.composite_layout, &bindings);
+        let bindings = Bindings { frame: &self.frame_buffer, dabs: &self.dab_buffer, lut: &self.lut_buffer, erf: &self.erf_buffer, composite: &self.composite_buffer, pattern: &self.pattern, image_tip: &self.image_tip, original: &self.original, coverage: &self.coverage, before_dab: &self.before_dab, layer: &self.layer, tail_layer: &self.tail_layer };
+        let groups = make_bind_groups(&self.device, &self.dab_layout, &self.composite_layout, &bindings);
+        self.dab_bind = groups.dab;
+        self.composite_bind = groups.composite;
+        self.layer_display_bind = groups.layer_display;
+        self.tail_display_bind = groups.tail_display;
+    }
+
+    /// Which texture the display is rebuilt from for the real (non-tail) dabs of the current stroke.
+    fn real_source(&self) -> DisplaySource {
+        if self.buildup { DisplaySource::Layer } else { DisplaySource::Coverage }
+    }
+
+    /// Buildup: paints `dabs[range]` into `target`, one dab at a time and in order. Each dab's box is copied from `target`
+    /// into `before_dab` first, so the dab is composited over what the earlier dabs left there, with the CPU's rounding.
+    /// Dabs that land nowhere on the canvas are skipped.
+    fn buildup_dabs(&self, encoder: &mut wgpu::CommandEncoder, dabs: &[GpuDab], range: Range<usize>, target: &wgpu::Texture) {
+        for index in range {
+            let Some(rect) = self.dirty_rect(&dabs[index..index + 1]) else {
+                continue;
+            };
+            copy_rect(encoder, target, &self.before_dab, rect);
+            self.buildup_dab_pass(encoder, target, index as u32);
+        }
+    }
+
+    /// One buildup dab: instance `instance` of the dab buffer, written into `target` with no blending (the shader has
+    /// already composited it over `before_dab`).
+    fn buildup_dab_pass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, instance: u32) {
+        let view = target.create_view(&Default::default());
+        let attachment = Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("buildup dab pass"),
+            color_attachments: &[attachment],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.buildup_pipeline);
+        pass.set_bind_group(0, &self.dab_bind, &[]);
+        pass.draw(0..6, instance..instance + 1);
+    }
+
+    /// Buildup tail: the layer's `rect` is copied to `tail_layer`, the tail's dabs are painted on that copy, and the display
+    /// shows it. The layer is never written, as for the wash tail.
+    fn buildup_tail_pass(&self, encoder: &mut wgpu::CommandEncoder, dabs: &[GpuDab], range: Range<usize>, rect: DirtyRect) {
+        copy_rect(encoder, &self.layer, &self.tail_layer, rect);
+        self.buildup_dabs(encoder, dabs, range, &self.tail_layer);
+        self.display_pass(encoder, rect, DisplaySource::Tail);
     }
 
     fn dab_pass(&self, encoder: &mut wgpu::CommandEncoder, instances: Range<u32>) {
@@ -551,12 +760,17 @@ impl GpuBrushRenderer {
     fn tail_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect, instances: Range<u32>) {
         copy_rect(encoder, &self.coverage, &self.coverage_backup, rect);
         self.dab_pass(encoder, instances);
-        self.display_pass(encoder, rect);
+        self.display_pass(encoder, rect, DisplaySource::Coverage);
         copy_rect(encoder, &self.coverage_backup, &self.coverage, rect);
     }
 
-    /// Recomposites `rect` of the display from the current coverage. The layer is not written.
-    fn display_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect) {
+    /// Recomposites `rect` of the display from `source`. The layer is not written.
+    fn display_pass(&self, encoder: &mut wgpu::CommandEncoder, rect: DirtyRect, source: DisplaySource) {
+        let (pipeline, bind) = match source {
+            DisplaySource::Coverage => (&self.display_pipeline, &self.composite_bind),
+            DisplaySource::Layer => (&self.layer_display_pipeline, &self.layer_display_bind),
+            DisplaySource::Tail => (&self.layer_display_pipeline, &self.tail_display_bind),
+        };
         let display_view = self.display.create_view(&Default::default());
         let attachments = [Some(wgpu::RenderPassColorAttachment { view: &display_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })];
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -568,8 +782,8 @@ impl GpuBrushRenderer {
             multiview_mask: None,
         });
         pass.set_scissor_rect(rect.x, rect.y, rect.w, rect.h);
-        pass.set_pipeline(&self.display_pipeline);
-        pass.set_bind_group(0, &self.composite_bind, &[]);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -606,9 +820,20 @@ struct Bindings<'a> {
     image_tip: &'a wgpu::Texture,
     original: &'a wgpu::Texture,
     coverage: &'a wgpu::Texture,
+    before_dab: &'a wgpu::Texture,
+    layer: &'a wgpu::Texture,
+    tail_layer: &'a wgpu::Texture,
 }
 
-/// Builds the dab and composite bind groups. Returns `(dab, composite)`.
+/// The four bind groups the passes use: dab, wash composite, and the two buildup displays.
+struct BindGroups {
+    dab: wgpu::BindGroup,
+    composite: wgpu::BindGroup,
+    layer_display: wgpu::BindGroup,
+    tail_display: wgpu::BindGroup,
+}
+
+/// Builds the bind groups from the current resources.
 /// A texture copy in flight. `try_take` polls the device without blocking and returns the unpadded RGBA8 rows once
 /// the copy is mapped. `Some(Err)` means the map failed (for example a lost device) and the caller must fall back.
 pub struct PendingReadback {
@@ -646,9 +871,10 @@ impl PendingReadback {
     }
 }
 
-fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, composite_layout: &wgpu::BindGroupLayout, bindings: &Bindings) -> (wgpu::BindGroup, wgpu::BindGroup) {
+fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, composite_layout: &wgpu::BindGroupLayout, bindings: &Bindings) -> BindGroups {
     let pattern_view = bindings.pattern.create_view(&Default::default());
     let tip_view = bindings.image_tip.create_view(&Default::default());
+    let before_view = bindings.before_dab.create_view(&Default::default());
     let dab = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("dab bind"),
         layout: dab_layout,
@@ -659,20 +885,30 @@ fn make_bind_groups(device: &wgpu::Device, dab_layout: &wgpu::BindGroupLayout, c
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&pattern_view) },
             wgpu::BindGroupEntry { binding: 4, resource: bindings.erf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tip_view) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&before_view) },
         ],
     });
     let original_view = bindings.original.create_view(&Default::default());
     let coverage_view = bindings.coverage.create_view(&Default::default());
-    let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("composite bind"),
-        layout: composite_layout,
+    let composite = display_bind(device, composite_layout, bindings.composite, &original_view, &coverage_view, "composite bind");
+    let layer_view = bindings.layer.create_view(&Default::default());
+    let tail_view = bindings.tail_layer.create_view(&Default::default());
+    let layer_display = display_bind(device, composite_layout, bindings.composite, &layer_view, &coverage_view, "layer display bind");
+    let tail_display = display_bind(device, composite_layout, bindings.composite, &tail_view, &coverage_view, "tail display bind");
+    BindGroups { dab, composite, layer_display, tail_display }
+}
+
+/// A composite-layout bind group: the composite uniform, the texture at binding 1 and the coverage texture at binding 2.
+fn display_bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, composite: &wgpu::Buffer, source: &wgpu::TextureView, coverage: &wgpu::TextureView, label: &str) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: bindings.composite.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&original_view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&coverage_view) },
+            wgpu::BindGroupEntry { binding: 0, resource: composite.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(source) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(coverage) },
         ],
-    });
-    (dab, composite)
+    })
 }
 
 fn clear_texture(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, color: [f64; 4]) {
@@ -725,11 +961,13 @@ fn mask_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, width: 
     texture
 }
 
-fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+/// Dab pipeline for one fragment entry of `dab.wgsl`: `fs_dab` writes coverage (wash, with `blend`), `fs_buildup` writes
+/// the canvas format with no blending.
+fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dab"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dab.wgsl").into()) });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("dab"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("dab"),
+        label: Some(entry),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_dab"), compilation_options: Default::default(), buffers: &[] },
         primitive: wgpu::PrimitiveState::default(),
@@ -737,9 +975,9 @@ fn dab_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_dab"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState { format: COVERAGE_FORMAT, blend: Some(blend_over()), write_mask: wgpu::ColorWrites::ALL })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
         cache: None,

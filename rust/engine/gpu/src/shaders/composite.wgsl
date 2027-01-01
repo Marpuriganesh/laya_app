@@ -2,12 +2,16 @@
 //  layer:   wash_pixel(original, color, coverage), the layer after this stroke (composite_pixel, Normal).
 //  display: that layer over opaque paper, using the integer path of composite_pixel_stack.
 //  fs_display: the display output alone, so a transient layer can be shown without changing the layer.
+//  fs_layer_display: buildup, the layer is already final, so only the display is written.
 
 struct Composite {
     color: vec4<f32>,
     paper: vec4<f32>,
+    // x = 1 when the stroke erases (wash erase, destination-out), else 0.
+    erase: vec4<u32>,
 };
 
+// Binding 1 is the wash's pre-stroke layer, or the layer itself for `fs_layer_display` (buildup, which has no coverage).
 @group(0) @binding(0) var<uniform> composite: Composite;
 @group(0) @binding(1) var original: texture_2d<f32>;
 @group(0) @binding(2) var coverage: texture_2d<f32>;
@@ -25,8 +29,23 @@ fn vs_full(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
+// composite_pixel, erase (destination-out): the pixel keeps (1 - src_a) of its colour and alpha, rounded to bytes.
+fn erase_over(dst: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
+    let src_a = color.a * clamp(coverage, 0.0, 1.0);
+    if src_a <= 0.0001 {
+        return dst;
+    }
+    let factor = max(1.0 - src_a, 0.0);
+    let rgb = floor(dst.rgb * 255.0 * factor + 0.5) / 255.0;
+    let out_a = floor(dst.a * factor * 255.0 + 0.5) / 255.0;
+    return vec4<f32>(rgb, out_a);
+}
+
 // composite_pixel, Normal mode, source colour `color` at opacity `coverage`. Values are 0..1 (u8 / 255).
 fn wash_over(dst: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
+    if composite.erase.x != 0u {
+        return erase_over(dst, color, coverage);
+    }
     let src_a = color.a * clamp(coverage, 0.0, 1.0);
     if src_a <= 0.0001 {
         return dst;
@@ -78,4 +97,11 @@ fn fs_composite(@builtin(position) position: vec4<f32>) -> FsOut {
 @fragment
 fn fs_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return paper_over(layer_at(position), composite.paper);
+}
+
+// Buildup display: binding 1 is the finished layer (or the tail's copy of it), already final, so it is only put over paper.
+@fragment
+fn fs_layer_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(position.xy));
+    return paper_over(textureLoad(original, pixel, 0), composite.paper);
 }
