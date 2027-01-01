@@ -52,8 +52,9 @@ export const PillSlider: FC<PillSliderProps> = ({
         />
         <div
           aria-hidden="true"
-          className="absolute top-[9px] h-[18px] w-[3px] -translate-x-1/2 rounded-full bg-zinc-900 dark:bg-[#F2F2F3]"
-          style={{ left: fillPercent }}
+          className="absolute top-[9px] h-[18px] w-[3px] rounded-full bg-zinc-900 dark:bg-[#F2F2F3]"
+          // Sits 6px inside the fill end; clamped so it never leaves the pill at 0% or 100%.
+          style={{ left: `max(0px, calc(${fillPercent} - 6px))` }}
         />
         <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-medium text-zinc-700 dark:text-[#F2F2F3]">
           {label}

@@ -1,5 +1,4 @@
 import type { FC } from "react";
-import { Layers } from "lucide-react";
 import { FloatingWindowPanel } from "@/ui/components/FloatingWindowPanel";
 import { LayersPanelContent } from "@/ui/components/LayersPanelContent";
 import { AddLayerMenu } from "@/ui/components/layers/AddLayerMenu";
@@ -16,7 +15,7 @@ export const LayersPopover: FC<LayersPopoverProps> = ({
   return (
     <FloatingWindowPanel
       title="Layers"
-      icon={<Layers className="w-4 h-4 text-zinc-300" />}
+      plainHeader
       isOpen={isOpen}
       onClose={onClose}
       width={300}

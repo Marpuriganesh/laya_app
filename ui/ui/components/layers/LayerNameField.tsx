@@ -45,7 +45,7 @@ export const LayerNameField: FC<LayerNameFieldProps> = ({ name, muted = false, e
         onKeyDown={handleKeyDown}
         onBlur={() => finish(true)}
         onClick={(e) => e.stopPropagation()}
-        className="min-w-0 w-full rounded bg-white px-1 text-[13px] font-medium text-zinc-900 outline-none ring-1 ring-blue-500 dark:bg-[#1C1C1E] dark:text-[#F2F2F3]"
+        className="min-w-0 w-full rounded bg-white px-1 text-[13px] font-normal text-zinc-900 outline-none ring-1 ring-blue-500 dark:bg-[#1C1C1E] dark:text-[#F2F2F3]"
       />
     );
   }
@@ -54,7 +54,7 @@ export const LayerNameField: FC<LayerNameFieldProps> = ({ name, muted = false, e
     <span
       onDoubleClick={editable ? startEditing : undefined}
       title={editable ? "Double-click to rename" : undefined}
-      className={`min-w-0 truncate text-[13px] font-medium ${
+      className={`min-w-0 truncate text-[13px] font-normal ${
         muted ? "text-zinc-500 dark:text-[#8E8E93]" : "text-zinc-900 dark:text-[#F2F2F3]"
       }`}
     >
