@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use sketch_core::brush::rect::Rect;
+use sketch_core::brush::PaintingMode;
 use sketch_core::brush::tip::BrushTipType;
 use sketch_core::{BrushConfig, ColorBlendMode, CompositeStack, EditTarget, LayerKind, StrokeEvent};
 use sketch_gpu::{
@@ -111,6 +112,14 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
         return Some("layer is hidden or locked".into());
     }
     check_supported(&session.engine.config).err()
+}
+
+/// Buildup always runs on CPU. Measured headless (`buildup_bench`, release, full-canvas fast strokes): the GPU spends
+/// about 0.16 ms per dab on its per-dab copy and pass, and buildup dabs overlap their neighbours, so they cannot share
+/// a pass. CPU was faster at every point measured: diameter 3 to 500 px, spacing 0.15 to 1.0 (GPU/CPU 1.9x to 210x).
+/// The GPU buildup path stays in the renderer for its parity tests and benches.
+pub fn buildup_refusal(config: &BrushConfig) -> Option<String> {
+    (config.painting_mode == PaintingMode::Buildup).then(|| "buildup is faster on CPU (GPU per-dab cost)".into())
 }
 
 /// Why a `width` x `height` canvas cannot be GPU textures on a device whose texture limit is `max_dimension`, or `None`.
@@ -623,6 +632,9 @@ mod glue {
         }
         if paint.is_some_and(|paint| paint.disabled) {
             return Some("GPU path disabled after a failure".into());
+        }
+        if let Some(reason) = buildup_refusal(&session.engine.config) {
+            return Some(reason);
         }
         refusal(session)
     }
@@ -1216,6 +1228,45 @@ mod tests {
         settle(&mut gpu, &mut paint).expect("settle");
         let diff = max_diff(gpu.stack.get_display_pixels(), cpu.stack.get_display_pixels());
         assert!(diff <= MAX_DIFF, "display after clear differs by {diff}/255");
+    }
+
+    #[test]
+    fn buildup_is_refused_on_the_gpu_and_wash_and_erase_wash_are_not() {
+        let buildup = |config| in_mode(config, PaintingMode::Buildup, false);
+        assert!(buildup_refusal(&buildup(sk2_06(100.0))).is_some_and(|reason| reason.contains("CPU")));
+        assert!(buildup_refusal(&in_mode(sk2_06(3.0), PaintingMode::Buildup, true)).is_some(), "erase buildup too");
+        assert_eq!(buildup_refusal(&in_mode(sk2_06(100.0), PaintingMode::Wash, false)), None);
+        assert_eq!(buildup_refusal(&in_mode(sk2_06(100.0), PaintingMode::Wash, true)), None);
+    }
+
+    /// A GPU wash stroke, a buildup stroke on CPU (what `begin_stroke` does for buildup), then a GPU wash stroke: the
+    /// GPU must see the CPU buildup's pixels, and a CPU buildup after GPU strokes starts from the settled layer.
+    #[test]
+    fn cpu_buildup_between_gpu_wash_strokes_matches_the_all_cpu_sequence() {
+        let Some((mut paint, mut presenter)) = gpu_paint() else { return };
+        let (first, middle, last) = (stroke(-120.0), stroke(0.0), stroke(110.0));
+        let wash = |config| in_mode(config, PaintingMode::Wash, false);
+        let buildup = |config| in_mode(config, PaintingMode::Buildup, false);
+        let mut cpu = session_with(wash(sk2_06(100.0)));
+        cpu_stroke(&mut cpu, &first);
+        cpu.engine.config = buildup(sk2_06(100.0));
+        cpu_stroke(&mut cpu, &middle);
+        cpu.engine.config = wash(sk2_06(100.0));
+        cpu_stroke(&mut cpu, &last);
+        let mut gpu = session_with(wash(sk2_06(100.0)));
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        settle(&mut gpu, &mut paint).expect("settle before the CPU stroke");
+        gpu.engine.config = buildup(sk2_06(100.0));
+        cpu_stroke(&mut gpu, &middle);
+        gpu.engine.config = wash(sk2_06(100.0));
+        gpu_stroke_run(&mut gpu, &mut paint, &last);
+        frame(&mut gpu, &mut paint, &mut presenter).expect("frame");
+        let (layer, display) = settled_layer_and_display(&mut gpu, &mut paint);
+        let layer_diff = max_diff(&layer, &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "layer after a CPU buildup differs by {layer_diff}/255");
+        let diff = max_diff(&display, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display after a CPU buildup differs by {diff}/255");
+        assert!(active_dirty_rects(&mut gpu).is_empty(), "every dirty tile was synced or landed by the readback");
     }
 
     #[test]
