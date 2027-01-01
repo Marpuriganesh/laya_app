@@ -53,7 +53,7 @@ State (as of this commit):
   kept as views. Renderer display stays the fast path for one visible white Normal layer at full opacity.
 - Tests: mid-stroke with tail and final layer pixels vs CPU (max 4/255), blend modes, masks and clip, restyle and mask
   edits between strokes.
-- Parked: a clipped layer below the active one (the clip base does not carry across the one-layer-at-a-time fold).
+- Clipped layers below the active one: done. Below layers fold in runs (a base layer and the clipped layers above it, one call per run), so the clip base stays inside the run. Test vs CPU mid-stroke and at end.
 - Not done: above layers are one texture each (spec allows one texture for Normal, unclipped layers); empty-layer skip;
   bind groups still created per pass; alpha lock (out of scope).
 

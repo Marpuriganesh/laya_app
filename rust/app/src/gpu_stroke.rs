@@ -110,12 +110,6 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
     if layer.alpha_locked {
         return Some("alpha lock".into());
     }
-    // A clipped layer takes its clip base from the layers under it. The below layers are folded one at a time, which does
-    // not carry that base across the fold, so a clipped layer below the active one is refused for now.
-    let active_index = stack.layers.iter().position(|other| other.id == layer.id).unwrap_or(0);
-    if stack.layers.iter().take(active_index).any(|other| other.visible && other.is_clipped) {
-        return Some("a clipped layer below the active layer".into());
-    }
     check_supported(&session.engine.config).err()
 }
 
@@ -388,6 +382,43 @@ fn layer_mask_view(device: &wgpu::Device, queue: &wgpu::Queue, layer: &sketch_co
     Ok(Some(texture.create_view(&Default::default())))
 }
 
+/// Composites one run of below layers over `running` into `next`. `prepend` puts `running` in as the run's base, which
+/// is right for every run after the first. The first run starts from the paper, so a clipped bottom layer has no base,
+/// as on CPU. Invisible layers stay in the list: a hidden base layer still resets the clip base.
+fn fold_run(paint: &GpuPaint, stack: &CompositeStack, running: &wgpu::Texture, next: &wgpu::Texture, run: &[sketch_core::Layer], prepend: bool) -> Result<(), String> {
+    let (width, height) = (stack.width, stack.height);
+    let device = paint.renderer.device();
+    let queue = paint.renderer.queue();
+    let full = TileRect { x: 0, y: 0, width, height };
+    let mut uploads = Vec::with_capacity(run.len());
+    let mut masks = Vec::with_capacity(run.len());
+    for layer in run {
+        uploads.push(layer_upload_view(device, queue, layer, width, height)?);
+        masks.push(layer_mask_view(device, queue, layer, width, height)?);
+    }
+    let running_view = running.create_view(&Default::default());
+    let mut inputs = Vec::with_capacity(run.len() + 1);
+    if prepend {
+        inputs.push(StackLayer { pixels: &running_view, opacity: 1.0, blend_mode: ColorBlendMode::Normal, visible: true, clipped: false, mask: None });
+    }
+    for ((layer, upload), mask) in run.iter().zip(&uploads).zip(&masks) {
+        // An invisible layer is never read, so it points at `running` and costs no upload.
+        let pixels = upload.as_ref().unwrap_or(&running_view);
+        inputs.push(stack_layer_for(layer, pixels, mask.as_ref()));
+    }
+    paint.compositor.composite_rect(next, full, stack.background_color, stack.background_visible, &inputs).map_err(|error| error.to_string())
+}
+
+/// The layer's pixels as a texture view, or `None` when the layer is hidden.
+fn layer_upload_view(device: &wgpu::Device, queue: &wgpu::Queue, layer: &sketch_core::Layer, width: u32, height: u32) -> Result<Option<wgpu::TextureView>, String> {
+    if !layer.visible {
+        return Ok(None);
+    }
+    let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
+    let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
+    Ok(Some(upload.create_view(&Default::default())))
+}
+
 /// Builds the layers around the active one from the CPU layers. Each visible layer below is uploaded on its own into one
 /// scratch texture and folded into a running composite, so memory does not grow with the layer count. Layers above keep
 /// one view each. The active layer is not read here: the renderer holds its pixels.
@@ -403,18 +434,17 @@ fn build_stack_cache(session: &BrushSession, paint: &GpuPaint) -> Result<StackCa
     let mut running = stack_texture(device, width, height, "stack below a");
     let mut next = stack_texture(device, width, height, "stack below b");
     compositor.composite_rect(&running, full, paper, paper_visible, &[]).map_err(|error| error.to_string())?;
-    for layer in &stack.layers[..active] {
-        if !layer.visible {
-            continue;
+    let mut start = 0;
+    while start < active {
+        // A run is one base layer and the clipped layers above it: their clip base is the run's base, so one call
+        // composites the whole run and the base is never lost across the fold.
+        let mut end = start + 1;
+        while end < active && stack.layers[end].is_clipped {
+            end += 1;
         }
-        let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
-        let upload = stack_texture_from_rgba(device, queue, width, height, &pixels)?;
-        let running_view = running.create_view(&Default::default());
-        let upload_view = upload.create_view(&Default::default());
-        let mask = layer_mask_view(device, queue, layer, width, height)?;
-        let base = StackLayer { pixels: &running_view, opacity: 1.0, blend_mode: ColorBlendMode::Normal, visible: true, clipped: false, mask: None };
-        compositor.composite_rect(&next, full, paper, paper_visible, &[base, stack_layer_for(layer, &upload_view, mask.as_ref())]).map_err(|error| error.to_string())?;
+        fold_run(paint, stack, &running, &next, &stack.layers[start..end], start > 0)?;
         std::mem::swap(&mut running, &mut next);
+        start = end;
     }
     let below = running.create_view(&Default::default());
     let mut above = Vec::with_capacity(stack.layers.len());
@@ -1263,7 +1293,7 @@ mod tests {
         let (first, second) = (session.stack.layers[0].id.clone(), session.stack.layers[1].id.clone());
         session.stack.set_active_layer(&second);
         session.stack.layers[0].is_clipped = true;
-        assert!(refusal(&session).unwrap().contains("clipped layer below"), "a clipped layer under the active one is refused for now");
+        assert_eq!(refusal(&session), None, "a clipped layer under the active one is composited on GPU");
         session.stack.layers[0].is_clipped = false;
         session.stack.set_active_layer(&first);
         session.stack.layers.pop();
@@ -1423,6 +1453,48 @@ mod tests {
         settle(&mut gpu, &mut paint).expect("settle");
         let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
         assert!(layer_diff <= MAX_DIFF, "the masked active layer differs from a pure CPU stroke by {layer_diff}/255");
+    }
+
+    /// Adds `clip` (clipped, full canvas, translucent green) between `bottom` and the active `middle`. The clip base is the
+    /// bottom layer's left half, so the clipped layer shows there only.
+    fn clipped_below_active(session: &mut BrushSession) {
+        session.stack.add_layer("clip".into(), "Clip".into()).expect("add layer");
+        let bottom = session.stack.layers[0].id.clone();
+        let order: Vec<String> = [bottom.as_str(), "clip", "middle", "top"].iter().map(|id| id.to_string()).collect();
+        session.stack.reorder_layers(&order).expect("reorder");
+        assert!(session.stack.set_layer_clipped("clip", true));
+        session.stack.set_active_layer("middle");
+        fill_layer(session, "clip", [0, 0, SIDE, SIDE], [20, 200, 90, 200]);
+    }
+
+    #[test]
+    fn clipped_layer_below_the_active_one_matches_cpu_display_and_layer() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = slow_stroke(SIDE);
+        let config = with_moving_average(preset(SK2_06, 100.0));
+        let mut cpu = layered_session(config.clone());
+        let mut gpu = layered_session(config);
+        clipped_below_active(&mut cpu);
+        clipped_below_active(&mut gpu);
+        cpu_begin(&mut cpu, events[0]);
+        for event in &events[1..60] {
+            let _ = cpu.engine.paint_to_stack(*event, &mut cpu.stack);
+        }
+        begin(&mut gpu, &mut paint, events[0], SEED).expect("begin");
+        for event in &events[1..60] {
+            super::paint(&mut gpu, &mut paint, *event).expect("paint");
+        }
+        let mid = max_diff(&composed_display(&mut gpu, &mut paint), &expected_display_with_tail(&cpu, SIDE));
+        assert!(mid <= MAX_DIFF, "mid-stroke display with a clipped layer below differs by {mid}/255");
+        end(&mut gpu, &mut paint).expect("end");
+        let _ = cpu.engine.finish_stroke_on_stack(&mut cpu.stack);
+        cpu.engine.end_stroke();
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display with a clipped layer below the active one differs by {diff}/255");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "the active layer differs by {layer_diff}/255");
     }
 
     #[test]
