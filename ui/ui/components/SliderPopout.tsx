@@ -1,5 +1,6 @@
 import type { FC, ReactNode } from "react";
 import { Minus, Plus } from "lucide-react";
+import { preventMouseFocus } from "./keepPointerFocus";
 
 export interface SliderPopoutProps {
   /** Used for the native UI id: data-native-ui="sidebar-popout-<id>". */
@@ -14,13 +15,11 @@ export interface SliderPopoutProps {
   onIncrement: () => void;
   /** Called on any press inside the popout, so the idle close timer restarts. */
   onActivity: () => void;
-  /** Optional content under the value row (size presets). */
-  footer?: ReactNode;
 }
 
 /**
  * Floating panel beside the rail, in the rail's panel style: title, preview strip,
- * then a single "- value +" row, with an optional footer. Stops pointer propagation so
+ * then a single "- value +" row. Stops pointer propagation so
  * presses here never reach the rail or the canvas.
  */
 export const SliderPopout: FC<SliderPopoutProps> = ({
@@ -33,7 +32,6 @@ export const SliderPopout: FC<SliderPopoutProps> = ({
   onDecrement,
   onIncrement,
   onActivity,
-  footer,
 }) => (
   <div
     role="dialog"
@@ -57,6 +55,7 @@ export const SliderPopout: FC<SliderPopoutProps> = ({
         aria-label={decrementLabel}
         title={decrementLabel}
         onClick={onDecrement}
+        onMouseDown={preventMouseFocus}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-zinc-300 bg-zinc-100 hover:bg-zinc-200 active:scale-95 dark:border-white/5 dark:bg-zinc-800 dark:hover:bg-zinc-700"
       >
         <Minus className="h-4 w-4" aria-hidden="true" />
@@ -67,12 +66,12 @@ export const SliderPopout: FC<SliderPopoutProps> = ({
         aria-label={incrementLabel}
         title={incrementLabel}
         onClick={onIncrement}
+        onMouseDown={preventMouseFocus}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-zinc-300 bg-zinc-100 hover:bg-zinc-200 active:scale-95 dark:border-white/5 dark:bg-zinc-800 dark:hover:bg-zinc-700"
       >
         <Plus className="h-4 w-4" aria-hidden="true" />
       </button>
     </div>
 
-    {footer}
   </div>
 );

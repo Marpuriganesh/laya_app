@@ -4,6 +4,7 @@ import {
   nextRatioFromDrag,
   ratioFromPointerY,
 } from "@/ui/components/railSliderMath";
+import { preventMouseFocus } from "./keepPointerFocus";
 
 /** Track is w-4 (16px), so its half width is 8px. */
 const TRACK_HALF_WIDTH_PX = 8;
@@ -134,6 +135,7 @@ export const RailSlider: FC<RailSliderProps> = ({
         aria-valuemin={valueMin}
         aria-valuemax={valueMax}
         aria-valuetext={valueText}
+        onMouseDown={preventMouseFocus}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
