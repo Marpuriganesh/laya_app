@@ -55,6 +55,11 @@ State (as of this commit):
 - Tests: mid-stroke with tail and final layer pixels vs CPU (max 4/255), blend modes, masks and clip, restyle and mask
   edits between strokes.
 - Clipped layers below the active one: done. Below layers fold in runs (a base layer and the clipped layers above it, one call per run), so the clip base stays inside the run. Test vs CPU mid-stroke and at end.
+- Layer edits with no stroke (add, delete, duplicate, reorder, active switch, visibility, opacity, blend, clip, masks) call
+  `gpu_stroke::layers_changed`: settle, upload the active CPU layer (`upload_layer`, rebuilds the display), drop the cache.
+  Before this, the GPU display did not update until the next stroke. Tests: add, reorder and active switch between strokes;
+  delete of the painted layer right after a stroke. Mutation: cache kept at stroke start fails its test; no-op `layers_changed` fails the delete test.
+  Cost: a layer edit uploads the whole active layer (opacity drags send one upload per event).
 - Not done: above layers are one texture each (spec allows one texture for Normal, unclipped layers); empty-layer skip;
   bind groups still created per pass.
 

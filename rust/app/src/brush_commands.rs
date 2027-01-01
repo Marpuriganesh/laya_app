@@ -127,6 +127,14 @@ fn settle_cpu_pixels(session: &mut BrushSession) {
     let _ = session;
 }
 
+/// Tells the GPU display that a layer edit changed what is shown (no stroke is involved). Flag off: no-op.
+fn layers_changed(session: &mut BrushSession) {
+    #[cfg(target_os = "macos")]
+    crate::gpu_stroke::layers_changed_session(session);
+    #[cfg(not(target_os = "macos"))]
+    let _ = session;
+}
+
 /// Writes a dirty rect into the caller's out-parameters, if they are set. Returns true (the stroke painted something).
 fn write_dirty_out(rect: [i32; 4], out_x: *mut i32, out_y: *mut i32, out_w: *mut i32, out_h: *mut i32) -> bool {
     if !out_x.is_null() && !out_y.is_null() && !out_w.is_null() && !out_h.is_null() {
@@ -618,6 +626,7 @@ pub async fn rust_layer_add(id: String, name: String) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.add_layer(id, name)?;
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -683,6 +692,7 @@ pub async fn rust_layer_delete(id: String) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.remove_layer(&id)?;
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -700,6 +710,7 @@ pub async fn rust_layer_duplicate(
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.duplicate_layer(&source_id, new_id, new_name)?;
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -715,6 +726,7 @@ pub async fn rust_layer_set_active(id: String) -> Result<(), String> {
         if !session.stack.set_active_layer(&id) {
             return Err(format!("Layer '{}' not found", id));
         }
+        layers_changed(session);
     }
     Ok(())
 }
@@ -724,6 +736,7 @@ pub async fn rust_layer_set_opacity(id: String, opacity: f32) -> Result<(), Stri
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.set_layer_opacity(&id, opacity);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -738,6 +751,7 @@ pub async fn rust_layer_set_blend_mode(id: String, blend_mode: String) -> Result
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.set_layer_blend_mode(&id, mode);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -751,6 +765,7 @@ pub async fn rust_layer_set_visibility(id: String, visible: bool) -> Result<(), 
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.set_layer_visibility(&id, visible);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -773,6 +788,7 @@ pub async fn rust_layer_set_clipped(id: String, clipped: bool) -> Result<(), Str
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.set_layer_clipped(&id, clipped);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -786,6 +802,7 @@ pub async fn rust_layer_add_mask(id: String) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.add_layer_mask(&id);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -799,6 +816,7 @@ pub async fn rust_layer_delete_mask(id: String) -> Result<(), String> {
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.remove_layer_mask(&id);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -812,6 +830,7 @@ pub async fn rust_layer_set_mask_enabled(id: String, enabled: bool) -> Result<()
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.set_layer_mask_enabled(&id, enabled);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -825,6 +844,7 @@ pub async fn rust_layer_set_mask_inverted(id: String, inverted: bool) -> Result<
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.set_layer_mask_inverted(&id, inverted);
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -852,6 +872,7 @@ pub async fn rust_layer_reorder(ordered_ids: Vec<String>) -> Result<(), String> 
     let mut guard = GLOBAL_SESSION.lock().unwrap();
     if let Some(session) = guard.as_mut() {
         session.stack.reorder_layers(&ordered_ids)?;
+        layers_changed(session);
     }
     #[cfg(target_os = "macos")]
     unsafe {

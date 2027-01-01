@@ -484,6 +484,32 @@ fn compose_display_rect(paint: &GpuPaint, stack: &CompositeStack, active_pixels:
     paint.compositor.composite_rect(paint.renderer.display_texture(), target, paper, paper_visible, &layers).map_err(|error| error.to_string())
 }
 
+/// A layer edit with no stroke (add, delete, reorder, active switch, visibility, opacity, blend, clip, mask) changed what
+/// the display shows. Lands pending readbacks, then puts the active CPU layer on the GPU and drops the cache, so the next
+/// frame rebuilds the display from whole CPU layers. Not called during a stroke: the stroke's own frames rebuild it.
+pub fn layers_changed(session: &mut BrushSession, paint: &mut GpuPaint) {
+    if !paint.is_stroke_active() {
+        if let Err(error) = settle(session, paint).and_then(|()| upload_active_layer(session, paint)) {
+            fall_back_to_cpu(session, paint, &error);
+        }
+    }
+    paint.stack_cache = None;
+    paint.frame_dirty = Some(DirtyRect { x: 0, y: 0, w: session.stack.width, h: session.stack.height });
+}
+
+/// Replaces the GPU layer with the active CPU layer and rebuilds the renderer's display from it. The renderer may hold
+/// another layer (after an active switch), or the CPU layer may have changed, so the whole layer is sent.
+fn upload_active_layer(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), String> {
+    let layer_id = session.stack.active_layer_id.clone();
+    let layer = layer_mut(session, &layer_id)?;
+    let (width, height) = (layer.buffer.width, layer.buffer.height);
+    let pixels = layer.buffer.copy_rgba_rect(0, 0, width, height).ok_or("layer has no pixels")?;
+    layer.buffer.clear_dirty();
+    paint.renderer.upload_layer(&pixels, width as usize * 4)?;
+    paint.synced_layer = Some(layer_id);
+    Ok(())
+}
+
 /// One display frame's work, without the presenter copy: submits the renderer's flush, applies finished readbacks, and
 /// composites the changed rect over the layers when the renderer's display is not exact. Returns the rect the presenter
 /// must copy. Never waits for the GPU.
@@ -673,6 +699,15 @@ mod glue {
     /// display is stale then, so it must not be uploaded, and the frame loop keeps ticking until the readback lands.
     pub fn gpu_owns_pixels() -> bool {
         GPU_PAINT.lock().ok().and_then(|guard| guard.as_ref().map(GpuPaint::cpu_layer_is_stale)).unwrap_or(false)
+    }
+
+    /// Layer edits between strokes, from the app's layer commands. No-op when the GPU path is not running.
+    pub fn layers_changed_session(session: &mut BrushSession) {
+        if let Ok(mut guard) = GPU_PAINT.lock() {
+            if let Some(paint) = guard.as_mut() {
+                layers_changed(session, paint);
+            }
+        }
     }
 
     /// Applies any pending readback before a flow that reads or changes the CPU layer (clear, export, record).
@@ -1498,6 +1533,29 @@ mod tests {
         assert!(layer_diff <= MAX_DIFF, "the active layer differs by {layer_diff}/255");
     }
 
+    /// The cache is dropped at stroke start even when no layer edit told the GPU path (no settle, no `layers_changed`):
+    /// the second stroke sees the opacity and visibility set after the first display frame.
+    #[test]
+    fn stack_cache_is_dropped_at_stroke_start_without_a_layer_edit_call() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let mut cpu = layered_session(sk2_06(100.0));
+        let mut gpu = layered_session(sk2_06(100.0));
+        let first = stroke(0.0);
+        cpu_stroke(&mut cpu, &first);
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        let _ = composed_display(&mut gpu, &mut paint);
+        for session in [&mut cpu, &mut gpu] {
+            let bottom = session.stack.layers[0].id.clone();
+            session.stack.set_layer_opacity(&bottom, 0.25);
+            session.stack.set_layer_visibility("top", false);
+        }
+        let second = stroke(40.0);
+        cpu_stroke(&mut cpu, &second);
+        gpu_stroke_run(&mut gpu, &mut paint, &second);
+        let diff = max_diff(&composed_display(&mut gpu, &mut paint), cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "second stroke differs by {diff}/255 (cache kept across stroke start?)");
+    }
+
     #[test]
     fn stack_mask_edit_between_strokes_is_seen() {
         let Some((mut paint, _presenter)) = gpu_paint() else { return };
@@ -1536,6 +1594,58 @@ mod tests {
         let shown = composed_display(&mut gpu, &mut paint);
         let diff = max_diff(&shown, cpu.stack.get_display_pixels());
         assert!(diff <= MAX_DIFF, "second stroke after a restyle differs by {diff}/255 (stale cache?)");
+    }
+
+    /// The stack is edited between strokes with no settle: a layer is added and filled, the order changes, the active
+    /// layer switches away and back. The second stroke must see all of it, as the CPU does.
+    #[test]
+    fn layer_add_reorder_and_active_switch_between_strokes_match_cpu() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let (first, second) = (stroke(-60.0), stroke(40.0));
+        let mut cpu = layered_session(sk2_06(100.0));
+        let mut gpu = layered_session(sk2_06(100.0));
+        cpu_stroke(&mut cpu, &first);
+        gpu_stroke_run(&mut gpu, &mut paint, &first);
+        let _ = composed_display(&mut gpu, &mut paint);
+        let bottom = gpu.stack.layers[0].id.clone();
+        for session in [&mut cpu, &mut gpu] {
+            session.stack.add_layer("extra".into(), "Extra".into()).expect("add layer");
+            fill_layer(session, "extra", [SIDE / 3, 0, SIDE / 3, SIDE], [250, 200, 20, 255]);
+            let order: Vec<String> = [bottom.as_str(), "extra", "middle", "top"].iter().map(|id| id.to_string()).collect();
+            session.stack.reorder_layers(&order).expect("reorder");
+            session.stack.set_active_layer("top");
+            session.stack.set_active_layer("middle");
+        }
+        layers_changed(&mut gpu, &mut paint);
+        cpu_stroke(&mut cpu, &second);
+        gpu_stroke_run(&mut gpu, &mut paint, &second);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display after add, reorder and active switch differs by {diff}/255");
+        settle(&mut gpu, &mut paint).expect("settle");
+        let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+        assert!(layer_diff <= MAX_DIFF, "the active layer differs by {layer_diff}/255");
+    }
+
+    /// The painted layer is deleted while its readback may still be in flight (no settle). The readback has nothing to
+    /// land on, so it is dropped, and the display matches the CPU without that layer.
+    #[test]
+    fn deleting_the_painted_layer_right_after_a_stroke_matches_cpu() {
+        let Some((mut paint, _presenter)) = gpu_paint() else { return };
+        let events = stroke(0.0);
+        let mut cpu = layered_session(sk2_06(100.0));
+        let mut gpu = layered_session(sk2_06(100.0));
+        cpu_stroke(&mut cpu, &events);
+        gpu_stroke_run(&mut gpu, &mut paint, &events);
+        for session in [&mut cpu, &mut gpu] {
+            session.stack.remove_layer("middle").expect("delete");
+            session.stack.set_active_layer("bottom");
+        }
+        layers_changed(&mut gpu, &mut paint);
+        let shown = composed_display(&mut gpu, &mut paint);
+        let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+        assert!(diff <= MAX_DIFF, "display after deleting the painted layer differs by {diff}/255");
+        settle(&mut gpu, &mut paint).expect("a dropped readback is not an error");
     }
 
     #[test]
