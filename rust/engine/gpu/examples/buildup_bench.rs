@@ -155,20 +155,6 @@ fn report(label: &str, config: &BrushConfig, events: &[StrokeEvent], width: u32,
     Ok(())
 }
 
-/// Whole-stroke totals (ms) for buildup at several diameters and spacings, on the long full-canvas stroke.
-fn sweep(first: &BrushConfig, width: u32, height: u32) -> Result<(), String> {
-    let events = synthetic_events(width, height, 2);
-    for diameter in [3.0_f32, 10.0, 30.0, 100.0, 300.0, 500.0] {
-        for spacing in [0.15_f32, 0.5, 1.0] {
-            let config = BrushConfig { painting_mode: PaintingMode::Buildup, diameter, spacing, ..first.clone() };
-            let (_, cpu_total) = cpu_frames(&config, &events, width, height);
-            let (_, gpu_total, dabs) = gpu_frames(&config, &events, width, height)?;
-            println!("sweep d={diameter:6.1} s={spacing:4.2}: dabs {dabs:8}  CPU {cpu_total:9.2} ms  GPU {gpu_total:9.2} ms  ratio GPU/CPU {:6.1}", gpu_total / cpu_total.max(1e-6));
-        }
-    }
-    Ok(())
-}
-
 fn main() -> Result<(), String> {
     let folder = PathBuf::from(std::env::args().nth(1).ok_or("usage: buildup_bench <recording-folder>")?);
     let take = recording::load_take(&folder)?;
@@ -182,7 +168,6 @@ fn main() -> Result<(), String> {
     let events = synthetic_events(take.width, take.height, 4);
     report("synthetic long fast buildup", &buildup, &events, take.width, take.height)?;
     report("synthetic long fast wash", &wash, &events, take.width, take.height)?;
-    sweep(first, take.width, take.height)?;
     println!("release-tail preview (CPU, full canvas, per call): {:.3} ms", tail_preview_ms(&buildup, &events, take.width, take.height));
     println!("lift readback of full canvas (GPU, take only): {:.3} ms", full_canvas_readback_ms(take.width, take.height)?);
     Ok(())
