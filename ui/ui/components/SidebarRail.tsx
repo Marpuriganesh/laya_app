@@ -8,13 +8,7 @@ import {
   opacityToRatio,
 } from "./slider_utils";
 import { stepBrushSize, stepOpacity, previewDiameterPx } from "./railSliderMath";
-import { SizePresetBar } from "./SizePresetBar";
-import {
-  addSizePreset,
-  loadSizePresets,
-  removeSizePreset,
-  saveSizePresets,
-} from "./brushSizePresets";
+import { preventMouseFocus } from "./keepPointerFocus";
 import { RailSlider } from "./RailSlider";
 import { SliderPopout } from "./SliderPopout";
 import { triggerNativeUiRectsSync } from "@/ui/hooks/useNativeUiRectsSync";
@@ -50,14 +44,6 @@ export const SidebarRail: FC<SidebarRailProps> = ({
   // Bumped on every press inside the popout or slider; restarts the idle timer.
   const [activityCount, setActivityCount] = useState(0);
   const recordActivity = useCallback(() => setActivityCount((count) => count + 1), []);
-  // True while a preset is pressed: the idle timer must not close the popout mid-press.
-  const [isPressingPreset, setIsPressingPreset] = useState(false);
-  const [sizePresets, setSizePresets] = useState<number[]>(() => loadSizePresets());
-  const commitSizePresets = (next: number[]) => {
-    setSizePresets(next);
-    saveSizePresets(next);
-    recordActivity();
-  };
 
   const opacityPercentage = Math.round(brushOpacity * 100);
 
@@ -67,12 +53,12 @@ export const SidebarRail: FC<SidebarRailProps> = ({
   // Linear ratio for opacity (0 to 1)
   const opacityRatio = opacityToRatio(brushOpacity);
 
-  // Idle close: restarts on activity, paused while a handle is dragged or a preset is pressed.
+  // Idle close: restarts on activity, paused while a handle is dragged.
   useEffect(() => {
-    if (openPanel === null || isDragging || isPressingPreset) return;
+    if (openPanel === null || isDragging) return;
     const timer = setTimeout(() => setOpenPanel(null), POPOUT_IDLE_MS);
     return () => clearTimeout(timer);
-  }, [openPanel, isDragging, isPressingPreset, activityCount]);
+  }, [openPanel, isDragging, activityCount]);
 
   // Press outside the sliders (and their popouts) closes the popout.
   useEffect(() => {
@@ -86,10 +72,10 @@ export const SidebarRail: FC<SidebarRailProps> = ({
     return () => document.removeEventListener("pointerdown", closeOnOutsidePress, true);
   }, [openPanel]);
 
-  // Native overlay must learn about the popout's rect when it appears, goes away, or resizes (preset count).
+  // Native overlay must learn about the popout's rect when it appears or goes away.
   useEffect(() => {
     triggerNativeUiRectsSync();
-  }, [openPanel, sizePresets.length]);
+  }, [openPanel]);
 
   const openSizePanel = () => {
     setOpenPanel("size");
@@ -129,19 +115,6 @@ export const SidebarRail: FC<SidebarRailProps> = ({
         onDecrement={() => stepSize(-1)}
         onIncrement={() => stepSize(1)}
         onActivity={recordActivity}
-        footer={
-          <SizePresetBar
-            presets={sizePresets}
-            selectedSize={brushSize}
-            onApply={(size) => {
-              onBrushSizeChange(size);
-              recordActivity();
-            }}
-            onRemove={(size) => commitSizePresets(removeSizePreset(sizePresets, size))}
-            onSave={() => commitSizePresets(addSizePreset(sizePresets, brushSize))}
-            onPressChange={setIsPressingPreset}
-          />
-        }
       />
     ) : null;
 
@@ -194,6 +167,7 @@ export const SidebarRail: FC<SidebarRailProps> = ({
       <button
         type="button"
         onClick={onModifierClick}
+        onMouseDown={preventMouseFocus}
         aria-label="Menu / Modifier Button"
         title="QuickMenu / Sub-Menu"
         className="w-8 h-8 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 active:scale-95 border border-zinc-300 dark:border-white/5 transition-all shadow-sm cursor-pointer"
@@ -223,6 +197,7 @@ export const SidebarRail: FC<SidebarRailProps> = ({
         <button
           type="button"
           onClick={onUndo}
+          onMouseDown={preventMouseFocus}
           aria-label="Undo"
           title="Undo (Ctrl+Z)"
           className="p-1.5 rounded-xl text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800/80 active:scale-95 transition-all"
@@ -232,6 +207,7 @@ export const SidebarRail: FC<SidebarRailProps> = ({
         <button
           type="button"
           onClick={onRedo}
+          onMouseDown={preventMouseFocus}
           aria-label="Redo"
           title="Redo (Ctrl+Shift+Z)"
           className="p-1.5 rounded-xl text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800/80 active:scale-95 transition-all"
