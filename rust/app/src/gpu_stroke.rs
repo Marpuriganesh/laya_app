@@ -105,12 +105,9 @@ pub fn refusal(session: &BrushSession) -> Option<String> {
     if layer.alpha_locked {
         return Some("alpha lock".into());
     }
-    if layer.blend_mode != ColorBlendMode::Normal {
-        return Some("layer blend mode is not Normal".into());
-    }
-    // The stack display composites the other visible layers. It takes Normal, unmasked, unclipped layers for now.
-    if stack.layers.iter().any(|other| other.id != layer.id && other.visible && (other.mask.is_some() || other.is_clipped || other.blend_mode != ColorBlendMode::Normal)) {
-        return Some("another visible layer has a mask, clip or blend mode".into());
+    // The stack display composites the other visible layers. It takes unmasked, unclipped layers for now.
+    if stack.layers.iter().any(|other| other.id != layer.id && other.visible && (other.mask.is_some() || other.is_clipped)) {
+        return Some("another visible layer has a mask or clip".into());
     }
     check_supported(&session.engine.config).err()
 }
@@ -349,11 +346,11 @@ pub fn settle(session: &mut BrushSession, paint: &mut GpuPaint) -> Result<(), St
     Ok(())
 }
 
-/// True when the renderer's own display is exact: one visible layer, the active one, at full opacity, over white paper.
+/// True when the renderer's own display is exact: one visible layer, the active one, Normal at full opacity, over white paper.
 fn renderer_shows_stack(stack: &CompositeStack) -> bool {
     let mut visible = stack.layers.iter().filter(|layer| layer.visible);
     let only = visible.next();
-    let single = only.is_some_and(|layer| layer.id == stack.active_layer_id && layer.opacity == 1.0) && visible.next().is_none();
+    let single = only.is_some_and(|layer| layer.id == stack.active_layer_id && layer.opacity == 1.0 && layer.blend_mode == ColorBlendMode::Normal) && visible.next().is_none();
     single && stack.background_visible && stack.background_color == [255, 255, 255, 255]
 }
 
@@ -1224,6 +1221,13 @@ mod tests {
         let second_id = session.stack.layers[1].id.clone();
         assert!(session.stack.add_layer_mask(&second_id));
         assert!(refusal(&session).unwrap().contains("another visible layer"), "a masked layer below or above is refused for now");
+        session.stack.layers[1].mask = None;
+        session.stack.layers[1].blend_mode = ColorBlendMode::Screen;
+        assert_eq!(refusal(&session), None, "a blended layer below or above is composited on GPU");
+        session.stack.layers[1].blend_mode = ColorBlendMode::Normal;
+        session.stack.layers[0].blend_mode = ColorBlendMode::Multiply;
+        assert_eq!(refusal(&session), None, "a blended active layer is composited on GPU");
+        session.stack.layers[0].blend_mode = ColorBlendMode::Normal;
         session.stack.layers.pop();
         session.engine.config.is_erase = true;
         assert_eq!(refusal(&session), None, "erase is painted on GPU");
@@ -1310,6 +1314,29 @@ mod tests {
         settle(&mut gpu, &mut paint).expect("settle");
         let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
         assert!(layer_diff <= MAX_DIFF, "the active layer differs from a pure CPU stroke by {layer_diff}/255");
+    }
+
+    #[test]
+    fn stack_blend_modes_match_cpu_display_and_layer() {
+        let events = stroke(0.0);
+        for (active_mode, above_mode) in [(ColorBlendMode::Multiply, ColorBlendMode::Normal), (ColorBlendMode::Screen, ColorBlendMode::Overlay)] {
+            // A fresh renderer per case: the GPU layer is keyed by id, and both cases call their active layer `middle`.
+            let Some((mut paint, _presenter)) = gpu_paint() else { return };
+            let mut cpu = layered_session(sk2_06(100.0));
+            let mut gpu = layered_session(sk2_06(100.0));
+            for session in [&mut cpu, &mut gpu] {
+                session.stack.set_layer_blend_mode("middle", active_mode);
+                session.stack.set_layer_blend_mode("top", above_mode);
+            }
+            cpu_stroke(&mut cpu, &events);
+            gpu_stroke_run(&mut gpu, &mut paint, &events);
+            let shown = composed_display(&mut gpu, &mut paint);
+            let diff = max_diff(&shown, cpu.stack.get_display_pixels());
+            assert!(diff <= MAX_DIFF, "{active_mode:?} active over {above_mode:?} above differs by {diff}/255");
+            settle(&mut gpu, &mut paint).expect("settle");
+            let layer_diff = max_diff(&layer_pixels(&mut gpu), &layer_pixels(&mut cpu));
+            assert!(layer_diff <= MAX_DIFF, "the layer under a blend mode differs by {layer_diff}/255");
+        }
     }
 
     #[test]
