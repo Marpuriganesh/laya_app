@@ -10,6 +10,7 @@ pub mod present;
 pub mod renderer;
 pub mod scene;
 pub mod scene_pass;
+pub mod stack_compositor;
 pub mod surface;
 pub mod tile_store;
 
@@ -18,4 +19,5 @@ pub use cursor::{cursor_strokes, CursorFrame, CursorShape};
 pub use present::{AcquiredFrame, CanvasPresenter, Swapchain, ViewUniform};
 pub use scene::{SceneFrame, SceneLayout, SceneUniform};
 pub use renderer::{request_device, DirtyRect, GpuBrushRenderer, PendingReadback, StrokeSettings, StrokeTexture};
+pub use stack_compositor::{layer_texture_from_tiles, StackCompositor, StackError, StackLayer, StackMask};
 pub use tile_store::{Rect as TileRect, TileGrid, TileSnapshot, TileStore, TileStoreError};
