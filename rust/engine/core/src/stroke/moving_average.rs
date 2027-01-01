@@ -40,6 +40,12 @@ impl Default for MovingAverageConfig {
 const CATCH_UP_STEP_SEC: f32 = 1.0 / 120.0;
 /// Upper bound on simulated catch-up samples. A 2000 ms window at 120 Hz needs 240 samples.
 const CATCH_UP_MAX_STEPS: usize = 1000;
+/// Offset (output - raw) may change by at most `OFFSET_STEP_PER_RAW_STEP` times the raw step per sample.
+const OFFSET_STEP_PER_RAW_STEP: f32 = 1.0;
+/// Time constant (s) for the offset to close on its target when the pen is slow or still.
+const OFFSET_CATCH_TAU_SEC: f32 = 0.08;
+/// Caps the timing gap used by the catch-up term, so one late sample cannot release a large jump.
+const OFFSET_CATCH_DT_CAP_SEC: f32 = 0.016;
 /// A simulated output this close to the raw lift point counts as converged (px).
 const CATCH_UP_EPSILON_PX: f32 = 0.05;
 
@@ -71,6 +77,8 @@ pub struct MovingAverageStabilizer {
     /// Blend factor of the last live output [0..1]: 1 follows the average, low values follow the raw point.
     /// The release tail reuses it so the stroke continues at the same blend as it ends.
     pub last_responsiveness: f32,
+    /// Last emitted offset (output - raw) in px. The live output may move it only so far per sample.
+    pub last_offset: (f32, f32),
 }
 
 impl MovingAverageStabilizer {
@@ -83,6 +91,7 @@ impl MovingAverageStabilizer {
             last_raw_event: None,
             is_active: false,
             last_responsiveness: 1.0,
+            last_offset: (0.0, 0.0),
         }
     }
 
@@ -94,6 +103,7 @@ impl MovingAverageStabilizer {
         self.last_raw_event = None;
         self.is_active = false;
         self.last_responsiveness = 1.0;
+        self.last_offset = (0.0, 0.0);
     }
 
     /// Initializes a new stroke with the seed event.
@@ -143,13 +153,8 @@ impl MovingAverageStabilizer {
         } else {
             0.00833
         };
-        let velocity = if let Some((px, py)) = self.prev_raw {
-            let dx = next_event.x - px;
-            let dy = next_event.y - py;
-            (dx * dx + dy * dy).sqrt() / dt
-        } else {
-            0.0
-        };
+        let raw_step = self.prev_raw.map_or(0.0, |(px, py)| ((next_event.x - px).powi(2) + (next_event.y - py).powi(2)).sqrt());
+        let velocity = raw_step / dt;
 
         self.prev_raw = Some((next_event.x, next_event.y));
         self.last_time = next_event.time;
@@ -178,11 +183,28 @@ impl MovingAverageStabilizer {
         };
 
         self.last_responsiveness = responsiveness;
-        let smoothed_x = next_event.x + (avg_x - next_event.x) * responsiveness;
-        let smoothed_y = next_event.y + (avg_y - next_event.y) * responsiveness;
+        let desired_offset = ((avg_x - next_event.x) * responsiveness, (avg_y - next_event.y) * responsiveness);
+        let offset = self.limit_offset(desired_offset, raw_step, dt);
+        self.last_offset = offset;
 
         // Pressure and timestamp are preserved untouched
-        Some(StrokeEvent::new(smoothed_x, smoothed_y, next_event.pressure, next_event.time))
+        Some(StrokeEvent::new(next_event.x + offset.0, next_event.y + offset.1, next_event.pressure, next_event.time))
+    }
+
+    /// Moves the offset (output - raw) toward `desired` by at most `OFFSET_STEP_PER_RAW_STEP * raw_step`,
+    /// plus a catch-up term: `|last_offset| * (1 - exp(-dt / tau))`, with dt capped. The raw-step term lets
+    /// the line follow a moving pen; the catch-up term lets it close on the target when the pen is slow or still.
+    fn limit_offset(&self, desired: (f32, f32), raw_step: f32, dt: f32) -> (f32, f32) {
+        let (last_x, last_y) = self.last_offset;
+        let catch_fraction = 1.0 - (-dt.min(OFFSET_CATCH_DT_CAP_SEC) / OFFSET_CATCH_TAU_SEC).exp();
+        let max_change = OFFSET_STEP_PER_RAW_STEP * raw_step + last_x.hypot(last_y) * catch_fraction;
+        let (change_x, change_y) = (desired.0 - last_x, desired.1 - last_y);
+        let change = change_x.hypot(change_y);
+        if change <= max_change {
+            return desired;
+        }
+        let scale = max_change / change;
+        (last_x + change_x * scale, last_y + change_y * scale)
     }
 
     /// Drops samples older than `cutoff`, keeping one before it so the segment
@@ -252,10 +274,11 @@ impl MovingAverageStabilizer {
             let Some((avg_x, avg_y)) = self.average_path(time, window_sec) else {
                 break;
             };
-            let smoothed_x = last_raw.x + (avg_x - last_raw.x) * responsiveness;
-            let smoothed_y = last_raw.y + (avg_y - last_raw.y) * responsiveness;
-            let remaining = ((smoothed_x - last_raw.x).powi(2) + (smoothed_y - last_raw.y).powi(2)).sqrt();
-            events.push(StrokeEvent::new(smoothed_x, smoothed_y, last_raw.pressure, time));
+            let desired = ((avg_x - last_raw.x) * responsiveness, (avg_y - last_raw.y) * responsiveness);
+            let offset = self.limit_offset(desired, 0.0, CATCH_UP_STEP_SEC);
+            self.last_offset = offset;
+            let remaining = offset.0.hypot(offset.1);
+            events.push(StrokeEvent::new(last_raw.x + offset.0, last_raw.y + offset.1, last_raw.pressure, time));
             if remaining <= CATCH_UP_EPSILON_PX {
                 break;
             }
@@ -339,7 +362,9 @@ mod tests {
         let s_corner = stabilizer.add_event(corner, &config).expect("Corner point");
 
         // Effective window contracts at near-zero velocity, pulling close to corner
-        assert!((s_corner.x - 100.0).abs() < 15.0);
+        // Known trade-off: the offset catch-up is capped at a 16 ms step (`OFFSET_CATCH_DT_CAP_SEC`), so one
+        // sample after a 468 ms stop closes only part of the lag (~62 px, was ~100 px before the offset limit).
+        assert!((s_corner.x - 62.0).abs() < 2.0, "corner x {}", s_corner.x);
     }
 
     #[test]
@@ -561,5 +586,30 @@ mod tests {
         }
         // 2000 ms at 1 kHz is about 2000 samples, plus one kept sample before the cutoff.
         assert!(stabilizer.history.len() <= 2002, "history grew to {}", stabilizer.history.len());
+    }
+
+    /// Real pen samples (canvas px, seconds from the first sample) from recording 1798811407371,
+    /// indices 240..300. Index 293 carries a 44.8 ms timing gap that made the blend flip by ~400 px.
+    const REAL_EXCERPT: &[(f32, f32, f32, f32)] = &[
+        (0.000000, 923.583, 1440.661, 1.000), (0.004528, 928.453, 1435.792, 1.000), (0.007996, 933.323, 1429.298, 1.000), (0.012131, 938.193, 1424.428, 1.000), (0.016145, 943.063, 1419.558, 1.000), (0.022823, 947.933, 1414.688, 1.000), (0.024181, 952.803, 1409.818, 1.000), (0.028099, 959.296, 1404.948, 1.000), (0.032188, 964.166, 1400.078, 1.000), (0.039739, 970.660, 1396.831, 1.000), (0.040379, 977.153, 1391.961, 1.000), (0.044050, 983.646, 1388.715, 1.000), (0.048241, 991.763, 1385.468, 1.000), (0.055744, 998.256, 1382.221, 1.000), (0.056418, 1006.373, 1378.974, 1.000), (0.060077, 1016.113, 1375.728, 1.000), (0.064153, 1025.853, 1374.104, 1.000), (0.072535, 1037.217, 1372.481, 1.000), (0.072548, 1048.580, 1370.858, 1.000), (0.076035, 1059.943, 1369.234, 1.000), (0.080201, 1072.930, 1369.234, 1.000), (0.084113, 1085.917, 1367.611, 1.000), (0.088332, 1098.904, 1367.611, 1.000), (0.092016, 1111.890, 1367.611, 1.000), (0.096024, 1126.500, 1367.611, 1.000), (0.100079, 1142.734, 1367.611, 1.000), (0.104416, 1158.967, 1367.611, 1.000), (0.108127, 1175.201, 1367.611, 1.000), (0.111969, 1193.057, 1369.234, 1.000), (0.116196, 1210.914, 1370.858, 1.000), (0.122113, 1228.771, 1372.481, 1.000), (0.124077, 1246.628, 1374.104, 1.000), (0.127967, 1264.484, 1375.728, 1.000), (0.132240, 1282.341, 1378.974, 1.000), (0.139213, 1303.444, 1380.598, 1.000), (0.140154, 1324.548, 1383.845, 1.000), (0.144019, 1344.028, 1387.091, 1.000), (0.148212, 1365.131, 1390.338, 1.000), (0.156121, 1384.612, 1391.961, 1.000), (0.156145, 1404.092, 1395.208, 1.000), (0.159979, 1421.948, 1398.455, 1.000), (0.164239, 1439.805, 1403.325, 1.000), (0.172399, 1457.662, 1406.571, 1.000), (0.172418, 1472.272, 1409.818, 1.000), (0.176061, 1488.505, 1411.441, 1.000), (0.180053, 1499.869, 1414.688, 1.000), (0.184001, 1511.232, 1416.311, 1.000), (0.188086, 1519.349, 1419.558, 1.000), (0.192051, 1525.842, 1421.181, 1.000), (0.196028, 1530.712, 1422.805, 1.000), (0.200070, 1532.336, 1424.428, 1.000), (0.206013, 1533.959, 1424.428, 1.000), (0.212123, 1535.582, 1426.051, 1.000), (0.256963, 1533.959, 1426.051, 1.000), (0.260176, 1532.336, 1427.675, 1.000), (0.264196, 1527.466, 1432.545, 1.000), (0.273397, 1522.596, 1437.415, 1.000), (0.273415, 1514.479, 1443.908, 1.000), (0.276046, 1506.362, 1452.025, 1.000), (0.280131, 1496.622, 1458.518, 1.000), (0.284225, 1486.882, 1465.012, 1.000)
+    ];
+
+    #[test]
+    fn real_excerpt_has_no_needles() {
+        let config = MovingAverageConfig { enabled: true, window_ms: 530.0, velocity_multiplier: 1.5, weight: 0.0 };
+        let mut stabilizer = MovingAverageStabilizer::new();
+        let mut outputs = Vec::new();
+        for (index, &(time, x, y, pressure)) in REAL_EXCERPT.iter().enumerate() {
+            let event = StrokeEvent::new(x, y, pressure, time);
+            if index == 0 {
+                outputs.push(stabilizer.begin_stroke(event, &config));
+            } else {
+                outputs.push(stabilizer.add_event(event, &config).expect("smoothing is enabled"));
+            }
+        }
+        let max_raw_step = REAL_EXCERPT.windows(2).map(|pair| (pair[1].1 - pair[0].1).hypot(pair[1].2 - pair[0].2)).fold(0.0f32, f32::max);
+        let max_output_step = outputs.windows(2).map(|pair| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y)).fold(0.0f32, f32::max);
+        // Before the offset limit this excerpt stepped ~350 px on a ~21 px raw step.
+        assert!(max_output_step <= 2.5 * max_raw_step, "output step {max_output_step} vs raw step {max_raw_step}");
     }
 }
