@@ -12,9 +12,11 @@ export interface BrushLibraryPreviewProps {
   /** Size in CSS pixels. The preview is requested at device-pixel size. */
   cssWidth: number;
   cssHeight: number;
+  /** True on the accent-filled selected row: the stroke is drawn white there, in both themes. */
+  onAccent?: boolean;
 }
 
-export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cssWidth, cssHeight }) => {
+export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cssWidth, cssHeight, onAccent = false }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isOnScreen, setIsOnScreen] = useState(false);
@@ -55,8 +57,8 @@ export const BrushLibraryPreview: FC<BrushLibraryPreviewProps> = ({ presetId, cs
 
   return (
     <div ref={containerRef} style={{ width: cssWidth, height: cssHeight }} className="overflow-hidden">
-      {/* Transparent background: no box. Dark theme inverts the ink so dark strokes stay visible on the panel. */}
-      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className="block dark:invert" aria-hidden="true" />
+      {/* Transparent background: no box. Ink is dark, so it is inverted to white on dark themes and on the accent row. */}
+      <canvas ref={canvasRef} style={{ width: cssWidth, height: cssHeight }} className={`block ${onAccent ? "invert dark:invert-0" : "dark:invert"}`} aria-hidden="true" />
     </div>
   );
 };
